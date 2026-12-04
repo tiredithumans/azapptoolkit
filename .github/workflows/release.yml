@@ -74,16 +74,16 @@ jobs:
             exit 1
           }
 
-      - uses: dtolnay/rust-toolchain@9522411a9bce8484da960823fc2f46e52f981f71 # 1.100.0
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
       # No rust-cache: its keys are per job and main only ever saves `rust`,
       # `web` and `analyze` caches, so a tag run's guard/build jobs find none
       # (every leg of v0.33.3–v0.34.0 logged "No cache found"); what they saved
       # went under the tag ref, unreachable from any later run, and each tag's
       # ~1.7 GiB crowded main's caches out of the 10 GB quota. Pinned by
       # repo_invariants/release.rs.
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
-          tool: just,cargo-audit,cargo-deny@0.20.2
+          tool: just,cargo-audit,cargo-deny@0.22.3
       # main-branch CI runs `just audit` per-merge, but an advisory filed after
       # the last merge (or against this tag's exact lockfile) would otherwise
       # ship unscanned — gate it here so a new advisory fails the release.
@@ -145,23 +145,23 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
 
-      - uses: dtolnay/rust-toolchain@9522411a9bce8484da960823fc2f46e52f981f71 # 1.100.0
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
         with:
           targets: ${{ matrix.rust_target }}, wasm32-unknown-unknown
 
       # No rust-cache (see the guard job): a tag's caches can never be restored.
 
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           # Pinned like ci.yml's trunk: the minified release bundle stays reproducible.
-          tool: just,trunk@0.22.1
+          tool: just,trunk@0.22.2
 
       - name: Install Tauri CLI
         # Pinned to the newest published `tauri-cli` at or below the locked `tauri`
         # runtime (Cargo.lock) for reproducible release tooling — upstream does not
         # cut a CLI release for every runtime patch, so the two can differ in the
         # patch digit. Bump in lockstep with the crate. --locked pins its deps.
-        run: cargo install tauri-cli --locked --version "=2.12.4"
+        run: cargo install tauri-cli --locked --version "=2.13.0"
 
       # Compile and bundle are separate steps so TAURI_SIGNING_PRIVATE_KEY is
       # only in the environment of the bundling step (review F285). A single
@@ -397,7 +397,7 @@ jobs:
 
       - name: Upload release assets
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             artifacts/bundle-windows/msi/*.msi
