@@ -112,7 +112,9 @@ pub(crate) fn update_policy(
     // classified here before it compiles.
     match bundle {
         Some(BundleType::Msi) => return Some(UpdatesDisabled::Msi),
-        Some(BundleType::Deb | BundleType::Rpm) => return Some(UpdatesDisabled::SystemPackage),
+        Some(BundleType::Deb | BundleType::Rpm | BundleType::Pacman) => {
+            return Some(UpdatesDisabled::SystemPackage);
+        }
         Some(BundleType::Nsis | BundleType::AppImage | BundleType::App | BundleType::Dmg)
         | None => {}
     }
@@ -287,10 +289,11 @@ mod tests {
     #[test]
     fn managed_formats_never_check_and_the_opt_out_stops_everything_else() {
         use UpdatesDisabled::{Msi, Policy, SystemPackage};
-        let cases: [(Option<BundleType>, Option<UpdatesDisabled>); 8] = [
+        let cases: [(Option<BundleType>, Option<UpdatesDisabled>); 9] = [
             (Some(BundleType::Msi), Some(Msi)),
             (Some(BundleType::Deb), Some(SystemPackage)),
             (Some(BundleType::Rpm), Some(SystemPackage)),
+            (Some(BundleType::Pacman), Some(SystemPackage)),
             (Some(BundleType::Nsis), None),
             (Some(BundleType::AppImage), None),
             (Some(BundleType::App), None),
