@@ -94,7 +94,7 @@ builds elements, never raw HTML, and turns a link into an anchor only for an `ht
 network call (`update_gate()` precedes `app.updater_builder()`; pinned by
 `repo_invariants/release.rs::updater_commands_consult_the_update_gate_before_the_network`):
 
-- `Msi` → the deployment tooling owns updates; `Deb | Rpm` → the package manager. `latest.json`
+- `Msi` → the deployment tooling owns updates; `Deb | Rpm | Pacman` → the package manager. `latest.json`
   only carries the NSIS / AppImage keys, so the plugin would otherwise hand an MSI install a
   second, per-user NSIS copy and a `.deb` install an AppImage it rejects after the download.
 - `Nsis | AppImage | App | Dmg` → updatable unless the opt-out is set (`"auto_update": false` in
