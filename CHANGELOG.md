@@ -6,6 +6,8 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-04
+
 ### Added
 
 - The Security tab flags permissions Microsoft offers no way to narrow, with each app's safeguards.
