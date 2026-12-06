@@ -1,10 +1,10 @@
 ---
-name: ship
-description: Land the current working-tree changes on main — branch, conventional commits, push, PR, merge, branch cleanup. Use when the user says "ship", "ship this/it", "land this", or asks for the full commit → PR → merge flow.
+name: land
+description: Land the current working-tree changes on main — branch, conventional commits, push, PR, merge, branch cleanup. Use when the user says "land it", "ship it", "/land", or asks for the full commit → PR → merge flow. Claude Code's built-in /ship opens and watches a PR and never merges; this skill is the one that merges.
 argument-hint: "[optional scope hint or PR title]"
 ---
 
-# Ship — commit → push → PR → merge → cleanup
+# Land — commit → push → PR → merge → cleanup
 
 Land the current changes on `main` using this repo's exact flow, end to end, without stopping to
 ask between steps. If arguments were passed, treat them as guidance (what to include, scope hint,
@@ -14,7 +14,7 @@ ambiguous, or if a gate fails.
 ## 0. Preflight
 
 - `git status --short` and `git log origin/main..HEAD --oneline`. Nothing to commit **and**
-  nothing unpushed → report "nothing to ship" and stop.
+  nothing unpushed → report "nothing to land" and stop.
 - **Gate check:** if any Rust/WASM source changed (`crates/`, `apps/desktop/src-tauri/`,
   `apps/desktop/web-rs/`), run `just verify` (every CI gate, in CI order) and stop on failure. For full CI parity, `just verify-full`
   adds audit/web-audit/deny/web-deny/web-itest (web-itest needs a browser). Changes limited to
