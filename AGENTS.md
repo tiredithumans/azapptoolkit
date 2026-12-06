@@ -63,7 +63,7 @@ apps/desktop/web-rs/ — WASM frontend (Trunk), EXCLUDED from the root workspace
 docs/DEVELOPMENT.md — build, test, package, release, updater keys
 docs/CHANGELOG-archive.md — releases <= 0.26.3
 .github/workflows/ — ci.yml · release.yml (3-OS matrix) · codeql.yml · pages.yml · dependabot-auto-merge.yml + update-behind-prs.yml
-.claude/ — hooks/ (advisory) · rules/ (path-scoped detail) · skills/ (ship, feature, repo-review, release, debug)
+.claude/ — hooks/ (advisory) · rules/ (path-scoped detail) · skills/ (land, feature, repo-review, release, debug)
 ```
 
 ## Common patterns
