@@ -991,6 +991,31 @@ async fn mount_list_all(server: &MockServer, cmdlet: &str, status: u16) {
 }
 
 #[tokio::test]
+async fn role_assignments_for_a_principal_exchange_has_never_seen_are_empty() {
+    // The Permissions tab of every managed identity and enterprise app asks for
+    // its role assignments, and most were never registered in Exchange. That
+    // answer has to be "none", not an error banner on every pane.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(invoke_path()))
+        .and(body_json(json!({
+            "CmdletInput": {
+                "CmdletName": "Get-ManagementRoleAssignment",
+                "Parameters": { "RoleAssignee": "app-never-scoped" }
+            }
+        })))
+        .respond_with(ResponseTemplate::new(400).set_body_string(NOT_FOUND_BODY))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let rows = make_client(&server.uri())
+        .get_role_assignments("app-never-scoped")
+        .await
+        .expect("an unknown assignee has no assignments");
+    assert!(rows.is_empty());
+}
+
+#[tokio::test]
 async fn list_management_scopes_does_not_read_a_not_found_rejection_as_empty() {
     // A list-all has no `-Identity` to be missing: an empty tenant answers 200
     // with `value: []`. Read as "no scopes", a rejection that happens to say

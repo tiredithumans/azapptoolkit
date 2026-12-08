@@ -27,6 +27,9 @@ use crate::state::use_session;
 const SESSION_EXPIRED: &str =
     "your session has expired. Re-authenticate from the notice, then select Retry.";
 
+/// The banner's default subject: the held-permissions "Scope" column.
+pub const SCOPE_COLUMN: &str = "Mailbox scoping (Scope column)";
+
 #[component]
 pub fn ScopeUnavailableBanner(
     /// The resolution error that drives the banner.
@@ -35,6 +38,11 @@ pub fn ScopeUnavailableBanner(
     /// successful consent grant and by the explicit Retry button.
     #[prop(into)]
     on_retry: Callback<()>,
+    /// What couldn't be read, leading the banner's sentence. Defaults to the
+    /// Scope column; the bare-SP Permissions tabs pass "Exchange RBAC roles"
+    /// when the role-assignment read is what failed.
+    #[prop(default = SCOPE_COLUMN)]
+    subject: &'static str,
 ) -> impl IntoView {
     // The feature key is stated once: it is both what this banner's button
     // consents and what `cmd.run`'s own recovery toast would offer.
@@ -74,7 +82,7 @@ pub fn ScopeUnavailableBanner(
         // resolution fails — is announced to assistive tech, not silently shown.
         <Callout tone="warn" role="status">
             <span class="ui-text">
-                {format!("Mailbox scoping (Scope column) unavailable — {message}")}
+                {format!("{subject} unavailable — {message}")}
             </span>
             <div class="actions-row">
                 {needs_consent

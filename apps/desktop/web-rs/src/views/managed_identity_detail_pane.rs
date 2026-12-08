@@ -19,13 +19,16 @@ use crate::components::app_site_access_panel::AppSiteAccessPanel;
 use crate::components::collapsible_scoping_section::CollapsibleScopingSection;
 use crate::components::detail_header::DetailHeader;
 use crate::components::directory_roles_section::DirectoryRolesSection;
+use crate::components::exchange_rbac_roles::{
+    ExchangeRbacRolesPanel, RBAC_ONLY_EMPTY_MESSAGE, use_exchange_role_assignments,
+};
 use crate::components::exchange_scoping_section::ExchangeScopingSection;
 use crate::components::held_permissions_panel::HeldPermissionsPanel;
 use crate::components::orgwide_scope_callout::OrgwideScopeCallout;
 use crate::components::permission_picker::PickerSelection;
 use crate::components::requires_role::RequiresRole;
 use crate::components::scope_badge::is_exchange_scopable_on;
-use crate::components::scope_unavailable_banner::ScopeUnavailableBanner;
+use crate::components::scope_unavailable_banner::{SCOPE_COLUMN, ScopeUnavailableBanner};
 use crate::components::scope_wizard::{ScopeTarget, ScopeWizard};
 use crate::components::ui::{
     Badge, BadgeTone, Callout, CopyableId, DataTable, DetailLoadError, FormError, Select,
@@ -86,7 +89,7 @@ pub fn ManagedIdentityDetailPane(
 
     // The unified "Grant access" wizard — always reachable, so the MI can be
     // granted/scoped from the start (the Exchange section only appears once it
-    // holds a mail permission). A row's "Scope…" opens it pre-selected to that
+    // holds a mail permission or an Exchange role). A row's "Scope…" opens it pre-selected to that
     // permission (`wizard_preseed`); the header button opens it blank.
     let wizard_open = RwSignal::new(false);
     let wizard_preseed: RwSignal<Option<PickerSelection>> = RwSignal::new(None);
@@ -188,6 +191,10 @@ pub fn ManagedIdentityDetailPane(
         let mi_id_for_table = mi_id_for_table.clone();
         let mi_app_id_for_scope = mi_app_id_for_scope.clone();
         let mi_name_for_scope = mi_name_for_scope.clone();
+        // Mailbox access held only as Exchange role assignments (a scoped
+        // identity keeps no Entra grant). Created here, in the tab body, so the
+        // Exchange read happens on the first visit to this tab, not on Overview.
+        let rbac_roles = use_exchange_role_assignments(meeting_app_id, reload);
         view! {
         <div class="mi-tab">
         <div>
@@ -245,10 +252,21 @@ pub fn ManagedIdentityDetailPane(
                             // the EXO "Role Management" RBAC role is missing, or
                             // Exchange.ManageAsApp isn't consented): explain +
                             // offer consent/retry, via the shared banner.
-                            let scope_banner = scope_error.map(|e| {
+                            // The same banner covers a failed role-assignment
+                            // read (one banner: both failures are the same
+                            // Exchange gap, and the scope one is raised first).
+                            let (rbac_rows, rbac_error) = match rbac_roles.await {
+                                Ok(rows) => (rows, None),
+                                Err(e) => (Vec::new(), Some(e)),
+                            };
+                            let scope_banner = scope_error
+                                .map(|e| (e, SCOPE_COLUMN))
+                                .or(rbac_error.map(|e| (e, "Exchange RBAC roles")))
+                                .map(|(e, subject)| {
                                 view! {
                                     <ScopeUnavailableBanner
                                         error=e
+                                        subject=subject
                                         on_retry=Callback::new(move |()| {
                                             reload.update(|n| *n += 1)
                                         })
@@ -274,8 +292,10 @@ pub fn ManagedIdentityDetailPane(
                             // permissions (mirrors the enterprise pane). Mail
                             // scoping is app-wide — a single management scope binds
                             // the whole principal's mail roles — so it lives here,
-                            // not on a per-row "Scope…" button. Shown only when the
-                            // MI holds a scopable mail permission; the `reload` bump
+                            // not on a per-row "Scope…" button. Shown when the MI
+                            // holds a scopable mail permission or already has
+                            // Exchange role assignments (a scoped identity keeps
+                            // the roles and no Entra grant); the `reload` bump
                             // refetches the held list + scope verdicts after a grant.
                             // Resource-aware: the EWS `full_access_as_app` scope on
                             // Office 365 Exchange Online counts, that resource's own
@@ -290,7 +310,12 @@ pub fn ManagedIdentityDetailPane(
                                 })
                                 .filter_map(|p| p.app_role_value.clone())
                                 .collect();
-                            let exchange_section = (!mail_values.is_empty())
+                            let has_rbac = !rbac_rows.is_empty();
+                            let held_empty_message = (has_rbac && list.is_empty())
+                                .then(|| RBAC_ONLY_EMPTY_MESSAGE.to_string());
+                            let rbac_panel = has_rbac
+                                .then(|| view! { <ExchangeRbacRolesPanel assignments=rbac_rows /> });
+                            let exchange_section = (!mail_values.is_empty() || has_rbac)
                                 .then(move || {
                                     view! {
                                         <ExchangeScopingSection
@@ -305,6 +330,7 @@ pub fn ManagedIdentityDetailPane(
                                             mail_permissions=Signal::derive(move || {
                                                 mail_values.clone()
                                             })
+                                            roles_listed_by_caller=true
                                             on_changed=Callback::new(move |()| {
                                                 reload.update(|n| *n += 1)
                                             })
@@ -360,7 +386,9 @@ pub fn ManagedIdentityDetailPane(
                                         meeting_policy_open.set(true)
                                     })
                                     busy=Signal::derive(move || busy.get())
+                                    empty_message=held_empty_message
                                 />
+                                {rbac_panel}
                                 {exchange_section}
                                 {sharepoint_section}
                                 <DirectoryRolesSection

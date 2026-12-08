@@ -6,12 +6,15 @@
 //! migration. The old tab's "Effective mailbox scope" table is gone on
 //! purpose — the per-row Scope badges in the table above are that view.
 //!
-//! Callers render this only when the principal declares/holds an
+//! An app registration's tab renders this only when the app declares an
 //! Exchange-scopable permission, so the section never probes Exchange for the
-//! vast majority of apps. Accepted tradeoff: an app whose *only* Exchange
-//! artifact is a leftover RBAC role assignment (no mail permission anywhere)
-//! won't show the section — the Resource Access mailbox lookup still surfaces
-//! those.
+//! vast majority of apps (a declaration survives the scoped grant's strip, so
+//! a scoped app still shows it). A bare service principal has no declaration
+//! and a scoped one holds no Entra grant, so its tabs read the role
+//! assignments themselves (`exchange_rbac_roles`) and render this when a mail
+//! permission is held OR an assignment exists. With no held mail permission
+//! the section is "RBAC-only": nothing is left for a grant to derive roles
+//! from, so it offers the managed group, the move and the removal only.
 
 use leptos::prelude::*;
 use thaw::{Button, ButtonAppearance, Field, Input};
@@ -54,6 +57,12 @@ pub fn ExchangeScopingSection(
     /// side), so an app-registration caller passes an empty vec.
     #[prop(into, optional)]
     mail_permissions: Signal<Vec<String>>,
+    /// The caller already lists this principal's role assignments above the
+    /// section (the bare-SP tabs' "Exchange RBAC roles" table). The section
+    /// then makes no read of its own and shows no second copy, and its Refresh
+    /// reloads the caller.
+    #[prop(optional)]
+    roles_listed_by_caller: bool,
     /// Fired after a mutation (grant, or a non-dry-run migration with no
     /// failures). The caller's reload rebuilds this whole section, so durable
     /// success feedback rides a toast — inline notes here only survive on the
@@ -84,6 +93,13 @@ pub fn ExchangeScopingSection(
         }
     });
     let is_mi = Signal::derive(move || target.with(|t| t.is_managed_identity));
+    // A bare service principal holding no mail permission: its mailbox access
+    // is Exchange role assignments alone. A grant has nothing to derive roles
+    // from (the backend refuses it, `no_scopable_permission`), and removing the
+    // assignments revokes access instead of widening it to an Entra grant.
+    let rbac_only = Signal::derive(move || {
+        target.with(|t| t.object_id.is_none()) && mail_permissions.with(Vec::is_empty)
+    });
 
     let groups_text = RwSignal::new(String::new());
     // Drives the shared-core grant flow (`run_grant`).
@@ -93,6 +109,13 @@ pub fn ExchangeScopingSection(
     // same key this file's existing "Grant consent" button already passes.
     // Offering the wrong set is the exact mis-mapping FR-02 found in the scope
     // wizard, where an org-wide Graph grant offered the Exchange scopes.
+    // What "Remove all…" does depends on what is left behind it. Read once:
+    // the caller rebuilds this section whenever the held permissions change.
+    let remove_body = if rbac_only.get_untracked() {
+        "This removes every Exchange role assignment for this principal. It holds no org-wide Microsoft Entra mail permission, so it loses its mailbox access entirely. The management scope and the mail-enabled group are left in place so the scoping can be re-applied."
+    } else {
+        "This removes every Exchange role assignment for this principal, so its mail permissions revert to the org-wide access the Entra grant allows — this widens access, it does not revoke it. The management scope and the mail-enabled group are left in place so the scoping can be re-applied."
+    };
     let grant_cmd = use_command().with_consent_feature("exchange");
 
     // Resolved managed scope group (`app_scope_group_<appId>`) state — owned
@@ -174,7 +197,7 @@ pub fn ExchangeScopingSection(
         let is_open = open.get();
         let _ = reload.get();
         async move {
-            if !is_open {
+            if !is_open || roles_listed_by_caller {
                 return Ok(Vec::new());
             }
             let Some(t) = tenant else {
@@ -390,6 +413,15 @@ pub fn ExchangeScopingSection(
 
             <ManagedScopeGroupPanel app_id=app_id group_state=group_state />
 
+            {move || rbac_only.get().then(|| view! {
+                <Callout tone="info">
+                    {format!(
+                        "This {} holds no org-wide mail permission, so there is nothing further to scope: its mailbox access is the Exchange role assignments alone. Change which mailboxes it reaches by editing the managed group's members. To add another mail permission, use Grant access.",
+                        noun.get_untracked(),
+                    )}
+                </Callout>
+            })}
+            {move || (!rbac_only.get()).then(|| view! {
             <div class="actions-row">
                 <Button
                     appearance=Signal::derive(|| ButtonAppearance::Primary)
@@ -420,6 +452,7 @@ pub fn ExchangeScopingSection(
                     )
                 }}
             </span>
+            })}
 
             // The recommended path strips org-wide grants, so it states that in
             // a confirm instead of leaving it to the hint above
@@ -494,6 +527,7 @@ pub fn ExchangeScopingSection(
                     })
             }}
 
+                            {move || (!rbac_only.get()).then(|| view! {
                             <hr />
                             <strong>"Advanced: scope to existing groups"</strong>
                             <MailboxGroupsField
@@ -516,6 +550,7 @@ pub fn ExchangeScopingSection(
                                     "Grant, keep org-wide grants"
                                 </Button>
                             </div>
+                            })}
                             {move || {
                                 grant_cmd
                                     .error
@@ -545,7 +580,13 @@ pub fn ExchangeScopingSection(
                                     </Button>
                                     <Button
                                         appearance=Signal::derive(|| ButtonAppearance::Subtle)
-                                        on_click=Box::new(move |_| reload.update(|n| *n += 1))
+                                        on_click=Box::new(move |_| {
+                                            if roles_listed_by_caller {
+                                                on_changed.run(());
+                                            } else {
+                                                reload.update(|n| *n += 1);
+                                            }
+                                        })
                                     >
                                         "Refresh"
                                     </Button>
@@ -689,7 +730,7 @@ pub fn ExchangeScopingSection(
                             <ConfirmDialog
                                 open=Signal::derive(move || confirm_remove.get())
                                 title="Remove Exchange mailbox scoping?"
-                                body="This removes every Exchange role assignment for this principal, so its mail permissions revert to the org-wide access the Entra grant allows — this widens access, it does not revoke it. The management scope and the mail-enabled group are left in place so the scoping can be re-applied."
+                                body=remove_body
                                 // "This principal" is whichever detail window the
                                 // section is mounted in, and the modal covers them
                                 // all — so it names the principal it will widen.
@@ -732,6 +773,12 @@ pub fn ExchangeScopingSection(
                                 })
                                 on_close=Callback::new(move |_| confirm_remove.set(false))
                             />
+                            {roles_listed_by_caller.then(|| view! {
+                                <span class="ui-text hint">
+                                    "Listed under Exchange RBAC roles above."
+                                </span>
+                            })}
+                            {(!roles_listed_by_caller).then(|| view! {
                             <Suspense fallback=move || {
                                 view! {
                                     <Spinner label="Loading…" />
@@ -793,6 +840,7 @@ pub fn ExchangeScopingSection(
                                     }
                                 })}
                             </Suspense>
+                            })}
 
                             {move || (!is_mi.get()).then(|| view! {
                             <hr />
@@ -921,7 +969,7 @@ fn removal_failure_note(res: &exchange::ExchangeAccessRemovalResult) -> Option<S
 /// Blank strings count as absent. Other raw `RecipientWriteScope` values are
 /// never shown: an unfamiliar value on a genuinely org-wide row would
 /// otherwise read as a confinement.
-fn assignment_scope_label(a: &exchange::ExchangeRoleAssignmentDto) -> String {
+pub(crate) fn assignment_scope_label(a: &exchange::ExchangeRoleAssignmentDto) -> String {
     let present = |v: &Option<String>| {
         v.as_deref()
             .map(str::trim)

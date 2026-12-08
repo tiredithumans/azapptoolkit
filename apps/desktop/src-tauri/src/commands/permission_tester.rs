@@ -155,7 +155,7 @@ fn rbac_reach_from_rows(rows: &[ExoAuthorizationResult]) -> RbacReach {
 
 /// Probes Exchange RBAC for whether `app_id` reaches `mailbox`, mapping the
 /// outcome to an [`RbacReach`]. A missing-object error means the principal isn't
-/// in Exchange's SP store (the managed-identity case) ⇒ *definitely* no RBAC
+/// in Exchange's SP store (e.g. a never-scoped managed identity) ⇒ *definitely* no RBAC
 /// layer, distinct from an indeterminate probe failure (a 403/transient error,
 /// which must never be read as "no access"). `log_context` tags the info log
 /// emitted when Exchange can't answer. Shared by `test_mailbox_access` and the
@@ -176,7 +176,7 @@ async fn rbac_reach_for(
             // a NUL-padded blob that otherwise floods the log.
             tracing::info!(%app_id, code = err.ui_code(), "{log_context}");
             if err.is_missing_object() {
-                // Not in Exchange's SP store (the managed-identity case) ⇒
+                // Not in Exchange's SP store (e.g. a never-scoped managed identity) ⇒
                 // definitely no RBAC layer, not an indeterminate probe.
                 RbacReach::None {
                     had_assignments: false,

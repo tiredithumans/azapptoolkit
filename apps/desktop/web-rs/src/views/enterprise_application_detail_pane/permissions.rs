@@ -4,12 +4,15 @@ use crate::bindings::exchange::PrincipalPermission;
 use crate::bindings::graph_roles;
 use crate::bindings::permissions as permissions_bindings;
 use crate::components::directory_roles_section::DirectoryRolesSection;
+use crate::components::exchange_rbac_roles::{
+    ExchangeRbacRolesPanel, RBAC_ONLY_EMPTY_MESSAGE, use_exchange_role_assignments,
+};
 use crate::components::exchange_scoping_section::ExchangeScopingSection;
 use crate::components::held_permissions_panel::{HeldPermissionsPanel, graph_values};
 use crate::components::orgwide_scope_callout::OrgwideScopeCallout;
 use crate::components::permission_picker::PickerSelection;
 use crate::components::scope_badge::is_exchange_scopable_on;
-use crate::components::scope_unavailable_banner::ScopeUnavailableBanner;
+use crate::components::scope_unavailable_banner::{SCOPE_COLUMN, ScopeUnavailableBanner};
 use crate::components::scope_wizard::{ScopeTarget, ScopeWizard};
 use crate::components::sharepoint_item_scopes_section::SharePointItemScopesSection;
 use crate::components::sharepoint_sites_section::SharePointSitesSection;
@@ -23,9 +26,7 @@ use azapptoolkit_core::scoping::{
 use std::collections::HashMap;
 
 #[component]
-pub(super) fn PermissionsContent(
-    signal: Signal<Arc<EnterpriseApplicationDetail>>,
-) -> impl IntoView {
+pub fn PermissionsContent(signal: Signal<Arc<EnterpriseApplicationDetail>>) -> impl IntoView {
     let session = use_session();
     let tenant = session.active_tenant;
     let sp_id = Signal::derive(move || signal.with(|d| d.service_principal.id.clone()));
@@ -100,6 +101,11 @@ pub(super) fn PermissionsContent(
         }
     });
 
+    // Mailbox access held only as Exchange role assignments: a scoped service
+    // principal keeps no Entra grant, so without this read its tab is empty.
+    // This tab mounts on first visit, so that is when Exchange is asked.
+    let rbac_roles = use_exchange_role_assignments(app_id, reload);
+
     // Revoke a held app-role grant — the same generic delete the managed-identity
     // view uses (an enterprise app's SP is a service principal too). Staged behind
     // a confirmation dialog (parity with the managed-identity pane, which gates the
@@ -162,7 +168,7 @@ pub(super) fn PermissionsContent(
 
     // The unified "Grant access" wizard — always reachable, so a bare SP can be
     // granted/scoped from the start (the Exchange section below only appears once
-    // the SP already holds a mail permission). A row's "Scope…" opens it
+    // the SP holds a mail permission or an Exchange role). A row's "Scope…" opens it
     // pre-selected to that permission (`wizard_preseed`); the header button opens
     // it blank.
     let wizard_open = RwSignal::new(false);
@@ -268,17 +274,29 @@ pub(super) fn PermissionsContent(
                             let scope_result = mail_scopes.await;
                             let scope_error = scope_result.as_ref().err().cloned();
                             let scope_map = scope_result.unwrap_or_default();
-                            let scope_banner = scope_error.map(|e| {
+                            // One banner: a failed role-assignment read is the
+                            // same Exchange gap, and the scope one is raised first.
+                            let (rbac_rows, rbac_error) = match rbac_roles.await {
+                                Ok(rows) => (rows, None),
+                                Err(e) => (Vec::new(), Some(e)),
+                            };
+                            let scope_banner = scope_error
+                                .map(|e| (e, SCOPE_COLUMN))
+                                .or(rbac_error.map(|e| (e, "Exchange RBAC roles")))
+                                .map(|(e, subject)| {
                                 view! {
                                     <ScopeUnavailableBanner
                                         error=e
+                                        subject=subject
                                         on_retry=Callback::new(move |()| reload.update(|n| *n += 1))
                                     />
                                 }
                             });
                             // Same Exchange/SharePoint scoping sections the app-reg
                             // Permissions tab hosts, keyed off the *held* grants (an
-                            // SP has no manifest). The local `reload` bump refetches
+                            // SP has no manifest) — plus, for Exchange, the role
+                            // assignments a scoped SP keeps once its Entra grant
+                            // is stripped. The local `reload` bump refetches
                             // the held list + scope verdicts after a coarse grant.
                             let mail_values: Vec<String> = list
                                 .iter()
@@ -331,7 +349,12 @@ pub(super) fn PermissionsContent(
                                         />
                                     }
                                 });
-                            let exchange_section = (!mail_values.is_empty()).then(|| {
+                            let has_rbac = !rbac_rows.is_empty();
+                            let held_empty_message = (has_rbac && list.is_empty())
+                                .then(|| RBAC_ONLY_EMPTY_MESSAGE.to_string());
+                            let rbac_panel = has_rbac
+                                .then(|| view! { <ExchangeRbacRolesPanel assignments=rbac_rows /> });
+                            let exchange_section = (!mail_values.is_empty() || has_rbac).then(|| {
                                 view! {
                                     <ExchangeScopingSection
                                         app_id=app_id
@@ -345,6 +368,7 @@ pub(super) fn PermissionsContent(
                                         mail_permissions=Signal::derive(move || {
                                             mail_values.clone()
                                         })
+                                        roles_listed_by_caller=true
                                         on_changed=Callback::new(move |()| {
                                             reload.update(|n| *n += 1)
                                         })
@@ -386,7 +410,9 @@ pub(super) fn PermissionsContent(
                                         meeting_policy_open.set(true)
                                     })
                                     busy=Signal::derive(move || revoke_cmd.busy.get())
+                                    empty_message=held_empty_message
                                 />
+                                {rbac_panel}
                                 {exchange_section}
                                 {sharepoint_section}
                                 {item_section}

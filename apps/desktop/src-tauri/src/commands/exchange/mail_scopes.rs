@@ -104,8 +104,8 @@ pub(crate) async fn try_held_orgwide_mail_permissions(
 /// scoped role to reach every mailbox, so that permission is reported `OrgWide`,
 /// which is what actually catches "scope created but org-wide grant never removed".
 /// When the probe *fails*, the verdict depends on why: a
-/// principal Exchange can't resolve (a managed identity isn't in its SP store)
-/// has no RBAC scope, so it resolves to `OrgWide` — or to `Scoped` if a legacy
+/// principal Exchange can't resolve (never registered in its SP store, e.g. a
+/// managed identity that was never scoped) has no RBAC scope, so it resolves to `OrgWide` — or to `Scoped` if a legacy
 /// Application Access Policy confines it; only a genuine 403/consent failure
 /// degrades to a propagated error (caller surfaces `Unknown` + a reason). When
 /// `enrich` is set, a `Scoped` verdict is augmented with the scope's recipient
