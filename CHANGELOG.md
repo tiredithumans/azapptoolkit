@@ -6,9 +6,15 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-08
+
 ### Fixed
 
 - Managed identity and enterprise app Permissions tabs now show mailbox access granted only via Exchange RBAC.
+
+### Security
+
+- Updated the JSON parser the app uses, fixing three vulnerabilities reported in the previous version.
 
 ## [0.37.0] - 2026-12-04
 
