@@ -33,6 +33,8 @@ mod deleted_apps;
 mod enterprise_access_tab;
 #[path = "gui/enterprise_application_list.rs"]
 mod enterprise_application_list;
+#[path = "gui/enterprise_rbac_roles.rs"]
+mod enterprise_rbac_roles;
 #[path = "gui/expose_api_tab.rs"]
 mod expose_api_tab;
 #[path = "gui/federated_tab.rs"]

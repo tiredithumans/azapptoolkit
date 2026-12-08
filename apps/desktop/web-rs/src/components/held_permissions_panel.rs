@@ -108,6 +108,11 @@ pub fn HeldPermissionsPanel(
     /// signal when the caller renders the panel read-only.
     #[prop(optional, into)]
     busy: Signal<bool>,
+    /// Replaces "holds no application permissions" when the list is empty. The
+    /// bare-SP tabs pass it for a principal whose mailbox access is Exchange
+    /// RBAC only: it holds no Entra grant, but saying it holds nothing is wrong.
+    #[prop(optional_no_strip)]
+    empty_message: Option<String>,
 ) -> impl IntoView {
     // Over-privilege banner over the granted permissions. Carries the RESOURCE,
     // not just the value: `Mail.ReadWrite` on Microsoft Graph and on Office 365
@@ -325,7 +330,8 @@ pub fn HeldPermissionsPanel(
         <DataTable
             headers=headers
             rows=permissions
-            empty_message="This identity holds no application permissions."
+            empty_message=empty_message
+                .unwrap_or_else(|| "This identity holds no application permissions.".to_string())
             row=row
         />
     }

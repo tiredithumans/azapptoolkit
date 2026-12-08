@@ -48,7 +48,9 @@ mod owners;
 // `pub` for the same reason as `sso_tab`: the GUI tests mount the Provisioning
 // tab directly to drive its consent round trip.
 pub mod panels;
-mod permissions;
+// `pub` for the same reason as `access`: the GUI tests mount the Permissions
+// tab directly to drive its Exchange RBAC read.
+pub mod permissions;
 // `pub` so the GUI tests can mount the SSO tab (and its rollover panel)
 // directly, the same way `AuthenticationTab` is mounted — driving the pane to a
 // non-default tab from a test needs machinery this behaviour doesn't warrant.

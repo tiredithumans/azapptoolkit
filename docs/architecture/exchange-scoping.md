@@ -150,7 +150,18 @@ reconciliation and the legacy-AAP fold) is described in
 service principals too, so the same verdict applies — but they have no app registration manifest,
 so the MI detail view uses `get_mail_scopes_for_principal(tenant_id, app_id, permissions)` (keyed
 on the SP's app id + its *granted* app-role values) instead of `get_mail_permission_scopes` (which
-reads a manifest). A detail-path verdict is enriched with the scope's filter and group
+reads a manifest). Those verdicts are keyed on what the principal still *holds*, and a scoped bare
+service principal holds nothing: the scoped grant strips the org-wide Entra grant and there is no
+manifest to declare in. So the MI and enterprise Permissions tabs also read the principal's role
+assignments on first visit (`components::exchange_rbac_roles::use_exchange_role_assignments` →
+`list_exchange_role_assignments`, uncached, re-read on the pane's reload), list them in an
+"Exchange RBAC roles" table, and show `ExchangeScopingSection` when a mail value is held **or** a
+role assignment exists. With no held mail value the section is in its RBAC-only mode: no grant
+controls (the backend refuses a grant with nothing to derive roles from, `no_scopable_permission`),
+and "Remove all…" says the principal loses mailbox access instead of widening. A principal Exchange
+has never seen answers an empty list (`invoke_optional`), so a never-scoped one renders nothing
+extra; a failed read shows `ScopeUnavailableBanner` and leaves the Entra table in place. A
+detail-path verdict is enriched with the scope's filter and group
 count only when the matching rows name exactly **one** scope (`verdict::distinct_scope_names`):
 several scopes produce the joined display name "A, B", which names no scope, so it is never looked
 up as one. The badge rendering for all three surfaces lives in one place —
@@ -222,8 +233,8 @@ created the Entra SP busts the list tier itself) lives in
   unless it carries `app_id` (`principal_mismatch`, the SharePoint grants' `require_same_app`),
   before any Exchange call or Graph write; from there on it passes Graph's own ids.
 
-The MI grant form opens an inline scope panel for a scopable permission; non-scopable ones grant
-org-wide as before.
+A managed identity is granted and scoped through the same "Grant access" wizard as every other
+principal (the inline MI scope panel is retired); non-scopable permissions grant org-wide.
 
 `remove_unscoped_grants` strips only targets whose scoped role landed, through the shared
 `graph_roles::strip_app_role_grants`, and reports what is still held org-wide from the **live

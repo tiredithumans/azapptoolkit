@@ -49,6 +49,10 @@ async fn mount_mi_permissions_with(
         &Vec::<MailScopeEntry>::new(),
     );
     ts::mock_ok(
+        "list_exchange_role_assignments",
+        &Vec::<azapptoolkit_dto::exchange::ExchangeRoleAssignmentDto>::new(),
+    );
+    ts::mock_ok(
         "list_managed_identity_azure_roles",
         &AzureRolesResult::default(),
     );

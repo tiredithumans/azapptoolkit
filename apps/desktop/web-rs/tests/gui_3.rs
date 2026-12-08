@@ -20,6 +20,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 mod app_site_access;
 #[path = "gui/directory_roles.rs"]
 mod directory_roles;
+#[path = "gui/exchange_rbac_roles.rs"]
+mod exchange_rbac_roles;
 #[path = "gui/gallery.rs"]
 mod gallery;
 #[path = "gui/grant_expiry.rs"]

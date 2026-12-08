@@ -84,7 +84,9 @@ pub fn ManagedIdentityDetailWindow(
 
     // Effective Exchange mailbox scoping for this identity's mail permissions.
     // Resolves the identity's `app_id` from the cached list (keyed on `mi_id`),
-    // then the held mail values; empty when it holds no scopable mail permission.
+    // then the held mail values; empty when it holds no scopable mail permission
+    // (verdicts are keyed on held values — access held only as Exchange roles is
+    // read by the pane itself, `components::exchange_rbac_roles`).
     // Its own resource so the non-Send binding runs on the local executor.
     let mail_scopes = LocalResource::new(move || {
         let tenant = tenant.get();

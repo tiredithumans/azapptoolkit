@@ -160,7 +160,8 @@ restricts the other):
    **honoring the per-row `InScope` flag**: the cmdlet returns one row per role assignment whether
    or not the mailbox is covered, so a row with `InScope = false` means "permission held but NOT
    over this mailbox" — it must never read as access. A missing-object error means the principal
-   isn't in Exchange's SP store (the managed-identity case) ⇒ definitively no RBAC layer; other
+   isn't in Exchange's SP store (e.g. a managed identity that was never scoped; scoping one
+   registers it) ⇒ definitively no RBAC layer; other
    failures leave the layer indeterminate (verdict `unknown` only if the Entra layer grants
    nothing).
 
