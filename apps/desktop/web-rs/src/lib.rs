@@ -10,6 +10,11 @@
 //! through a `pub` item still warns (and fails `just web-clippy`).
 
 use leptos::prelude::*;
+// Only the shipped build's context-menu guard casts JS values here, and no
+// debug or demo build compiles it: check a change to this with
+// `cargo check --release --target wasm32-unknown-unknown`.
+#[cfg(not(any(debug_assertions, feature = "demo")))]
+use wasm_bindgen::JsCast;
 
 pub mod bindings;
 pub mod components;
