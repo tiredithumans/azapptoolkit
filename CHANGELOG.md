@@ -11,6 +11,10 @@ After 0.34.1, each change is one line written for the person using the app.
 - Buttons show a focus ring, use the app's accent colour in dark mode, and turn grey whenever disabled.
 - Text boxes share the dropdowns' border, and five unlabelled ones are now named for screen readers.
 
+### Fixed
+
+- Screen readers now announce "Allowed member types" for the two checkboxes in the app role dialog.
+
 ## [0.37.1] - 2026-12-08
 
 ### Fixed

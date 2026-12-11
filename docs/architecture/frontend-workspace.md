@@ -217,7 +217,9 @@ surfaces reuse it rather than re-implementing the markup.
   rather than "No matches." — the bug two of the four copies had.
 - **Form field labels** — `<Field label=…>` (`components::ui::Field`), drawn by the one
   `.ui-field__label` rule (medium weight, `--text-muted`). A label identical to body text
-  flattens every form; don't re-specify label typography per view.
+  flattens every form; don't re-specify label typography per view. A label over a set of
+  checkboxes is `<Field label=… group=true>`: a `role="group"` named by the label, since a
+  `<label for>` can name only one control.
 - **Table rows share one line** — every `.data-table` cell is `vertical-align: middle`, so text, a
   pill, an id with its copy button and a 32px action button all centre on the row; never top-align
   a cell to "fix" one column. A pill, `.scope-chips` or `CopyableId` directly in a cell takes a
@@ -246,7 +248,8 @@ Three primitives carry a name so a call site cannot forget one: a `Spinner` with
 "Working…" (a busy button swaps its text for a bare spinner, which left the button nameless), a
 `ProgressBar` defaults to "Progress", and a `warn` / `danger` `Callout` with no `role` is a polite
 `status` region so a warning that appears after an action is announced. A form control is named by a
-`Field` (its label names the first `ui::Input` / `ui::Textarea` inside it), a wrapping `<label>`
+`Field` (its label names the first `ui::Input` / `ui::Textarea` inside it; with `group=true` it
+names a set of checkboxes as a `role="group"`, each still named by its own label), a wrapping `<label>`
 with a `.visually-hidden` span, or `aria-label` (the `aria_label` prop of `Input` / `Textarea`
 outside a `Field`; a raw `<select>` / `<input>` inside one, which `Field` does not link) — never by
 its placeholder.
