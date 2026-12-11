@@ -61,11 +61,12 @@ where
 /// disposes that subtree — closing a dialog, closing an open item, a tenant
 /// switch, a tab rebuild.
 ///
-/// A Thaw `Input` / `Textarea` validates on blur through a `Callback` its own
-/// component owns. Chromium fires `blur` synchronously while it removes a
-/// focused element, and by then the reactive owner is already cleaned up, so
-/// the handler ran a disposed callback and panicked the webview: Escape on a
-/// dialog with the caret in a field, or Cmd/Ctrl-W on a pane with one focused.
+/// Chromium fires `blur` synchronously while it removes a focused element, and
+/// by then the reactive owner is already cleaned up, so a blur handler that
+/// reads what its component owns panics the webview. Thaw's `Input` /
+/// `Textarea` did (Escape on a dialog with the caret in a field, or
+/// Cmd/Ctrl-W on a pane with one focused); `ui::Input` and `ui::Textarea` have
+/// no such handler, but a view's own `on:blur` still can.
 /// Blurring first runs that handler while everything it reads is still alive,
 /// and the removal that follows has no focused element left to blur.
 pub fn blur_focus_within(scope: Option<&web_sys::Element>) {

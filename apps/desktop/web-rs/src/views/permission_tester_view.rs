@@ -15,15 +15,14 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
-use thaw::{Field, Input};
 
 use crate::bindings::permission_tester::{self, AccessVerdict, PermissionTestResult};
 use crate::bindings::{TenantContext, auth, search, sharepoint};
 use crate::components::permission_principal::principal_label;
 use crate::components::type_chip::{AppKind, TypeChip};
 use crate::components::ui::{
-    Badge, BadgeTone, Button, ButtonAppearance, Callout, DataTable, FormError, SectionHeader,
-    Spinner, TabBar, TabBarItem,
+    Badge, BadgeTone, Button, ButtonAppearance, Callout, DataTable, Field, FormError, Input,
+    SectionHeader, Spinner, TabBar, TabBarItem,
 };
 use crate::constants::TYPEAHEAD_DEBOUNCE_MS;
 use crate::hooks::use_debounced::use_debounced;
@@ -399,6 +398,7 @@ pub fn PermissionTesterView() -> impl IntoView {
                         type="text"
                         class="input"
                         role="combobox"
+                        aria-label="Identity"
                         aria-autocomplete="list"
                         aria-controls="tester-listbox"
                         aria-expanded=move || {

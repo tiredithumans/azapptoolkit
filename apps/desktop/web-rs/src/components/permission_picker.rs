@@ -17,7 +17,6 @@ use azapptoolkit_core::scoping::{
     is_sharepoint_orgwide,
 };
 use leptos::prelude::*;
-use thaw::Input;
 
 use crate::bindings::permissions::{
     self, CatalogResourceSummary, PermissionKind, ResourcePermissions,
@@ -25,7 +24,7 @@ use crate::bindings::permissions::{
 use crate::components::scope_badge::app_permission_risk_badge;
 use crate::components::type_chip::{AppKind, TypeChip};
 use crate::components::ui::{
-    Badge, BadgeTone, Card, DetailLoadError, SkeletonList, TabBar, TabBarItem,
+    Badge, BadgeTone, Card, DetailLoadError, Input, SkeletonList, TabBar, TabBarItem,
 };
 use crate::constants::*;
 use crate::hooks::use_debounced::use_debounced;

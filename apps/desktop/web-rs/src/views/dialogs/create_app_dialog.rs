@@ -2,11 +2,12 @@
 //! create-SP toggle.
 
 use leptos::prelude::*;
-use thaw::{Field, Input, Textarea};
 
 use crate::bindings::applications::{self, CreateApplicationInput};
 use crate::components::modal_shell::ModalShell;
-use crate::components::ui::{Button, ButtonAppearance, FormError, Select, Spinner};
+use crate::components::ui::{
+    Button, ButtonAppearance, Field, FormError, Input, Select, Spinner, Textarea,
+};
 use crate::hooks::use_command::use_command;
 use crate::state::{OpenItemKind, use_session};
 use crate::views::tabs::overview_tab::SIGN_IN_AUDIENCES;

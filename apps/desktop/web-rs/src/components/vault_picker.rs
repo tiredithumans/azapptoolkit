@@ -7,9 +7,9 @@
 //! operator who knows the name can always proceed.
 
 use leptos::prelude::*;
-use thaw::Input;
 
 use crate::bindings::keyvault;
+use crate::components::ui::Input;
 use crate::state::use_session;
 use crate::util::count_noun;
 

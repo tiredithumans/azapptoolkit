@@ -16,7 +16,8 @@ use wasm_bindgen_test::*;
 
 use azapptoolkit_web_rs::components::modal_shell::ModalShell;
 use azapptoolkit_web_rs::components::ui::{
-    Button, ButtonAppearance, DataTable, SkeletonList, TabBar, TabBarItem, tab_id,
+    Button, ButtonAppearance, DataTable, Field, Input, SkeletonList, TabBar, TabBarItem, Textarea,
+    tab_id,
 };
 use azapptoolkit_web_rs::test_support::{self as ts};
 
@@ -357,4 +358,175 @@ async fn a_disabled_button_is_natively_disabled_and_runs_nothing() {
     assert!(!button.has_attribute("disabled"));
     button.click();
     ts::wait_until("the click", || clicks.get_untracked() == 1).await;
+}
+
+/// A `Field`'s label names the first text control inside it and only that one
+/// (two controls under one label must not share a DOM id), and an `Input` is
+/// bound both ways to its signal.
+#[wasm_bindgen_test]
+async fn a_field_names_its_first_input_which_is_bound_both_ways() {
+    ts::reset();
+    let name = RwSignal::new("Contoso".to_string());
+    let other = RwSignal::new(String::new());
+    let _m = ts::mount_view(move || {
+        view! {
+            <div class="t-field">
+                <Field label="Display name">
+                    <Input value=name placeholder="e.g. Contoso CRM" />
+                    <Input value=other aria_label="Second" />
+                </Field>
+            </div>
+        }
+    });
+    ts::wait_until("the field", || ts::query(".t-field label").is_some()).await;
+    let label = ts::query(".t-field label").unwrap();
+    assert_eq!(label.text_content().as_deref(), Some("Display name"));
+    let target = label.get_attribute("for").expect("the label has a for");
+    let inputs = ts::query_all(".t-field input");
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].get_attribute("id").as_deref(), Some(&*target));
+    assert_eq!(inputs[0].get_attribute("type").as_deref(), Some("text"));
+    assert_eq!(
+        inputs[0].get_attribute("placeholder").as_deref(),
+        Some("e.g. Contoso CRM")
+    );
+    // The second control is not the label's, so it carries no id and is named
+    // by its own `aria_label`, on the <input> itself.
+    assert!(!inputs[1].has_attribute("id"));
+    assert_eq!(
+        inputs[1].get_attribute("aria-label").as_deref(),
+        Some("Second")
+    );
+
+    // Signal -> DOM, then DOM -> signal.
+    let first: web_sys::HtmlInputElement = wasm_bindgen::JsCast::unchecked_into(inputs[0].clone());
+    ts::wait_until("the initial value in the box", || {
+        first.value() == "Contoso"
+    })
+    .await;
+    name.set("Fabrikam".to_string());
+    ts::wait_until("the new value in the box", || first.value() == "Fabrikam").await;
+    ts::set_input_value(".t-field input", "Northwind");
+    ts::wait_until("the typed value in the signal", || {
+        name.get_untracked() == "Northwind"
+    })
+    .await;
+}
+
+/// A `Textarea` is named by its `Field` too, and typing reaches its signal.
+#[wasm_bindgen_test]
+async fn a_textarea_is_named_by_its_field_and_bound_both_ways() {
+    ts::reset();
+    let notes = RwSignal::new("one".to_string());
+    let _m = ts::mount_view(move || {
+        view! {
+            <div class="t-area">
+                <Field label="Notes">
+                    <Textarea value=notes placeholder="One per line" />
+                </Field>
+            </div>
+        }
+    });
+    ts::wait_until("the textarea", || ts::query(".t-area textarea").is_some()).await;
+    let area = ts::query(".t-area textarea").unwrap();
+    let target = ts::query(".t-area label").unwrap().get_attribute("for");
+    assert!(target.is_some());
+    assert_eq!(area.get_attribute("id"), target);
+    let el: web_sys::HtmlTextAreaElement = wasm_bindgen::JsCast::unchecked_into(area);
+    ts::wait_until("the initial value in the box", || el.value() == "one").await;
+    ts::set_textarea_value(".t-area textarea", "one\ntwo");
+    ts::wait_until("the typed value in the signal", || {
+        notes.get_untracked() == "one\ntwo"
+    })
+    .await;
+    notes.set(String::new());
+    ts::wait_until("the cleared box", || el.value().is_empty()).await;
+}
+
+/// A press on the box outside the `<input>` (here, a control in the suffix)
+/// focuses the input and is default-prevented, so it never takes the focus
+/// away; and removing the focused input from the page is quiet.
+#[wasm_bindgen_test]
+async fn a_press_on_the_input_box_keeps_focus_in_the_input() {
+    ts::reset();
+    let value = RwSignal::new("abc".to_string());
+    let shown = RwSignal::new(true);
+    let _m = ts::mount_view(move || {
+        view! {
+            <div class="t-suffix">
+                <Show when=move || shown.get()>
+                    <Input
+                        value=value
+                        aria_label="Filter"
+                        suffix=Box::new(|| {
+                            view! { <button type="button" class="t-clear">"x"</button> }.into_any()
+                        })
+                    />
+                </Show>
+            </div>
+        }
+    });
+    ts::wait_until("the input", || ts::query(".t-suffix input").is_some()).await;
+    assert!(ts::query(".t-suffix .ui-input--suffix").is_some());
+    // Built in JS: a real, cancelable, bubbling `MouseEvent`, without widening
+    // the crate's `web-sys` feature list for one test.
+    let press = || -> web_sys::Event {
+        let make = js_sys::Function::new_no_args(
+            "return new MouseEvent('mousedown', { bubbles: true, cancelable: true })",
+        );
+        wasm_bindgen::JsCast::unchecked_into(make.call0(&wasm_bindgen::JsValue::NULL).unwrap())
+    };
+
+    let on_suffix = press();
+    ts::query(".t-clear")
+        .unwrap()
+        .dispatch_event(&on_suffix)
+        .unwrap();
+    assert!(on_suffix.default_prevented());
+    assert!(ts::focused_matches(".t-suffix input"));
+
+    // A press on the <input> itself is the browser's to handle.
+    let on_input = press();
+    ts::query(".t-suffix input")
+        .unwrap()
+        .dispatch_event(&on_input)
+        .unwrap();
+    assert!(!on_input.default_prevented());
+
+    // Removing it while focused fires `blur` during the removal; nothing here
+    // may touch a disposed value.
+    shown.set(false);
+    ts::wait_until("the input to go", || ts::query(".t-suffix input").is_none()).await;
+}
+
+/// A `Field`'s id reaches only the controls inside it: an input that follows
+/// the field, or one inside an unlabelled field nested in it, is not the
+/// label's control and must not take its id.
+#[wasm_bindgen_test]
+async fn a_field_label_does_not_reach_outside_the_field() {
+    ts::reset();
+    let a = RwSignal::new(String::new());
+    let b = RwSignal::new(String::new());
+    let _m = ts::mount_view(move || {
+        view! {
+            <div class="t-scope">
+                <Field label="Role">
+                    <select aria-label="Role"></select>
+                    <Field>
+                        <Input value=a aria_label="Nested" />
+                    </Field>
+                </Field>
+                <Input value=b aria_label="After" />
+            </div>
+        }
+    });
+    ts::wait_until("the inputs", || ts::query_all(".t-scope input").len() == 2).await;
+    assert!(ts::query(".t-scope label[for]").is_some());
+    for input in ts::query_all(".t-scope input") {
+        assert!(
+            !input.has_attribute("id"),
+            "{:?} took the Role label's id",
+            input.get_attribute("aria-label")
+        );
+    }
 }

@@ -38,12 +38,14 @@ usage panel, the app site panel, the managed scope group panel, the Access tab, 
 controller) or at the top of the replay itself (`ScopeWizard::run_apply`, `SsoWizard::run_create`),
 which every caller then inherits.
 
-**Give up focus before disposing a subtree.** A Thaw `Input` / `Textarea` validates on blur
-through a `Callback` its own component owns, and Chromium fires `blur` synchronously while it
-removes a focused element — after the reactive owner is cleaned up. Escape on a dialog with the
-caret in a field, or Cmd/Ctrl-W on a pane with one focused, ran a disposed callback and panicked.
-`util::blur_focus_within(scope)` blurs the focused element (inside `scope`) so that handler runs
-while everything it reads is alive. It must run **before** the disposing write, and an `on_cleanup`
+**Give up focus before disposing a subtree.** Chromium fires `blur` synchronously while it
+removes a focused element — after the reactive owner is cleaned up — so a blur handler that reads
+anything its component owns panics. Thaw's `Input` / `Textarea` did (they validated on blur
+through a `Callback`): Escape on a dialog with the caret in a field, or Cmd/Ctrl-W on a pane with
+one focused, panicked the webview. `ui::Input` / `ui::Textarea` have no blur handler and write
+their signal with `try_set`, but a view's own `on:blur` can still be caught the same way, so the
+rule stands. `util::blur_focus_within(scope)` blurs the focused element (inside `scope`) so that
+handler runs while everything it reads is alive. It must run **before** the disposing write, and an `on_cleanup`
 is too late (an owner cleans its children first). The three places that dispose a subtree holding
 fields do it: `ModalShell` inside `Show`'s `when` (its memo is re-evaluated before the children are
 disposed, so every close path is covered — Escape, Cancel, a submit that lands),
@@ -105,11 +107,9 @@ surfaces reuse it rather than re-implementing the markup.
 - **Repeatable list-of-values field** — `components::uri_list_editor::UriListEditor`, backed by a
   `Copy` `UriListState` the parent builds from its DTO and reads back with `to_uris()` (pure
   presentation + state; the caller owns the save). One plain `<input>` per entry inside a
-  `<ul>`/`<li>` under `role="group"` + `aria-labelledby` — **not** a thaw `<Field>`, which mints
-  one id and injects it into every descendant input, so N rows would share a DOM id, and **not**
-  a thaw `<Input>`: its bordered/rounded box with an animated brand underline is right for a
-  standalone field and wrong for forty stacked rows, and overriding it means out-specificity-ing
-  rules thaw injects into `<head>` at runtime. The row owns its control, styled flat like a
+  `<ul>`/`<li>` under `role="group"` + `aria-labelledby` — **not** a `<Field>`, whose label names
+  one control (its first `Input`), and **not** a `ui::Input`: its bordered/rounded box with an
+  animated accent underline is right for a standalone field and wrong for forty stacked rows. The row owns its control, styled flat like a
   `.data-table` row with the affordance revealed on hover/focus. Rows are keyed by a stable
   `usize`, never by index, or an insert next to the caret drops focus mid-keystroke. A multi-line
   paste splits into rows — newlines only, because a redirect URI may legally contain `,` or `;`.
@@ -139,7 +139,7 @@ surfaces reuse it rather than re-implementing the markup.
   ID" / "App ID"); they used to be three different label styles in one narrow column.
 - **Select / dropdown** — `components::ui::Select` (two-way bound to a `RwSignal<String>`, named by
   its required `label`) or a hand-written `<select class="ui-select">` where the change handler
-  parses. Both are bare `<select>`s inside a thaw `Field`. Metrics match the thaw input and the button they sit beside, chevron is an
+  parses. Both are bare `<select>`s inside a `Field`. Metrics match the input and the button they sit beside, chevron is an
   inline-SVG data URI because the CSP forbids fetching one, and the stroke colour is baked into
   the URI so the dark-mode override swaps the whole image — keep the two in sync. `:root` also
   sets `color-scheme`, which is the only thing that reaches the OS-drawn popup list and the
@@ -150,7 +150,8 @@ surfaces reuse it rather than re-implementing the markup.
   ids from `tab_id`) to the one `role="tabpanel"` region the caller renders (Bulk Actions is the
   worked example; strips over keep-alive sibling panes stay unlinked). `SearchInput` likewise names
   its field with a hidden `<label for>` (default: the placeholder text) — a placeholder alone is
-  not an accessible name, and `attr:aria-label` on a thaw `Input` lands on the wrapper.
+  not an accessible name. (An `attr:` on `ui::Input` lands on its wrapper span; its `aria_label`
+  prop is the one that reaches the `<input>`.)
   **The** tab implementation: both detail panes, Security / Settings /
   Bulk Actions sub-tabs, the audit dashboard's facet bar, Resource Access, the permission picker's
   Application/Delegated choice, and the Access tab's Users/Groups. Do **not** reach for thaw's
@@ -214,9 +215,9 @@ surfaces reuse it rather than re-implementing the markup.
   `clear_on_pick=false` when the box should clear only after a mutation succeeds. The results
   region gates on the **raw** query, not the debounced one, so an untouched box renders nothing
   rather than "No matches." — the bug two of the four copies had.
-- **Form field labels** — thaw `<Field label=…>`, demoted app-wide by a single
-  `.thaw-field__label` rule (medium weight, `--text-muted`). Thaw's default renders a label
-  identical to body text, which flattens every form; don't re-specify label typography per view.
+- **Form field labels** — `<Field label=…>` (`components::ui::Field`), drawn by the one
+  `.ui-field__label` rule (medium weight, `--text-muted`). A label identical to body text
+  flattens every form; don't re-specify label typography per view.
 - **Table rows share one line** — every `.data-table` cell is `vertical-align: middle`, so text, a
   pill, an id with its copy button and a 32px action button all centre on the row; never top-align
   a cell to "fix" one column. A pill, `.scope-chips` or `CopyableId` directly in a cell takes a
@@ -245,8 +246,10 @@ Three primitives carry a name so a call site cannot forget one: a `Spinner` with
 "Working…" (a busy button swaps its text for a bare spinner, which left the button nameless), a
 `ProgressBar` defaults to "Progress", and a `warn` / `danger` `Callout` with no `role` is a polite
 `status` region so a warning that appears after an action is announced. A form control is named by a
-thaw `Field` (thaw controls), a wrapping `<label>` with a `.visually-hidden` span, or `aria-label`
-(a raw `<select>` / `<input>` inside a `Field`, which thaw does not link) — never by its placeholder.
+`Field` (its label names the first `ui::Input` / `ui::Textarea` inside it), a wrapping `<label>`
+with a `.visually-hidden` span, or `aria-label` (the `aria_label` prop of `Input` / `Textarea`
+outside a `Field`; a raw `<select>` / `<input>` inside one, which `Field` does not link) — never by
+its placeholder.
 `use_tab_cycle` pulls focus back into the dialog when it is outside every `.modal-backdrop`.
 
 ## Confirmation tiers
@@ -286,9 +289,12 @@ item nobody imports any more must move to `RETIRED`.
   with `ButtonAppearance`: a `<button type="button" class="ui-button ui-button--…">` with Thaw's
   medium metrics; `ButtonRef`/`ComponentRef` became its `node_ref`. A disabled button is grey on
   every rung, a `button--danger` one included, and it has a focus ring, which Thaw's had not).
+  The form controls went together: `Input` (`ui::Input`: the same wrapper span around a bare
+  `<input>`, with `InputSuffix` now its `suffix` prop), `Textarea` (`ui::Textarea`) and `Field`
+  (`ui::Field`, whose label names the first control inside it, where Thaw's gave every control
+  under it the same id). Their box takes the edge `.ui-select` already drew.
   Earlier, `Dialog` became `ModalShell` and `TabList`/`Tab` became `TabBar`.
-- **Still on Thaw:** the form controls (`Field`, `Input`, `Textarea`, `InputSuffix`) and
-  `ConfigProvider`/`Theme`, which go last. `ConfigProvider`'s wrapper div also sets
+- **Still on Thaw:** `ConfigProvider`/`Theme`, which go last. `ConfigProvider`'s wrapper div also sets
   the font every element inherits, to Thaw's stack (`'Segoe UI'` first), not `--font-sans`
   (`"Segoe UI Variable"` first); removing it moves Windows text to Segoe UI Variable unless the
   stack is carried over.

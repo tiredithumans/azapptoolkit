@@ -15,10 +15,9 @@
 //!   post-hoc warning into a correctable typo.
 
 use leptos::prelude::*;
-use thaw::{Field, Textarea};
 
 use crate::bindings::sharepoint::{self, SharePointResourceRef};
-use crate::components::ui::{Badge, BadgeTone, Callout, Spinner};
+use crate::components::ui::{Badge, BadgeTone, Callout, Field, Spinner, Textarea};
 use crate::hooks::use_debounced::use_debounced;
 use crate::state::use_session;
 use crate::util::parse_lines;

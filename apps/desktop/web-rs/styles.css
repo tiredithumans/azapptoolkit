@@ -398,6 +398,146 @@ body {
   background-color: transparent;
 }
 
+/* ---- Text fields (.ui-input, .ui-textarea, .ui-field) — src/components/ui ----
+   The box is a wrapper span around a bare <input> / <textarea>, with Thaw's
+   medium metrics (a 32px input with 12px side padding; a textarea of 52px to
+   260px; 14px/20px regular text; a 4px radius) and the edge the app's other
+   controls draw (`.ui-select`, `.ui-date-input`): `--border` on three sides and
+   `--control-border`, the 3:1 one, along the bottom. Focus is shown twice, as
+   it always was: the accent underline that grows along the bottom of the box,
+   and the stacked ring the global `input:focus-visible` rule below puts on the
+   element itself.
+
+   Ahead of the component rules for the same reason as `.ui-button`: a
+   one-class rule further down keeps winning the tie. */
+.ui-input,
+.ui-textarea {
+  position: relative;
+  display: inline-flex;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-bottom-color: var(--control-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface);
+}
+.ui-input {
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+  /* A span sizes to its content; without this the box collapsed to the
+     input's default width and clipped a long placeholder. */
+  width: 100%;
+  min-height: 32px;
+  vertical-align: middle;
+  font-size: var(--text-base);
+  font-weight: var(--weight-regular);
+  line-height: 20px;
+}
+.ui-textarea {
+  margin: 0;
+  padding: 0 0 2px;
+}
+.ui-input:hover,
+.ui-textarea:hover,
+.ui-input:focus-within,
+.ui-textarea:focus-within {
+  border-color: var(--border-strong);
+  border-bottom-color: var(--control-border);
+}
+/* Invisible, except in a forced-colors theme, where it is the focus box. */
+.ui-input:focus-within,
+.ui-textarea:focus-within {
+  outline: 2px solid transparent;
+}
+/* The focus underline: 2px of accent clipped to the rounded bottom edge,
+   growing out from the centre. */
+.ui-input::after,
+.ui-textarea::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  left: -1px;
+  box-sizing: border-box;
+  height: max(2px, var(--radius-sm));
+  border-bottom: 2px solid var(--accent);
+  border-bottom-right-radius: var(--radius-sm);
+  border-bottom-left-radius: var(--radius-sm);
+  clip-path: inset(calc(100% - 2px) 0 0 0);
+  transform: scaleX(0);
+  transition: transform 50ms ease;
+  pointer-events: none;
+}
+.ui-input:focus-within::after,
+.ui-textarea:focus-within::after {
+  transform: scaleX(1);
+  transition-duration: 200ms;
+}
+.ui-input__input,
+.ui-textarea__textarea {
+  box-sizing: border-box;
+  flex-grow: 1;
+  margin: 0;
+  border-style: none;
+  outline-style: none;
+  background-color: transparent;
+  color: var(--text);
+}
+.ui-input__input {
+  align-self: stretch;
+  min-width: 0;
+  padding: 0 var(--space-3);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+}
+.ui-textarea__textarea {
+  height: 100%;
+  min-height: 52px;
+  max-height: 260px;
+  padding: 6px var(--space-3);
+  font-family: inherit;
+  font-size: var(--text-base);
+  font-weight: var(--weight-regular);
+  line-height: 20px;
+  resize: none;
+}
+.ui-input__input::placeholder,
+.ui-textarea__textarea::placeholder {
+  color: var(--text-faint);
+  opacity: 1;
+}
+/* A suffix (SearchInput's clear ×) sits inside the box, so the box takes the
+   end padding and the text runs up to it. */
+.ui-input--suffix {
+  padding-right: 10px;
+}
+.ui-input--suffix > .ui-input__input {
+  padding-right: 2px;
+}
+.ui-input__suffix {
+  display: flex;
+  box-sizing: border-box;
+  color: var(--text-muted);
+}
+
+/* A form row: the label above its control. The label is the quieter half of
+   the pair (medium weight, muted), as `.read-grid`'s is for a read-only one:
+   at body size and colour it read as one more line of content, and a form of
+   them had no hierarchy. */
+.ui-field {
+  display: grid;
+}
+.ui-field__label {
+  margin-bottom: 2px;
+  padding: 2px 0;
+  color: var(--text-muted);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  line-height: 20px;
+}
+
 /* Keyboard-focus ring (Fluent-style stacked outline) for interactive rows and
  * nav items. A list row is reachable because `VirtualList` gives the rendered
  * window a roving tabindex (`hooks::use_grid_keynav`) — until that landed this
@@ -407,8 +547,8 @@ body {
   outline: none;
   box-shadow: var(--focus-ring);
 }
-/* Global keyboard-focus ring for form fields. Thaw renders bare
- * <input>/<select>/<textarea> elements, so an element selector reaches them.
+/* Global keyboard-focus ring for form fields. Every one is a bare
+ * <input>/<select>/<textarea> element, so an element selector reaches them.
  * Checkbox/radio keep their native focus indicator (the stacked ring reads
  * poorly on tiny square controls). */
 input:not([type="checkbox"]):not([type="radio"]):focus-visible,
@@ -444,29 +584,6 @@ textarea:focus-visible {
 .claims-editor__row > button:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
-}
-
-/* Thaw's `<Field label=…>` renders its label at body size, regular weight, and
- * the primary foreground — byte-identical to the value underneath it, so with
- * ~70 Fields across the app a label read as just another line of content and a
- * form had no visual hierarchy at all. (The Access tab's "Role" / "Assign" /
- * "Search by name" stack was the clearest case.) Demote it the way the app
- * already demotes its own hand-rolled `.sso-field__label`: same size, medium
- * weight, muted — the label is the quieter half of a label/value pair.
- * App-side because Thaw offers no token for this; `.thaw-field__label` is a
- * single class, so this rule out-specificities nothing and simply lands later
- * in the cascade than Thaw's runtime-injected `.thaw-label--regular`. */
-.thaw-field__label {
-  font-weight: var(--weight-medium);
-  color: var(--text-muted);
-}
-
-/* Thaw <Input> renders a `.thaw-input` wrapper span around the inner
- * `.thaw-input__input`; with no width set, the wrapper collapses to
- * min-content and clips long placeholder hints. Fill the container so the
- * full hint shows. */
-.thaw-input {
-  width: 100%;
 }
 
 /* Destructive-action buttons (Delete / Remove / Revoke). Class sits on a
@@ -683,7 +800,7 @@ h3 {
    leaving most of the pane empty. A `<dl>` whose pairs are `__item` groups in
    an auto-fill grid: the pane's width becomes columns, and a 900px window
    still gets one. The label is the quieter half of the pair, as
-   `.thaw-field__label` is for a form. */
+   `.ui-field__label` is for a form. */
 .read-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
@@ -3395,7 +3512,7 @@ h3 {
    grey 1px border, square corners, zero padding, and a font the UA picked
    (Arial), so they didn't even inherit the app's typeface. Next to the app's
    rounded, padded inputs and buttons they read as someone else's control.
-   Metrics deliberately match `.thaw-input` / `.ui-icon-btn` (32px box,
+   Metrics deliberately match `.ui-input` / `.ui-icon-btn` (32px box,
    --radius-md) so a select can sit beside either without a seam.
    Applied via `.ui-select`, the class `components::ui::Select` and the
    hand-written selects both render. (Thaw's own `Select` is retired: its
@@ -3412,9 +3529,9 @@ h3 {
   padding: 0 calc(var(--space-5) + var(--space-1)) 0 var(--space-2);
   border: 1px solid var(--border);
   border-bottom-color: var(--control-border);
-  /* --radius-sm, not --radius-md: these sit inline with thaw `Input`s in the
-     same form (Access tab: Role above the directory search), and thaw's
-     `--borderRadiusMedium` resolves to 4px. 6px here left a visible seam. */
+  /* --radius-sm, not --radius-md: these sit inline with `Input`s in the
+     same form (Access tab: Role above the directory search), which are 4px.
+     6px here left a visible seam. */
   border-radius: var(--radius-sm);
   background-color: var(--surface);
   color: var(--text);
@@ -3458,7 +3575,7 @@ h3 {
 }
 
 /* ---- SearchInput clear (×) ---- */
-/* Sits in the Thaw input suffix slot; appears only when the field is non-empty
+/* Sits in the input's suffix slot; appears only when the field is non-empty
    (the component gates the render). Sized to match the suffix icon row. */
 .search-input__clear {
   display: inline-flex;

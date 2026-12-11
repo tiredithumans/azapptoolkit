@@ -11,11 +11,12 @@
 //! `group_state` so it can read the resolved group (e.g. its SMTP for a grant).
 
 use leptos::prelude::*;
-use thaw::{Field, Textarea};
 
 use crate::bindings::auth;
 use crate::bindings::exchange;
-use crate::components::ui::{Badge, BadgeTone, Button, ButtonAppearance, FormError, SkeletonList};
+use crate::components::ui::{
+    Badge, BadgeTone, Button, ButtonAppearance, Field, FormError, SkeletonList, Textarea,
+};
 use crate::components::ui::{Callout, Spinner};
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;

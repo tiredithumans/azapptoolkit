@@ -17,7 +17,6 @@
 //! from, so it offers the managed group, the move and the removal only.
 
 use leptos::prelude::*;
-use thaw::{Field, Input};
 
 use azapptoolkit_core::defaults::TenantDefaults;
 
@@ -29,7 +28,9 @@ use crate::components::group_autocomplete::MailboxGroupsField;
 use crate::components::managed_scope_group_panel::ManagedScopeGroupPanel;
 use crate::components::retired_scope_groups::RetiredScopeGroups;
 use crate::components::scope_wizard::ScopeTarget;
-use crate::components::ui::{Button, ButtonAppearance, Callout, DataTable, FormError, Spinner};
+use crate::components::ui::{
+    Button, ButtonAppearance, Callout, DataTable, Field, FormError, Input, Spinner,
+};
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;
 use crate::util::{count_noun, no_tenant, parse_lines};
