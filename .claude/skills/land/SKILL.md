@@ -62,6 +62,8 @@ ambiguous, or if a gate fails.
 - `gh pr merge <num> --merge --delete-branch` — this repo uses merge commits. The command also
   checks out `main`, fast-forwards it, and deletes the local branch.
 - `git fetch --prune` to drop the stale remote-tracking ref it leaves behind.
+- Sweep what earlier work left: `git worktree prune`, then `git branch -d <name>` for each local
+  branch `git branch -vv` marks `: gone]`. `-d` refuses unmerged work; leave those and list them.
 - Confirm `git status` is clean on the updated `main`, then report the PR URL and merge commit.
 
 ## Failure handling
