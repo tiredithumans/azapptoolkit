@@ -12,13 +12,12 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use leptos::prelude::*;
-use thaw::Input;
 
 use crate::bindings::sso::{
     ClaimSchemaEntryDto, ClaimsPolicyDto, ClaimsTransformationDto, DEFAULT_NAME_ID_ATTRIBUTE,
     DEFAULT_SAML_CLAIMS, TransformInputClaimDto, TransformOutputClaimDto, TransformParamDto,
 };
-use crate::components::ui::{Button, ButtonAppearance, Callout, Select};
+use crate::components::ui::{Button, ButtonAppearance, Callout, Input, Select};
 
 /// The directory `Source` values plus the UI-only `constant` sentinel (a claim
 /// with no source, just a static `Value`).
@@ -96,10 +95,8 @@ fn seed_basic_override(
 /// editor, so a per-row key alone would collide across editors.
 static NEXT_FIELD_ID: AtomicUsize = AtomicUsize::new(0);
 
-/// A thaw `Input` named by a visually-hidden `<label for>`. A placeholder alone
-/// vanishes on the first keystroke and is not a reliable accessible name, and
-/// `attr:aria-label` on thaw's `Input` lands on its wrapper `<span>`, not the
-/// `<input>` — the `id` prop is the one thaw forwards to the real control.
+/// An `Input` named by a visually-hidden `<label for>`: a placeholder alone
+/// vanishes on the first keystroke and is not a reliable accessible name.
 #[component]
 fn LabelledInput(
     value: RwSignal<String>,

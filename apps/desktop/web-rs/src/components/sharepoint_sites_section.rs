@@ -15,14 +15,13 @@
 //! notes survive.
 
 use leptos::prelude::*;
-use thaw::{Field, Input};
 
 use crate::bindings::sharepoint::GrantSiteAccessResult;
 use crate::bindings::{auth, sharepoint};
 use crate::components::app_site_access_panel::AppSiteAccessPanel;
 use crate::components::collapsible_scoping_section::CollapsibleScopingSection;
 use crate::components::ui::{
-    Button, ButtonAppearance, Callout, DataTable, DetailLoadError, FormError, Spinner,
+    Button, ButtonAppearance, Callout, DataTable, DetailLoadError, Field, FormError, Input, Spinner,
 };
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;

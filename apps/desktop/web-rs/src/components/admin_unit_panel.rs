@@ -4,13 +4,13 @@
 //! selection and runs the apply.
 
 use leptos::prelude::*;
-use thaw::{Field, Input, Textarea};
 
 use azapptoolkit_core::scoping::admin_unit::{AdminUnitMemberKind, UserRuleAttribute, user_rule};
 
 use crate::bindings::admin_units::{self, AdminUnitDto};
 use crate::components::ui::{
-    Button, ButtonAppearance, DetailLoadError, FormError, Select, SkeletonList, Spinner,
+    Button, ButtonAppearance, DetailLoadError, Field, FormError, Input, Select, SkeletonList,
+    Spinner, Textarea,
 };
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;

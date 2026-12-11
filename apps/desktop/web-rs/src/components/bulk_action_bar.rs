@@ -24,13 +24,14 @@ use std::sync::Arc;
 
 use azapptoolkit_core::models::DirectoryObject;
 use leptos::prelude::*;
-use thaw::{Input, Textarea};
 
 use crate::bindings::applications;
 use crate::bindings::bulk;
 use crate::bindings::events;
 use crate::components::group_autocomplete::MailboxGroupsField;
-use crate::components::ui::{Button, ButtonAppearance, Callout, FormError, ProgressBar};
+use crate::components::ui::{
+    Button, ButtonAppearance, Callout, FormError, Input, ProgressBar, Textarea,
+};
 use crate::constants::RENDER_PAGE;
 use crate::hooks::use_debounced::use_debounced;
 use crate::hooks::use_progress_stream::use_progress_stream;
@@ -1257,7 +1258,11 @@ fn armed_panel<R: Fn(BulkAction) + Copy + Send + Sync + 'static>(
         .into_any(),
         Confirm::Sites => view! {
             <div class="bulk-action-bar__scope-form">
-                <Textarea value=sites_text placeholder="https://contoso.sharepoint.com/sites/Marketing — one per line" />
+                <Textarea
+                    value=sites_text
+                    aria_label="SharePoint site URLs, one per line"
+                    placeholder="https://contoso.sharepoint.com/sites/Marketing — one per line"
+                />
                 <label class="bulk-action-bar__check">
                     <input
                         type="checkbox"
@@ -1267,7 +1272,8 @@ fn armed_panel<R: Fn(BulkAction) + Copy + Send + Sync + 'static>(
                     "Grant write access (default: read)"
                 </label>
             </div>
-        }.into_any(),
+        }
+        .into_any(),
         Confirm::Owner => {
             // Debounced directory search; clicking a candidate picks them (one
             // owner per run) and shows a "picked" line in place of the list.
@@ -1287,7 +1293,11 @@ fn armed_panel<R: Fn(BulkAction) + Copy + Send + Sync + 'static>(
                         }
                             .into_any(),
                         None => view! {
-                            <Input value=owner_query placeholder="Search users by name or UPN (min 2 chars)" />
+                            <Input
+                                value=owner_query
+                                aria_label="Search users by name or UPN"
+                                placeholder="Search users by name or UPN (min 2 chars)"
+                            />
                             {move || {
                                 owner_candidates
                                     .get()

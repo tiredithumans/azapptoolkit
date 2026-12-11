@@ -9,6 +9,7 @@ After 0.34.1, each change is one line written for the person using the app.
 ### Changed
 
 - Buttons show a focus ring, use the app's accent colour in dark mode, and turn grey whenever disabled.
+- Text boxes share the dropdowns' border, and four unlabelled ones are now named for screen readers.
 
 ## [0.37.1] - 2026-12-08
 

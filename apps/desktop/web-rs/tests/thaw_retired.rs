@@ -28,14 +28,7 @@ use std::path::{Path, PathBuf};
 /// only ever shortens: a Thaw item outside this list and [`RETIRED`] is a new
 /// dependency on the library being retired, so it fails; retiring one moves
 /// it to [`RETIRED`].
-const STILL_ON_THAW: &[&str] = &[
-    "Input",
-    "InputSuffix",
-    "Field",
-    "Textarea",
-    "ConfigProvider",
-    "Theme",
-];
+const STILL_ON_THAW: &[&str] = &["ConfigProvider", "Theme"];
 
 /// Thaw items the app no longer uses, each with the primitive that replaced it.
 const RETIRED: &[(&str, &str)] = &[
@@ -52,10 +45,14 @@ const RETIRED: &[(&str, &str)] = &[
         "a NodeRef on the primitive (Button's node_ref)",
     ),
     ("DatePicker", "components::ui::DateInput"),
+    ("Field", "components::ui::Field"),
+    ("Input", "components::ui::Input"),
+    ("InputSuffix", "the suffix prop of components::ui::Input"),
     ("ProgressBar", "components::ui::ProgressBar"),
     ("Select", "components::ui::Select"),
     ("Spinner", "components::ui::Spinner"),
     ("SpinnerSize", "nothing: ui::Spinner has one size"),
+    ("Textarea", "components::ui::Textarea"),
 ];
 
 /// Drops whole-line `//` comments (doc comments included) and cuts a trailing
@@ -173,7 +170,7 @@ fn no_new_thaw_item_is_imported() {
         }
     }
     assert!(
-        seen.len() >= 5,
+        seen.len() >= STILL_ON_THAW.len(),
         "found only {seen:?} Thaw items — has the import shape changed?"
     );
     assert!(

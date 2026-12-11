@@ -217,7 +217,7 @@ pub fn click(selector: &str) {
 }
 
 /// Set the value of an `<input>` and dispatch an `input` event so the bound
-/// (Thaw / Leptos) signal updates, exactly as a keystroke would.
+/// signal updates, exactly as a keystroke would.
 pub fn set_input_value(selector: &str, value: &str) {
     if let Some(el) = query(selector) {
         let input: web_sys::HtmlInputElement = el.unchecked_into();
@@ -228,7 +228,7 @@ pub fn set_input_value(selector: &str, value: &str) {
 }
 
 /// Set the value of a `<textarea>` and dispatch an `input` event so the bound
-/// (Thaw / Leptos) signal updates, exactly as typing would — the multi-line
+/// signal updates, exactly as typing would — the multi-line
 /// twin of [`set_input_value`] (e.g. the Exchange scope panel's group field).
 pub fn set_textarea_value(selector: &str, value: &str) {
     if let Some(el) = query(selector) {

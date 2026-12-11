@@ -5,12 +5,12 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
-use thaw::{Field, Input, Textarea};
 
 use crate::bindings::conditional_access::{self, NewLocationArgs};
 use crate::components::modal_shell::ModalShell;
 use crate::components::ui::{
-    Button, ButtonAppearance, DetailLoadError, FormError, SkeletonList, Spinner,
+    Button, ButtonAppearance, DetailLoadError, Field, FormError, Input, SkeletonList, Spinner,
+    Textarea,
 };
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;

@@ -22,7 +22,6 @@ use std::collections::HashSet;
 
 use azapptoolkit_core::models::DirectoryObject;
 use leptos::prelude::*;
-use thaw::{Field, Input, Textarea};
 
 use crate::bindings::config::{self, ConfigSource};
 use crate::bindings::defaults::{
@@ -32,7 +31,8 @@ use crate::components::directory_search::{DirectoryScope, DirectorySearch};
 use crate::components::owner_picker::OwnerPicker;
 use crate::components::support_paths::SupportPathsBlock;
 use crate::components::ui::{
-    Button, ButtonAppearance, Callout, DetailSkeleton, SectionHeader, Spinner, TabBar, TabBarItem,
+    Button, ButtonAppearance, Callout, DetailSkeleton, Field, Input, SectionHeader, Spinner,
+    TabBar, TabBarItem, Textarea,
 };
 use crate::state::use_session;
 use crate::util::parse_lines;

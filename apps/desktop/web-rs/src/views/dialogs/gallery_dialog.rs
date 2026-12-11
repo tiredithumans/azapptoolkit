@@ -13,13 +13,12 @@
 //! each open is a fresh component — no manual state reset needed.
 
 use leptos::prelude::*;
-use thaw::{Field, Input};
 
 use crate::bindings::enterprise_application::{
     self, ApplicationTemplateDto, GalleryAppSummary, GallerySearchResultsDto,
 };
 use crate::components::modal_shell::ModalShell;
-use crate::components::ui::{Button, ButtonAppearance, FormError, Spinner};
+use crate::components::ui::{Button, ButtonAppearance, Field, FormError, Input, Spinner};
 use crate::hooks::use_command::use_command;
 use crate::hooks::use_debounced::use_debounced;
 use crate::state::use_session;

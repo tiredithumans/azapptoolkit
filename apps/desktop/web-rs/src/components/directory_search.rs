@@ -23,11 +23,10 @@ use std::collections::HashSet;
 
 use azapptoolkit_core::models::DirectoryObject;
 use leptos::prelude::*;
-use thaw::{Field, Input};
 
 use crate::bindings::applications;
 use crate::bindings::search::GlobalSearchResults;
-use crate::components::ui::{Button, ButtonAppearance, FormError, Spinner};
+use crate::components::ui::{Button, ButtonAppearance, Field, FormError, Input, Spinner};
 use crate::constants::TYPEAHEAD_DEBOUNCE_MS;
 use crate::hooks::use_debounced::use_debounced;
 use crate::state::use_session;
@@ -195,7 +194,10 @@ pub fn DirectorySearch(
             </Field>
         }
         .into_any(),
-        None => view! { <Input value=raw_query placeholder=placeholder /> }.into_any(),
+        None => {
+            let name = placeholder.clone();
+            view! { <Input value=raw_query aria_label=name placeholder=placeholder /> }.into_any()
+        }
     };
 
     let results = move || {

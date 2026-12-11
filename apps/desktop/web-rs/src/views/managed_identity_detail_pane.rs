@@ -7,7 +7,6 @@
 use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
-use thaw::{Field, Input};
 
 use azapptoolkit_core::audit::MailPermissionScope;
 use azapptoolkit_core::scoping::SP_SITES_SELECTED;
@@ -32,7 +31,7 @@ use crate::components::scope_unavailable_banner::{SCOPE_COLUMN, ScopeUnavailable
 use crate::components::scope_wizard::{ScopeTarget, ScopeWizard};
 use crate::components::ui::{
     Badge, BadgeTone, Button, ButtonAppearance, Callout, CopyableId, DataTable, DetailLoadError,
-    FormError, Select, SkeletonList, Spinner, TabBar, TabBarItem,
+    Field, FormError, Input, Select, SkeletonList, Spinner, TabBar, TabBarItem,
 };
 use crate::components::verify_identity_button::{VERIFY_IDENTITY_MESSAGE, VerifyIdentityButton};
 use crate::state::use_session;

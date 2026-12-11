@@ -14,11 +14,10 @@
 //! since `AppState` resolves the IDs once at startup.
 
 use leptos::prelude::*;
-use thaw::{Field, Input};
 
 use crate::bindings::config;
 use crate::components::support_paths::SupportPathsBlock;
-use crate::components::ui::{Button, ButtonAppearance, Callout, Card, Spinner};
+use crate::components::ui::{Button, ButtonAppearance, Callout, Card, Field, Input, Spinner};
 use crate::views::dialogs::confirm_dialog::ConfirmDialog;
 
 /// The startup warning for a `settings.json` that exists but could not be read

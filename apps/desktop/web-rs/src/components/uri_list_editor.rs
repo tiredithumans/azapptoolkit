@@ -439,9 +439,8 @@ pub fn UriListEditor(
 
     view! {
         // `role="group"` + `aria-labelledby`: a bare `aria-label` on a generic
-        // div has no role to attach to. NOT a thaw `<Field>` — Field mints one
-        // id and injects it into EVERY descendant input, so N rows inside one
-        // Field would all share a DOM id.
+        // div has no role to attach to. NOT a `<Field>`: its label names one
+        // control (the first input inside it), not a list of N rows.
         <section class=root_class role="group" aria-labelledby=labelled_by>
             // `row-between` + a bold "Title (N)" is the tab-section header the
             // Credentials / API-permissions tabs use ("Secrets (2)"). The count

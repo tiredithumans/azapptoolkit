@@ -5,7 +5,6 @@
 //! groups / site URLs and confirms; nothing is scoped automatically.
 
 use leptos::prelude::*;
-use thaw::Textarea;
 
 use azapptoolkit_core::audit::RemediationAction;
 
@@ -13,7 +12,7 @@ use crate::bindings::remediation::{ExchangeAccessResult, SiteScopeResult};
 use crate::bindings::{auth, exchange, remediation, sharepoint};
 use crate::components::group_autocomplete::MailboxGroupsField;
 use crate::components::modal_shell::ModalShell;
-use crate::components::ui::{Button, ButtonAppearance, Callout, FormError, Spinner};
+use crate::components::ui::{Button, ButtonAppearance, Callout, FormError, Spinner, Textarea};
 use crate::state::use_session;
 use crate::util::{count_noun, parse_lines};
 

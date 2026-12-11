@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use azapptoolkit_core::models::Application;
 use leptos::prelude::*;
-use thaw::{Field, Input, Textarea};
 
 use crate::bindings::applications::{self, ApplicationDetail, UpdateApplicationInput};
-use crate::components::ui::{Button, ButtonAppearance, FormError, Select, Spinner};
+use crate::components::ui::{
+    Button, ButtonAppearance, Field, FormError, Input, Select, Spinner, Textarea,
+};
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;
 use crate::util::fmt_date;

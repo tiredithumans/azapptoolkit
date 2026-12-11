@@ -11,7 +11,6 @@ use azapptoolkit_core::models::DirectoryObject;
 use azapptoolkit_dto::UiError;
 use leptos::html;
 use leptos::prelude::*;
-use thaw::{Field, Input, Textarea};
 
 use crate::bindings::auth;
 use crate::bindings::enterprise_application::{self, EnterpriseApplicationDetail};
@@ -23,8 +22,8 @@ use crate::components::requires_role::RequiresRole;
 use crate::components::sso_summary::{OidcSummaryView, SamlSummaryView};
 use crate::components::type_chip::{AppKind, TypeChip};
 use crate::components::ui::{
-    Badge, BadgeTone, Button, ButtonAppearance, DataTable, DetailLoadError, DetailSkeleton,
-    SkeletonList, Spinner, TabBar, TabBarItem,
+    Badge, BadgeTone, Button, ButtonAppearance, DataTable, DetailLoadError, DetailSkeleton, Field,
+    Input, SkeletonList, Spinner, TabBar, TabBarItem, Textarea,
 };
 use crate::components::uri_list_editor::{UriListEditor, UriListState, redirect_uri_reason};
 use crate::hooks::pane_tabs::{PaneTabs, Reload};

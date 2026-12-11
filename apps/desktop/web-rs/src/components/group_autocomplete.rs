@@ -13,10 +13,9 @@
 //! one mailbox-group input every Exchange scope form uses.
 
 use leptos::prelude::*;
-use thaw::{Field, Textarea};
 
 use crate::components::directory_search::{DirectoryScope, DirectorySearch};
-use crate::components::ui::ButtonAppearance;
+use crate::components::ui::{ButtonAppearance, Field, Textarea};
 
 #[component]
 pub fn GroupAutocomplete(
@@ -74,7 +73,11 @@ pub fn MailboxGroupsField(
         .into_any(),
         None => view! {
             <GroupAutocomplete target=value />
-            <Textarea value=value placeholder=MAILBOX_GROUPS_PLACEHOLDER />
+            <Textarea
+                value=value
+                aria_label="Mailbox groups, one per line"
+                placeholder=MAILBOX_GROUPS_PLACEHOLDER
+            />
         }
         .into_any(),
     }

@@ -4,8 +4,8 @@
 //! analogue of `ManagedScopeGroupPanel`, minus the live membership object
 //! (SharePoint has no persistent scope group; access is per-site grants).
 
+use crate::components::ui::{Field, Textarea};
 use leptos::prelude::*;
-use thaw::{Field, Textarea};
 
 #[component]
 pub fn SiteSelectionPanel(
