@@ -27,18 +27,12 @@ use std::path::{Path, PathBuf};
 /// `docs/architecture/frontend-workspace.md`, "Moving off Thaw"). The ratchet
 /// only ever shortens: a Thaw item outside this list and [`RETIRED`] is a new
 /// dependency on the library being retired, so it fails; retiring one moves
-/// it to [`RETIRED`]. The list is not capped by count, because the
-/// one-primitive rule routes a new button onto `thaw::Button` until
-/// `ui::Button` exists.
+/// it to [`RETIRED`].
 const STILL_ON_THAW: &[&str] = &[
-    "Button",
-    "ButtonAppearance",
-    "ButtonRef",
     "Input",
     "InputSuffix",
     "Field",
     "Textarea",
-    "ComponentRef",
     "ConfigProvider",
     "Theme",
 ];
@@ -46,7 +40,17 @@ const STILL_ON_THAW: &[&str] = &[
 /// Thaw items the app no longer uses, each with the primitive that replaced it.
 const RETIRED: &[(&str, &str)] = &[
     ("Body1", "a <span class=\"ui-text …\">"),
+    ("Button", "components::ui::Button"),
+    ("ButtonAppearance", "components::ui::ButtonAppearance"),
+    (
+        "ButtonRef",
+        "a NodeRef<html::Button> passed as Button's node_ref",
+    ),
     ("Card", "a plain element carrying the view's own class"),
+    (
+        "ComponentRef",
+        "a NodeRef on the primitive (Button's node_ref)",
+    ),
     ("DatePicker", "components::ui::DateInput"),
     ("ProgressBar", "components::ui::ProgressBar"),
     ("Select", "components::ui::Select"),

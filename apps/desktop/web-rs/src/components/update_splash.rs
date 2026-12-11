@@ -9,7 +9,6 @@
 //! the same failing click again.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use azapptoolkit_dto::UiError;
 
@@ -18,7 +17,7 @@ use crate::bindings::updater::{self, UpdateInfo, UpdateProgress};
 use crate::components::changelog_notes::ChangelogNotes;
 use crate::components::modal_shell::ModalShell;
 use crate::components::support_paths::SupportPathsBlock;
-use crate::components::ui::{Callout, ProgressBar};
+use crate::components::ui::{Button, ButtonAppearance, Callout, ProgressBar};
 use crate::hooks::use_progress_stream::use_progress_stream;
 
 /// Where a release can be downloaded and installed by hand.

@@ -11,10 +11,9 @@
 //! failed surface's feature(s), then re-runs the surface.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::auth;
-use crate::components::ui::FormError;
+use crate::components::ui::{Button, ButtonAppearance, FormError};
 use crate::state::use_session;
 
 /// What an `interaction_required` surface says instead of `e.message`, which

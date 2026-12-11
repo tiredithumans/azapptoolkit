@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use jiff::civil::Date;
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::diagnostics::{self, ListCacheKindDto};
 use crate::bindings::enterprise_application::{self, EnterpriseApplicationDto};
@@ -22,8 +21,8 @@ use crate::components::index_cap_notice::IndexCapNotice;
 use crate::components::list_scaffold::ListScaffold;
 use crate::components::type_chip::{AppKind, TypeChip};
 use crate::components::ui::{
-    Badge, BadgeTone, DataAge, DetailLoadError, EmptyState, IconButton, SectionHeader,
-    SkeletonList, stamp_data_age,
+    Badge, BadgeTone, Button, ButtonAppearance, DataAge, DetailLoadError, EmptyState, IconButton,
+    SectionHeader, SkeletonList, stamp_data_age,
 };
 use crate::components::virtual_list::{VirtualList, reset_scroll_offset_on_change};
 use crate::constants::*;

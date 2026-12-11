@@ -10,10 +10,10 @@
 //! identically — condensed by default, technical detail one click away.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::components::changelog_notes::ChangelogNotes;
 use crate::components::modal_shell::ModalShell;
+use crate::components::ui::{Button, ButtonAppearance};
 
 /// This build's `CHANGELOG.md` section, baked by `build.rs`. Empty when the
 /// version has no section — a local build whose manifest was bumped ahead of

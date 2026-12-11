@@ -9,10 +9,9 @@
 //! used to share made a stacked confirmation announce the first one's title.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::components::modal_shell::ModalShell;
-use crate::components::ui::{FormError, Spinner};
+use crate::components::ui::{Button, ButtonAppearance, FormError, Spinner};
 
 #[component]
 pub fn ConfirmDialog(

@@ -8,9 +8,9 @@
 //! loads on it — a collapsed section then costs no Graph/Exchange round trips.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::components::requires_role::RequiresRole;
+use crate::components::ui::{Button, ButtonAppearance};
 
 #[component]
 pub fn CollapsibleScopingSection(

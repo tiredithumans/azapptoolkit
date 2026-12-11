@@ -1,10 +1,9 @@
 //! Reveals a freshly-minted client secret with a copy-to-clipboard control.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::components::modal_shell::ModalShell;
-use crate::components::ui::Callout;
+use crate::components::ui::{Button, ButtonAppearance, Callout};
 use crate::util::write_clipboard;
 
 #[component]

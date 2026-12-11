@@ -20,14 +20,13 @@
 //! room.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use azapptoolkit_core::audit::RemediationAction;
 
 use crate::bindings::exchange::{self, AapMigrationReport};
 use crate::components::aap_migration_report::{AapMigrationReportView, AapMigrationStop};
 use crate::components::modal_shell::ModalShell;
-use crate::components::ui::{FormError, Spinner};
+use crate::components::ui::{Button, ButtonAppearance, FormError, Spinner};
 use crate::state::use_session;
 
 #[component]

@@ -7,14 +7,16 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance, Field, Input};
+use thaw::{Field, Input};
 
 use crate::bindings::applications::{
     self, AddFederatedCredentialInput, ApplicationDetail, FederatedCredentialDto,
     UpdateFederatedCredentialInput,
 };
 use crate::bindings::managed_identity;
-use crate::components::ui::{DataTable, DetailLoadError, FormError, Select, SkeletonList, Spinner};
+use crate::components::ui::{
+    Button, ButtonAppearance, DataTable, DetailLoadError, FormError, Select, SkeletonList, Spinner,
+};
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;
 use crate::views::dialogs::confirm_dialog::ConfirmDialog;

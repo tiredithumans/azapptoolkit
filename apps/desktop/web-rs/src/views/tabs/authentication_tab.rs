@@ -20,10 +20,12 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance, Field, Input};
+use thaw::{Field, Input};
 
 use crate::bindings::applications::{self, ApplicationAuthenticationDto, ApplicationDetail};
-use crate::components::ui::{DetailLoadError, DetailSkeleton, FormError, Spinner};
+use crate::components::ui::{
+    Button, ButtonAppearance, DetailLoadError, DetailSkeleton, FormError, Spinner,
+};
 use crate::components::uri_list_editor::{UriListEditor, UriListState, redirect_uri_reason};
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;

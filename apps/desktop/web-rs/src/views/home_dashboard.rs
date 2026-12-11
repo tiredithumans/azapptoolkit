@@ -8,14 +8,15 @@
 //! heaviest frontend work.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::consent::TenantConsentPostureDto;
 use crate::bindings::{
     applications, audit, consent, credentials, enterprise_application, managed_identity,
 };
 use crate::components::icon::{Icon, IconName};
-use crate::components::ui::{BadgeTone, Callout, DetailLoadError, SectionHeader, SkeletonCard};
+use crate::components::ui::{
+    BadgeTone, Button, ButtonAppearance, Callout, DetailLoadError, SectionHeader, SkeletonCard,
+};
 use crate::state::{ActiveView, SecurityTab, Session, use_session};
 use crate::util::{TimeAgo, time_ago};
 use crate::views::audit_view::ranked_actionable_findings;

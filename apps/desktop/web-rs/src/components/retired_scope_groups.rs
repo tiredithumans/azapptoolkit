@@ -17,10 +17,10 @@
 //! operator commits by typing the group's name.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance, Input};
+use thaw::Input;
 
 use crate::bindings::exchange::{self, RetiredScopeGroupDto};
-use crate::components::ui::{Callout, FormError, Spinner};
+use crate::components::ui::{Button, ButtonAppearance, Callout, FormError, Spinner};
 use crate::state::use_session;
 
 /// The label an operator recognises the group by, falling back to the DN — which

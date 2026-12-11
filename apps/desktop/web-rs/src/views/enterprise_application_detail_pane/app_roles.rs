@@ -13,14 +13,15 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance, Field, Input, Textarea};
+use thaw::{Field, Input, Textarea};
 
 use crate::bindings::enterprise_application::{
     self, AppRoleInput, AppRoleTargetKind, AppRolesView, EnterpriseApplicationDetail,
 };
 use crate::components::modal_shell::ModalShell;
 use crate::components::ui::{
-    Badge, BadgeTone, DataTable, DetailLoadError, FormError, SkeletonList, Spinner,
+    Badge, BadgeTone, Button, ButtonAppearance, DataTable, DetailLoadError, FormError,
+    SkeletonList, Spinner,
 };
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;

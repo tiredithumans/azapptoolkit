@@ -8,11 +8,10 @@
 //! the `partial` reading below, which is the whole safety story of the flow.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::exchange::{self, AapItemStatus, AapMigrationReport};
 use crate::components::retired_scope_groups::RetiredScopeGroups;
-use crate::components::ui::{Callout, CopyableId};
+use crate::components::ui::{Button, ButtonAppearance, Callout, CopyableId};
 use crate::util::count_noun;
 
 /// Stops an in-flight migration: it stops before the next application; an

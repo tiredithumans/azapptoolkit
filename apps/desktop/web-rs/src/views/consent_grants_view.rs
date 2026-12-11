@@ -7,11 +7,10 @@
 //! in [`AuditDashboard`]; this view supplies the grant-specific bits.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::consent::{self, OAuth2GrantDto, TenantConsentPostureDto};
 use crate::components::audit_dashboard::AuditDashboard;
-use crate::components::ui::{Badge, BadgeTone, Callout, CopyableId};
+use crate::components::ui::{Badge, BadgeTone, Button, ButtonAppearance, Callout, CopyableId};
 use crate::state::use_session;
 use crate::util::{contains_ignore_case, count_noun};
 

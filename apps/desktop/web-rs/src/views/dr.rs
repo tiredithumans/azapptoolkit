@@ -10,13 +10,13 @@
 use std::collections::BTreeSet;
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::{backup, events};
 use crate::components::icon::{Icon, IconName};
 use crate::components::scope_badge::app_permission_risk_badge;
 use crate::components::ui::{
-    Badge, BadgeTone, Callout, Card, CopyableId, FormError, ProgressBar, SectionHeader, Spinner,
+    Badge, BadgeTone, Button, ButtonAppearance, Callout, Card, CopyableId, FormError, ProgressBar,
+    SectionHeader, Spinner,
 };
 use crate::hooks::use_progress_stream::use_progress_stream;
 use crate::state::{BackgroundWork, use_session};

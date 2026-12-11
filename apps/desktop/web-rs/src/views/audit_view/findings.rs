@@ -14,12 +14,11 @@ use std::sync::Arc;
 
 use azapptoolkit_core::audit::AuditPrincipalKind;
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::audit::MAILBOX_SCOPING_UNRESOLVED;
 use crate::components::bulk_action_bar::BulkActionBar;
 use crate::components::select_all_bar::SelectAllBar;
-use crate::components::ui::{Badge, Callout, ShowMore};
+use crate::components::ui::{Badge, Button, ButtonAppearance, Callout, ShowMore};
 use crate::constants::*;
 use crate::hooks::use_grid_keynav::use_grid_keynav;
 use crate::state::use_session;

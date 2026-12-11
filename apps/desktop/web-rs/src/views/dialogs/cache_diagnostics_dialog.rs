@@ -3,11 +3,11 @@
 //! cap at runtime (ports `Set-azapptoolkitCacheConfiguration`).
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance, Field, Input};
+use thaw::{Field, Input};
 
 use crate::bindings::diagnostics::{self, CacheKindDto, CacheStatsDto, SetCacheConfigInput};
 use crate::components::modal_shell::ModalShell;
-use crate::components::ui::{FormError, SkeletonList};
+use crate::components::ui::{Button, ButtonAppearance, FormError, SkeletonList};
 
 #[component]
 pub fn CacheDiagnosticsDialog(

@@ -13,9 +13,10 @@
 //! one mailbox-group input every Exchange scope form uses.
 
 use leptos::prelude::*;
-use thaw::{ButtonAppearance, Field, Textarea};
+use thaw::{Field, Textarea};
 
 use crate::components::directory_search::{DirectoryScope, DirectorySearch};
+use crate::components::ui::ButtonAppearance;
 
 #[component]
 pub fn GroupAutocomplete(

@@ -5,10 +5,10 @@
 //! choosing just flips the relevant open flag (this closes first).
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::components::icon::{Icon, IconName};
 use crate::components::modal_shell::ModalShell;
+use crate::components::ui::{Button, ButtonAppearance};
 use crate::state::use_session;
 
 #[component]

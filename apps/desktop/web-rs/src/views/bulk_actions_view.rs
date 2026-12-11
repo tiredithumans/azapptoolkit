@@ -20,7 +20,7 @@ use leptos::prelude::*;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use thaw::{Button, ButtonAppearance, Textarea};
+use thaw::Textarea;
 
 use crate::bindings::bulk;
 use crate::bindings::bulk::BulkCreateStatus;
@@ -31,7 +31,8 @@ use crate::components::bulk_action_bar::{
 use crate::components::icon::IconName;
 use crate::components::toast::ToastKind;
 use crate::components::ui::{
-    Callout, EmptyState, FormError, SectionHeader, TabBar, TabBarItem, tab_id,
+    Button, ButtonAppearance, Callout, EmptyState, FormError, SectionHeader, TabBar, TabBarItem,
+    tab_id,
 };
 use crate::state::{ActiveView, use_session};
 use crate::util::{count_noun, keep_alive};

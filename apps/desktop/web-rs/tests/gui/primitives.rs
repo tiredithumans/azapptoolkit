@@ -15,7 +15,9 @@ use leptos::prelude::*;
 use wasm_bindgen_test::*;
 
 use azapptoolkit_web_rs::components::modal_shell::ModalShell;
-use azapptoolkit_web_rs::components::ui::{DataTable, SkeletonList, TabBar, TabBarItem, tab_id};
+use azapptoolkit_web_rs::components::ui::{
+    Button, ButtonAppearance, DataTable, SkeletonList, TabBar, TabBarItem, tab_id,
+};
 use azapptoolkit_web_rs::test_support::{self as ts};
 
 /// A tab strip names itself, keeps exactly one tab stop, moves selection AND
@@ -254,4 +256,105 @@ async fn skeletons_announce_loading() {
     assert_eq!(region.get_attribute("role").as_deref(), Some("status"));
     assert!(ts::text(".ui-skel-list .visually-hidden").contains("Loading"));
     assert_eq!(ts::query_all(".ui-skel-list .ui-skel-row").len(), 2);
+}
+
+/// A `Button` is one plain `<button type="button">`: its text is the element's
+/// own, an `attr:` written on the component lands on the element, the
+/// appearance and the caller's class are both on it, and its `node_ref` is the
+/// element a caller can focus.
+#[wasm_bindgen_test]
+async fn button_is_one_plain_button_that_carries_its_class_attributes_and_ref() {
+    ts::reset();
+    let appearance = RwSignal::new(ButtonAppearance::Primary);
+    let clicks = RwSignal::new(0);
+    let node = NodeRef::<leptos::html::Button>::new();
+    let _m = ts::mount_view(move || {
+        view! {
+            <Button
+                appearance=appearance
+                class="button--danger"
+                node_ref=node
+                attr:aria-label="Delete Contoso CRM"
+                attr:title="Delete"
+                on_click=move |_| clicks.update(|n| *n += 1)
+            >
+                "Delete"
+            </Button>
+            <Button on_click=move |_| ()>"Plain"</Button>
+        }
+    });
+    ts::wait_until("the button", || ts::has_button_labelled("Delete")).await;
+    let button = ts::button_labelled("Delete").unwrap();
+    assert_eq!(button.tag_name(), "BUTTON");
+    assert_eq!(button.get_attribute("type").as_deref(), Some("button"));
+    assert_eq!(
+        button.class_name(),
+        "ui-button ui-button--primary button--danger"
+    );
+    assert_eq!(
+        button.get_attribute("aria-label").as_deref(),
+        Some("Delete Contoso CRM")
+    );
+    assert_eq!(button.get_attribute("title").as_deref(), Some("Delete"));
+    assert!(!button.has_attribute("disabled"));
+    // No wrapper inside or around it: the label is the element's only content.
+    assert_eq!(button.child_element_count(), 0);
+
+    // Secondary is what an omitted appearance means.
+    assert_eq!(
+        ts::button_labelled("Plain").unwrap().class_name(),
+        "ui-button ui-button--secondary"
+    );
+
+    button.click();
+    ts::wait_until("the click", || clicks.get_untracked() == 1).await;
+
+    // The appearance is a signal, so the class follows it.
+    appearance.set(ButtonAppearance::Subtle);
+    ts::wait_until("the subtle class", || {
+        button.class_name() == "ui-button ui-button--subtle button--danger"
+    })
+    .await;
+
+    let el = node.get_untracked().expect("the node ref is filled");
+    let _ = el.focus();
+    assert!(ts::focused_matches(
+        "button[aria-label='Delete Contoso CRM']"
+    ));
+}
+
+/// A disabled `Button` carries the native attribute (which is what the focus
+/// trap and the tests read) and runs nothing, a scripted `click()` included.
+#[wasm_bindgen_test]
+async fn a_disabled_button_is_natively_disabled_and_runs_nothing() {
+    ts::reset();
+    let disabled = RwSignal::new(true);
+    let clicks = RwSignal::new(0);
+    let _m = ts::mount_view(move || {
+        view! {
+            <Button
+                appearance=ButtonAppearance::Primary
+                disabled=disabled
+                on_click=Box::new(move |_| clicks.update(|n| *n += 1))
+            >
+                "Save"
+            </Button>
+        }
+    });
+    ts::wait_until("the button", || ts::has_button_labelled("Save")).await;
+    let button = ts::button_labelled("Save").unwrap();
+    assert!(button.has_attribute("disabled"));
+    assert!(!ts::button_labelled_enabled("Save"));
+    button.click();
+    ts::tick().await;
+    assert_eq!(clicks.get_untracked(), 0);
+
+    disabled.set(false);
+    ts::wait_until("the button to enable", || {
+        ts::button_labelled_enabled("Save")
+    })
+    .await;
+    assert!(!button.has_attribute("disabled"));
+    button.click();
+    ts::wait_until("the click", || clicks.get_untracked() == 1).await;
 }
