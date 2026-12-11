@@ -1,4 +1,4 @@
-/* azapptoolkit Leptos+Thaw UI styles.
+/* azapptoolkit Leptos UI styles.
  *
  * Token system follows a Refined Fluent 2 palette: surface scale, 4-step
  * elevation, motion + easing tokens, and a typography ramp.
@@ -276,8 +276,15 @@ body {
   justify-content: center;
 }
 
-/* Thaw's <ConfigProvider> wraps the entire app in this div, and Thaw's own
- * runtime CSS gives it no height — so without this rule every `height: 100%`
+/* The div `lib.rs` wraps the whole app in (Thaw's <ConfigProvider> until that
+ * library was retired; this rule keeps what its wrapper supplied).
+ *
+ * What every element inherits: 14px/20px regular text in the text colour, on
+ * the font stack Thaw set, `'Segoe UI'` first. That is deliberately not
+ * `--font-sans`, which puts "Segoe UI Variable" first: switching would re-set
+ * all the text on Windows, and it is a design decision, not a dependency one.
+ *
+ * And the height. Without `height: 100%` here every `height: 100%`
  * below it (the root flex div, `.shell`, `.apps-view`/`.mi-view`) resolves to
  * auto and the layout grows to content height: the virtualized lists expand to
  * their full sizer height, the window grows one giant scrollbar, and the
@@ -285,8 +292,16 @@ body {
  * view switches, which share that window scroll position). With the chain
  * intact, `.shell__content` and the list/detail panes scroll internally and
  * the detail pane stays on-screen. */
-.thaw-config-provider {
+.app-root {
   height: 100%;
+  background-color: var(--surface-raised);
+  color: var(--text);
+  font-family: "Segoe UI", "Segoe UI Web (West European)", ui-sans-serif,
+    system-ui, -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue",
+    sans-serif;
+  font-size: var(--text-base);
+  font-weight: var(--weight-regular);
+  line-height: 20px;
 }
 
 /* Body text: the span every former Thaw `Body1` renders. It pins Thaw's
@@ -3545,7 +3560,7 @@ h3 {
   /* Chevron. `appearance: none` removes the native arrow, so one is drawn here
      as an inline SVG data URI — no network request (the CSP forbids one) and no
      extra wrapper element to hang a pseudo-element on, since these are bare
-     <select>s inside a thaw Field. The stroke is baked into the URI and so
+     <select>s inside a `Field`. The stroke is baked into the URI and so
      cannot use a colour token; `--select-chevron` holds the whole image, once
      per theme, beside the other tokens. */
   background-image: var(--select-chevron);

@@ -57,7 +57,7 @@ async fn require_keyword_gates_confirm_until_typed_exactly() {
 /// A failed confirm renders its error through `FormError`, which carries
 /// `role="alert"` so the failure is announced — the operator is otherwise left
 /// on a re-enabled button with no audible cue. This also proves the attribute
-/// passed to the thaw `Body1` reaches the DOM.
+/// passed to the message's `<span>` reaches the DOM.
 #[wasm_bindgen_test]
 async fn an_error_is_announced_as_an_alert() {
     ts::reset();

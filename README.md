@@ -571,8 +571,7 @@ Defensive choices worth knowing:
 
 - [Rust](https://www.rust-lang.org/) (workspace, MSRV 1.100)
 - [Tauri 2](https://tauri.app) for the desktop shell
-- [Leptos](https://leptos.dev) + [Thaw UI](https://github.com/thaw-ui/thaw)
-  for the WASM frontend
+- [Leptos](https://leptos.dev) for the WASM frontend
 - [reqwest](https://github.com/seanmonstar/reqwest) /
   [rustls](https://github.com/rustls/rustls) for HTTPS
 - [oauth2](https://github.com/ramosbugs/oauth2-rs) and the OS keyring via

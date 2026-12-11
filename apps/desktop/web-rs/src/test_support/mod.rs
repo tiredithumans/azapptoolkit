@@ -1,4 +1,4 @@
-//! Browser test harness for the front-end. Mounts real Leptos+Thaw views into
+//! Browser test harness for the front-end. Mounts real Leptos views into
 //! a headless-browser DOM with the Tauri IPC bridge mocked, so GUI behaviour
 //! (load → render, filter, error/empty states, "did the click call the right
 //! command") is exercised with **no live tenant and no backend**.
@@ -17,7 +17,6 @@ use std::rc::Rc;
 
 use js_sys::Promise;
 use leptos::prelude::*;
-use thaw::{ConfigProvider, Theme};
 use wasm_bindgen::JsCast;
 
 use crate::bindings::TenantContext;
@@ -50,9 +49,10 @@ const MOUNT_MARKER: &str = "data-test-mount";
 /// exactly one red test.
 ///
 /// Deliberately NOT solved by scoping [`query`]/[`query_all`] to the active
-/// mount root instead: Thaw renders dialogs and toasts through portals that sit
-/// *outside* the host element, so scoping would make the surfaces several
-/// existing modules assert on unreachable. A portal left behind by an aborted
+/// mount root instead: the queries were document-wide from when Thaw rendered
+/// dialogs and toasts through portals *outside* the host element, the modules
+/// are written against that, and anything a view appends to `<body>` stays
+/// reachable this way. A portal left behind by an aborted
 /// test is the residual gap — rare, because it needs the test to die with a
 /// dialog open, and visible when it happens rather than silently miscounting.
 fn sweep_orphaned_mounts() {
@@ -109,14 +109,14 @@ impl Drop for Mounted {
 }
 
 /// Mount `view_fn` into a fresh element under the document body, inside the same
-/// `Session` + Thaw `ConfigProvider` context the real app provides, with a
+/// `Session` context and `.app-root` wrapper the real app provides, with a
 /// signed-in [`test_tenant`] preset. Returns a [`Mounted`] handle that unmounts
 /// and removes its element on drop.
 pub fn mount_view<F, V>(view_fn: F) -> Mounted
 where
-    // `Send` because Thaw's `ConfigProvider` children closure is `Send` (Leptos's
-    // `Children` is `Box<dyn FnOnce() -> AnyView + Send>`). Test view closures
-    // capture nothing, so they satisfy it.
+    // `Send` is historical (Thaw's `ConfigProvider` took Leptos `Children`,
+    // which are `Send`); test view closures capture only `Copy` signals, so
+    // they satisfy it, and relaxing it would change nothing for a caller.
     F: FnOnce() -> V + Send + 'static,
     V: IntoView + 'static,
 {
@@ -136,8 +136,7 @@ where
         let session = use_session();
         session.active_tenant.set(Some(test_tenant()));
         *slot_inner.borrow_mut() = Some(session);
-        let theme = RwSignal::new(Theme::light());
-        view! { <ConfigProvider theme>{view_fn()}</ConfigProvider> }
+        view! { <div class="app-root">{view_fn()}</div> }
     });
 
     let session = slot.borrow().expect("session captured during mount");

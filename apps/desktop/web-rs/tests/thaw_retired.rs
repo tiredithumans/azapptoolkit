@@ -1,15 +1,13 @@
-//! Pins the gradual move off Thaw: a Thaw component the app has replaced with
-//! its own primitive is never imported from `thaw` again.
+//! Pins that Thaw stays gone: the crate is not a dependency, and nothing in
+//! `src/` imports from it.
 //!
-//! Thaw (a pre-1.0 Fluent UI port) is being retired a few components at a
-//! time; its last release is a beta, and the proc-macro chain it pins is what
-//! keeps the `proc-macro-error2` future-incompat warning in every web-rs
-//! build. Each replacement is a primitive in `components::ui` that renders the
-//! same plain HTML element, so the GUI tests carry over. Once a component is
-//! retired, a stray `use thaw::Spinner` would quietly bring back the Thaw
-//! version beside ours, with its own runtime-injected stylesheet and markup
-//! (see `docs/architecture/frontend-workspace.md`, "Moving off Thaw"). Add a
-//! name to [`RETIRED`] in the change that retires it.
+//! Thaw (a pre-1.0 Fluent UI port whose last release is a beta) was retired a
+//! few components at a time; each replacement is a primitive in
+//! `components::ui` that renders the same plain HTML element (see
+//! `docs/architecture/frontend-workspace.md`, "Moving off Thaw"). It was the
+//! only path to `chrono` and to the archived `proc-macro-error2`, whose
+//! future-incompat warning printed on every web-rs build. [`RETIRED`] is kept
+//! so a stray `use thaw::Spinner` fails with the name of what to use instead.
 //!
 //! The scan reads every `use thaw::…;` (single or brace group, across lines)
 //! and every fully qualified `thaw::Name` path in `src/`, skipping comments so
@@ -23,12 +21,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Thaw items the app still imports (the retirement order is the business of
-/// `docs/architecture/frontend-workspace.md`, "Moving off Thaw"). The ratchet
-/// only ever shortens: a Thaw item outside this list and [`RETIRED`] is a new
-/// dependency on the library being retired, so it fails; retiring one moves
-/// it to [`RETIRED`].
-const STILL_ON_THAW: &[&str] = &["ConfigProvider", "Theme"];
+/// Thaw items the app still imports: none. Kept (empty) because the scan
+/// below is written against it, and an empty list is the claim being pinned.
+const STILL_ON_THAW: &[&str] = &[];
 
 /// Thaw items the app no longer uses, each with the primitive that replaced it.
 const RETIRED: &[(&str, &str)] = &[
@@ -44,6 +39,10 @@ const RETIRED: &[(&str, &str)] = &[
         "ComponentRef",
         "a NodeRef on the primitive (Button's node_ref)",
     ),
+    (
+        "ConfigProvider",
+        "the .app-root div and its rule in styles.css",
+    ),
     ("DatePicker", "components::ui::DateInput"),
     ("Field", "components::ui::Field"),
     ("Input", "components::ui::Input"),
@@ -53,6 +52,10 @@ const RETIRED: &[(&str, &str)] = &[
     ("Spinner", "components::ui::Spinner"),
     ("SpinnerSize", "nothing: ui::Spinner has one size"),
     ("Textarea", "components::ui::Textarea"),
+    (
+        "Theme",
+        "the data-theme attribute and the dark palette in styles.css",
+    ),
 ];
 
 /// Drops whole-line `//` comments (doc comments included) and cuts a trailing
@@ -170,10 +173,6 @@ fn no_new_thaw_item_is_imported() {
         }
     }
     assert!(
-        seen.len() >= STILL_ON_THAW.len(),
-        "found only {seen:?} Thaw items — has the import shape changed?"
-    );
-    assert!(
         offenders.is_empty(),
         "these files import a Thaw item the app did not use before; build on a `components::ui` \
          primitive instead, or retire the item and move it to RETIRED:\n  {}",
@@ -202,4 +201,32 @@ fn reads_single_grouped_multiline_and_qualified_imports() {
 fn a_comment_does_not_count() {
     let src = strip_line_comments("/// Replaces `thaw::Spinner`.\nlet x = 1; // was thaw::Card\n");
     assert!(thaw_items(&src).is_empty());
+}
+
+/// The dependency itself is gone, from the manifest and so from the lockfile:
+/// a `thaw` line back in `Cargo.toml` brings 37 crates, among them `chrono`
+/// and `proc-macro-error2`, each under a RustSec advisory when it was removed.
+#[test]
+fn thaw_is_not_a_dependency() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
+    let declared: Vec<&str> = manifest
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter(|line| {
+            line.split('=')
+                .next()
+                .is_some_and(|key| key.trim().starts_with("thaw"))
+        })
+        .collect();
+    assert!(
+        declared.is_empty(),
+        "Cargo.toml declares Thaw again: {declared:?}"
+    );
+    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("read Cargo.lock");
+    let locked: Vec<&str> = lock
+        .lines()
+        .filter(|line| line.starts_with("name = \"thaw"))
+        .collect();
+    assert!(locked.is_empty(), "Cargo.lock still carries {locked:?}");
 }

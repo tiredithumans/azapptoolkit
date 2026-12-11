@@ -10,8 +10,6 @@
 //! through a `pub` item still warns (and fails `just web-clippy`).
 
 use leptos::prelude::*;
-use thaw::{ConfigProvider, Theme};
-use wasm_bindgen::JsCast;
 
 pub mod bindings;
 pub mod components;
@@ -61,7 +59,7 @@ use views::{
     sign_in::{RestoringSession, SignInScreen},
 };
 
-/// Boot the app: install the panic hook and mount the Leptos+Thaw root onto the
+/// Boot the app: install the panic hook and mount the Leptos root onto the
 /// document body. Called by the `main.rs` binary.
 pub fn run() {
     console_error_panic_hook::set_once();
@@ -131,26 +129,14 @@ fn App() -> impl IntoView {
     // sign-in gates fall through to the authenticated shell.
     #[cfg(feature = "demo")]
     use_session().set_active_tenant(Some(demo::demo_tenant()));
-    // The OS setting, live, and the operator's own choice (Settings →
-    // Appearance) on top of it. Both feed one effect that sets Thaw's theme
-    // and the `data-theme` attribute `styles.css` keys its dark palette on, so
-    // the two halves of the UI can never disagree about the scheme.
-    let session = use_session();
-    let system_dark = RwSignal::new(system_prefers_dark());
-    follow_system_theme(system_dark);
-    let pref = session.theme_pref;
-    let thaw_theme = |dark: bool| if dark { Theme::dark() } else { Theme::light() };
-    // Seeded with the right theme, so the first paint is not a flash of the
-    // other one.
-    let theme = RwSignal::new(thaw_theme(wants_dark(
-        &pref.get_untracked(),
-        system_dark.get_untracked(),
-    )));
+    // The operator's choice of colour scheme (Settings → Appearance), applied as
+    // the `data-theme` attribute `styles.css` keys its dark palette on. "System"
+    // is no attribute at all: the stylesheet then follows the OS through
+    // `prefers-color-scheme`, live, with nothing here to keep in step.
+    let pref = use_session().theme_pref;
     Effect::new(move |_| {
         let choice = pref.get();
-        theme.set(thaw_theme(wants_dark(&choice, system_dark.get())));
         if let Some(root) = document().document_element() {
-            // No attribute at all means "follow the system".
             let _ = match choice.as_str() {
                 "light" | "dark" => root.set_attribute("data-theme", &choice),
                 _ => root.remove_attribute("data-theme"),
@@ -159,45 +145,14 @@ fn App() -> impl IntoView {
         util::ls_set(state::THEME_PREF_KEY, &choice);
     });
 
+    // `.app-root` carries what every element inherits (the font, 14px/20px
+    // regular text, the text colour) and the `height: 100%` link between
+    // <body> and the shell; see its rule in `styles.css`.
     view! {
-        <ConfigProvider theme>
+        <div class="app-root">
             <Root />
-        </ConfigProvider>
+        </div>
     }
-}
-
-/// Whether the app should be dark: the operator's choice (`"light"` /
-/// `"dark"`), or the OS setting for anything else (`"system"`).
-fn wants_dark(choice: &str, system_dark: bool) -> bool {
-    match choice {
-        "dark" => true,
-        "light" => false,
-        _ => system_dark,
-    }
-}
-
-/// Keeps `system_dark` in step with the OS light/dark setting for the life of
-/// the session.
-///
-/// Sampling `prefers-color-scheme` once left Thaw's components (Input, Field)
-/// rendering light on dark app chrome after the OS theme was flipped with the
-/// app open, until the next restart — `styles.css` follows the media query
-/// live. Subscribing to it keeps the two together.
-///
-/// The listener is leaked deliberately: it must outlive this call and live as
-/// long as the app root, which is the whole process.
-fn follow_system_theme(system_dark: RwSignal<bool>) {
-    let Some(mql) = web_sys::window()
-        .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
-    else {
-        return;
-    };
-    let on_change = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::MediaQueryListEvent)>::new(
-        move |ev: web_sys::MediaQueryListEvent| system_dark.set(ev.matches()),
-    );
-    // `addEventListener("change")` — `onchange` would clobber any other listener.
-    let _ = mql.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
-    on_change.forget();
 }
 
 #[component]
@@ -431,14 +386,6 @@ fn AuthedShell() -> impl IntoView {
             {keep_alive(view, visited, ActiveView::Settings, || view! { <SettingsView /> })}
         </AppShell>
     }
-}
-
-/// Whether the OS asks for a dark scheme right now (`prefers-color-scheme`).
-fn system_prefers_dark() -> bool {
-    web_sys::window()
-        .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
-        .map(|m| m.matches())
-        .unwrap_or(false)
 }
 
 /// `build.rs`'s CHANGELOG parser, mounted so its tests run in `cargo test`.

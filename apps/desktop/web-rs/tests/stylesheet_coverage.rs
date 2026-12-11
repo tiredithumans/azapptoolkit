@@ -11,8 +11,7 @@
 //!
 //! Two scans hold the line:
 //! - every class selector in `styles.css` is rendered somewhere in `src/` (or
-//!   `index.html`), is a Thaw class we only override, or is a modifier built
-//!   by `format!("{base}--{…}")`;
+//!   `index.html`), or is a modifier built by `format!("{base}--{…}")`;
 //! - every `var(--token)` used in `styles.css` is declared in `styles.css`
 //!   (strict: a fallback does not excuse an undefined token).
 //!
@@ -28,9 +27,10 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Class prefixes a third-party component renders. Thaw renders these, we only
-/// override them, so they never appear in our own source.
-const THIRD_PARTY_PREFIXES: &[&str] = &["thaw-"];
+/// Class prefixes a third-party component renders, which we would only
+/// override and so never spell in our own source. None since Thaw was retired:
+/// every class in the stylesheet is one `src/` renders.
+const THIRD_PARTY_PREFIXES: &[&str] = &[];
 
 fn read(path: &Path) -> String {
     fs::read_to_string(path)
@@ -210,8 +210,8 @@ fn every_class_selector_is_rendered_by_the_frontend() {
     assert!(
         offenders.is_empty(),
         "styles.css has class selectors that nothing in web-rs/src or index.html renders — \
-         delete the rule, or render the class (a `format!(\"{{base}}--{{…}}\")` modifier and \
-         the `thaw-*` overrides are recognised):\n  {}",
+         delete the rule, or render the class (a `format!(\"{{base}}--{{…}}\")` modifier is \
+         recognised):\n  {}",
         offenders
             .iter()
             .map(|c| format!(".{c}"))

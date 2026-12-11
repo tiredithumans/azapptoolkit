@@ -11,7 +11,7 @@ Leptos reactivity is closure-based: `{move || sig.get()}` inside `view!` for tra
 `.get()`/`.with()` to read. Shared state is `RwSignal<T>` fields on a context-provided `Session`
 (`web-rs/src/state/mod.rs`). CSS is one plain global `styles.css` with BEM-ish class names — no
 CSS-in-Rust, no per-component stylesheets. Every class selector in it must be rendered somewhere in
-`src/` (or be a `thaw-*` override, or a modifier built by `format!("{base}--{…}")`), and every
+`src/` (or be a modifier built by `format!("{base}--{…}")`), and every
 `var(--token)` it uses must be declared in it — a fallback does not excuse an undefined token, which
 renders transparent. Both are pinned by `web-rs/tests/stylesheet_coverage.rs`, so a rule whose
 component is gone is deleted with it.
@@ -270,13 +270,13 @@ marks the trigger of anything in the first two tiers.
 
 ## Moving off Thaw
 
-Thaw (a pre-1.0 Fluent UI port whose last release is a beta) is being retired a few components at
-a time. Each replacement is a `components::ui` primitive that renders the same plain HTML element
-(`<button>`, `<input>`, `<span>`), so the GUI tests, which find elements by tag and visible text,
-carry over. A retired component goes into `RETIRED` in `web-rs/tests/thaw_retired.rs`, which fails
-on any `thaw::` import of it; the items still imported are listed in `STILL_ON_THAW` there, so a
-`thaw::` item outside both lists (a new dependency on the library being retired) fails too, and an
-item nobody imports any more must move to `RETIRED`.
+Thaw (a pre-1.0 Fluent UI port whose last release is a beta) is gone: it was retired a few
+components at a time, and the crate is no longer a dependency. Each replacement is a
+`components::ui` primitive that renders the same plain HTML element (`<button>`, `<input>`,
+`<span>`), so the GUI tests, which find elements by tag and visible text, carried over.
+`web-rs/tests/thaw_retired.rs` keeps it gone: it fails on a `thaw` line in `Cargo.toml` or the
+lockfile and on any `thaw::` import, naming the primitive to use instead. This section stays as
+the record of what each primitive had to match, which is what a change to one still has to keep.
 
 - **Retired so far:** `Body1` (a `<span class="ui-text …">`; see below), `Card` (the two detail
   panes render a plain `.app-detail` div; the relative positioning, clipping and 12px gap Thaw
@@ -294,11 +294,13 @@ item nobody imports any more must move to `RETIRED`.
   (`ui::Field`, whose label names the first control inside it, where Thaw's gave every control
   under it the same id). Their box takes the edge `.ui-select` already drew.
   Earlier, `Dialog` became `ModalShell` and `TabList`/`Tab` became `TabBar`.
-- **Still on Thaw:** `ConfigProvider`/`Theme`, which go last. `ConfigProvider`'s wrapper div also sets
-  the font every element inherits, to Thaw's stack (`'Segoe UI'` first), not `--font-sans`
-  (`"Segoe UI Variable"` first); removing it moves Windows text to Segoe UI Variable unless the
-  stack is carried over.
-- **Our CSS outranks Thaw's.** Thaw's `mount_style` *prepends* each component's stylesheet to
+- **Last: `ConfigProvider`/`Theme`.** The wrapper div is now `<div class="app-root">` in `lib.rs`,
+  and its rule carries what the wrapper supplied: `height: 100%`, 14px/20px regular text, and the
+  font every element inherits, on Thaw's stack (`'Segoe UI'` first), not `--font-sans`
+  (`"Segoe UI Variable"` first). Pointing it at `--font-sans` would re-set all Windows text; that
+  is a design decision, left alone. `Theme` needed no replacement: nothing read Thaw's colour
+  variables any more, and the scheme is the `data-theme` attribute alone.
+- **Our CSS outranked Thaw's.** Thaw's `mount_style` *prepended* each component's stylesheet to
   `<head>`, ahead of the static `styles.css`, so at equal specificity our rule wins (a
   `.hint` on a Thaw `Body1` always got its 12px). A replacement keeps that order by putting its
   base rule ahead of the component rules: `.ui-text` sits right after the root rules and pins
@@ -315,8 +317,8 @@ item nobody imports any more must move to `RETIRED`.
 The colour scheme is the operator's choice in Settings → Appearance: System (the default), Light
 or Dark. `Session::theme_pref` holds it (a device preference in `localStorage`, key
 `azapptoolkit:theme` — not tenant state, so it survives sign-out and a tenant switch), and one
-effect in `lib.rs` applies it to both halves of the UI: Thaw's `Theme`, and a `data-theme`
-attribute on `<html>` (absent for System).
+effect in `lib.rs` applies it as a `data-theme` attribute on `<html>` (absent for System, where
+the stylesheet follows the OS through `prefers-color-scheme` on its own).
 
 `styles.css` has **one** dark palette, written twice with identical declarations — under
 `@media (prefers-color-scheme: dark)` on `:root:not([data-theme="light"])`, and on
