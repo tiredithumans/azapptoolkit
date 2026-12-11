@@ -96,9 +96,8 @@ name = "rsa"
 name = "ring"
 
 [sources]
-# Only crates.io and the one git dependency the frontend needs (tauri-sys,
-# pinned to an exact rev, not the v2 branch — see web-rs/Cargo.toml) are
-# permitted. A new git/registry source must be added here deliberately.
+# crates.io only: no git dependency and no other registry. The frontend's one
+# git dependency (tauri-sys) was replaced by `web-rs/src/bindings/tauri_bridge.rs`.
+# A new git/registry source must be added here deliberately.
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = ["https://github.com/JonasKruckenberg/tauri-sys"]

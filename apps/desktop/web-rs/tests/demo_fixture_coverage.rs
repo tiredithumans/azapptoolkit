@@ -53,9 +53,6 @@ const READ_PREFIXES: &[&str] = &[
     "list_", "get_", "search_", "check_", "find_", "probe_", "current_",
 ];
 
-/// The upstream path the IPC wrapper calls through; see [`invoked_commands`].
-const UPSTREAM_INVOKE: &str = "tauri_sys::core::";
-
 fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -233,9 +230,9 @@ fn skip_generics(s: &str) -> Option<&str> {
 /// path-qualified (`ipc::invoke(…)`, `super::ipc::invoke_result(…)` are calls
 /// like any other) — an optional turbofish, then `(`. A definition
 /// (`fn invoke_result<T…>`) or an import (`use …::invoke;`) is not followed by
-/// `(`/`::<` and is skipped. The one path skipped is [`UPSTREAM_INVOKE`]: the
-/// wrapper in `bindings/ipc.rs` forwarding its variable to tauri-sys is not a
-/// command invoke (the same exemption `repo_invariants/ipc.rs` makes by path).
+/// `(`/`::<` and is skipped. The wrapper in `bindings/ipc.rs` forwards its
+/// variable through `tauri_bridge::call`, which is not named `invoke` and so is
+/// never mistaken for a command invoke.
 fn invoked_commands(src: &str, name: &str) -> (BTreeSet<String>, Vec<String>) {
     let mut commands = BTreeSet::new();
     let mut non_literal = Vec::new();
@@ -244,7 +241,7 @@ fn invoked_commands(src: &str, name: &str) -> (BTreeSet<String>, Vec<String>) {
         let start = from + rel;
         from = start + name.len();
         let before = &src[..start];
-        if before.chars().next_back().is_some_and(is_ident) || before.ends_with(UPSTREAM_INVOKE) {
+        if before.chars().next_back().is_some_and(is_ident) {
             continue;
         }
         let mut rest = src[from..].trim_start();
@@ -503,10 +500,12 @@ fn the_scan_ignores_the_fallible_wrapper() {
 #[test]
 fn the_scan_skips_definitions_imports_and_paths() {
     let src = r#"
-        pub(crate) use tauri_sys::core::invoke;
         use super::ipc::{invoke, invoke_result};
+        pub(crate) async fn invoke<T: DeserializeOwned>(cmd: &str, args: impl Serialize) -> T {
+            todo!()
+        }
         pub(crate) async fn invoke_result<T: DeserializeOwned>(cmd: &str) -> Result<T, UiError> {
-            match tauri_sys::core::invoke_result::<Value, Value>(cmd, args).await { _ => todo!() }
+            match tauri_bridge::call(cmd, &args).await { _ => todo!() }
         }
         fn e() { invoke_result(command_name, ()) }
     "#;

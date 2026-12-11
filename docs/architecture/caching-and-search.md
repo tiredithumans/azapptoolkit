@@ -243,7 +243,7 @@ predicates the matching list chip filters with (`has_secrets`, `is_disabled`, `i
 `expires_within`, …), so the number on Home and the rows its drill opens cannot disagree. The
 list views still load their rows when first opened, from the backend cache the counts warmed.
 
-IPC replies are decoded from raw JSON text (`bindings/ipc.rs`, serde_json `raw_value`) straight
+IPC replies are decoded from raw JSON text (`bindings/ipc.rs`, over `JSON.stringify`) straight
 into the binding's type; the `serde_json::Value` tree a tenant-wide list used to be built into
 first is gone.
 

@@ -170,8 +170,8 @@ deploys it (needs Settings → Pages → Source = "GitHub Actions"). The `demo` 
   `window.__TAURI_INTERNALS__` mock the GUI test harness uses. It lives in
   `web-rs/src/ipc_mock/` (not inside `test_support`), gated by the internal `mock-ipc` feature
   that both `test-support` and `demo` enable. Fixtures cross it as JSON (`serde_json` →
-  `JSON.parse`), the same shape Tauri delivers and `tauri-sys` (`JSON.stringify` + `serde_json`)
-  decodes; a `serde_wasm_bindgen` `Map` or `undefined` would arrive as `{}` or panic.
+  `JSON.parse`), the same shape Tauri delivers and `bindings/tauri_bridge.rs` (`JSON.stringify` + `serde_json`)
+  decodes; a JS `Map` would arrive as `{}`.
 - **Boot** — fixtures are pre-loaded from `demo/mod.rs`; a demo tenant is seeded so the
   config/sign-in gates fall through to the shell (`lib.rs`); a read-only banner renders
   (`shell.rs`, `.demo-banner`).

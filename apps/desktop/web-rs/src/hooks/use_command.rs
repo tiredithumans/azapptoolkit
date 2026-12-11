@@ -42,7 +42,7 @@ impl CommandState {
     /// common wrappers; use this directly only when a handler needs custom error
     /// handling (e.g. branching on `e.code`).
     ///
-    /// The future is intentionally **not** `Send`: `tauri_sys` IPC futures hold
+    /// The future is intentionally **not** `Send`: IPC futures hold
     /// JS values and are `!Send`, and run on the single wasm thread via
     /// `spawn_local`.
     pub fn run_with<T, Fut>(

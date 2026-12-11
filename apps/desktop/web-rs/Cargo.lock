@@ -146,9 +146,7 @@ dependencies = [
  "js-sys",
  "leptos",
  "serde",
- "serde-wasm-bindgen",
  "serde_json",
- "tauri-sys",
  "thaw",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -411,27 +409,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "derive_more"
-version = "2.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d751e9e49156b02b44f9c1815bcb94b984cdcc4396ecc32521c739452808b134"
-dependencies = [
- "derive_more-impl",
-]
-
-[[package]]
-name = "derive_more-impl"
-version = "2.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "799a97264921d8623a957f6c3b9011f3b5492f557bbb7a5a19b7fa6d06ba8dcb"
-dependencies = [
- "proc-macro2",
- "quote",
- "rustc_version",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -1702,17 +1679,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde-wasm-bindgen"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8302e169f0eddcc139c70f139d19d6467353af16f9fce27e8c30158036a1e16b"
-dependencies = [
- "js-sys",
- "serde",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "serde_core"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1754,17 +1720,6 @@ dependencies = [
  "percent-encoding",
  "serde",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "serde_repr"
-version = "0.1.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d3b1629de253c70a0508c3899572da79ca359fdab27c7920ff00406df418906"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -1947,26 +1902,6 @@ dependencies = [
  "throw_error",
  "wasm-bindgen",
  "web-sys",
-]
-
-[[package]]
-name = "tauri-sys"
-version = "0.2.5"
-source = "git+https://github.com/JonasKruckenberg/tauri-sys?rev=e1a4d049def58d8c544f01a2be0c0849a55025ef#e1a4d049def58d8c544f01a2be0c0849a55025ef"
-dependencies = [
- "derive_more",
- "futures",
- "js-sys",
- "log",
- "send_wrapper",
- "serde",
- "serde-wasm-bindgen",
- "serde_json",
- "serde_repr",
- "thiserror 2.0.21",
- "tracing",
- "wasm-bindgen",
- "wasm-bindgen-futures",
 ]
 
 [[package]]

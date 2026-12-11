@@ -1,9 +1,9 @@
-//! Pins the mock bridge to Tauri's JSON wire shape. `tauri-sys` decodes every
-//! reply as `JSON.stringify` + `serde_json`, so a fixture must reach it as the
-//! `JSON.parse` of the backend's `serde_json` output — exactly what real Tauri
-//! delivers. A `serde_wasm_bindgen` value would break that decode twice over:
-//! `()`/`None` become `undefined` (which upstream's decode panics on) and maps
-//! become JS `Map`s (which stringify to `{}`, silently dropping the entries).
+//! Pins the mock bridge to Tauri's JSON wire shape. `bindings::tauri_bridge`
+//! decodes every reply as `JSON.stringify` + `serde_json`, so a fixture must
+//! reach it as the `JSON.parse` of the backend's `serde_json` output — exactly
+//! what real Tauri delivers. A field-by-field `wasm-bindgen` value would break
+//! that twice over: `()`/`None` become `undefined` and maps become JS `Map`s
+//! (which stringify to `{}`, silently dropping the entries).
 //! Mounts no view.
 #![cfg(target_arch = "wasm32")]
 
