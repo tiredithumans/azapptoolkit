@@ -6,6 +6,8 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+## [0.37.2] - 2026-12-11
+
 ### Changed
 
 - Buttons show a focus ring, use the app's accent colour in dark mode, and turn grey whenever disabled.
