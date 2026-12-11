@@ -124,6 +124,20 @@ fn the_updater_takes_its_tls_from_the_workspace_reqwest() {
     );
 }
 
+/// The runtime half of the rule above. The updater builds its client with a
+/// bare `reqwest::ClientBuilder`, and no code in this app installs a
+/// process-default rustls provider, so that build must find a TLS provider
+/// compiled into `reqwest` itself. This binary links `reqwest` with the same
+/// unified features as the app: if the workspace line lost `rustls`, or only
+/// `rustls-no-provider` were left, this fails here instead of in an update
+/// check on an operator's machine.
+#[test]
+fn a_bare_reqwest_client_has_a_tls_provider() {
+    reqwest::Client::builder()
+        .build()
+        .expect("reqwest has no TLS provider compiled in");
+}
+
 /// `just machete` (verify-full + the CI `deny` job) fails on a declared-but-unused
 /// dependency, and `[package.metadata.cargo-machete] ignored` is its escape hatch.
 /// The only legitimate entry today is `thiserror` in a crate that invokes
