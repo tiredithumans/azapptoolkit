@@ -379,17 +379,10 @@ check: _stub-frontend-dist
 # `cargo report future-incompatibilities` inside that tree afterwards — it takes
 # no `--manifest-path` and errors on a tree with no report, so it is not used here.
 #
-# Known today (web-rs only): proc-macro-error2 2.0.1, E0365 "extern crate
-# `proc_macro` is private" (rust#127909); it also prints on every web-rs build,
-# `just dev` included. Leptos has dropped it (leptos 0.8.22: rstml 0.13, no
-# syn_derive; reactive_stores 0.4.4), so one path is left (from
-# `cargo tree -i proc-macro-error2 --target all` in web-rs):
-#   - reactive_stores_macro 0.2.6 <- reactive_stores 0.2.5 <- thaw_utils.
-# Thaw's main branch still pins reactive_stores 0.2 (no release since
-# 0.5.0-beta), and proc-macro-error2's repo is archived (RUSTSEC-2026-0173)
-# with its one-line fix unmerged, so no release will clear it. The exits are a
-# thaw release on reactive_stores 0.4, or a `[patch.crates-io]` of
-# proc-macro-error2 to a fixed copy (plus a deny.toml entry for its source).
+# Known today: nothing in either tree. (proc-macro-error2 2.0.1, E0365, printed
+# on every web-rs build until Thaw, its last path, was retired.) The fallback
+# when a bump must land before an upstream fix is a `[patch.crates-io]` to a
+# fixed copy, plus a deny.toml `allow-git` entry for its source.
 
 # Future-incompat report for both trees (not a gate) — run before a toolchain bump.
 future-incompat: _stub-frontend-dist

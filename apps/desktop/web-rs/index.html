@@ -23,7 +23,7 @@
     <!-- No inline style element here, ever. Tauri puts a nonce on each one in
          this file and adds it to the CSP's style-src, and a nonce makes the
          webview ignore 'unsafe-inline' - which blocks every style attribute
-         and every stylesheet Thaw injects at runtime (0.36.0 did this: the
+         and any stylesheet injected at runtime (0.36.0 did this: the
          root lost its height and the whole window scrolled). The boot
          screen's rules are in styles.css, which blocks first paint anyway.
          Pinned by repo_invariants/webview.rs. -->

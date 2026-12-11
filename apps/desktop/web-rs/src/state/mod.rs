@@ -492,7 +492,7 @@ pub struct Session {
     // preference, not tenant state — it is read from `localStorage` at start
     // and survives sign-out and a tenant switch. A `String` because `TabBar`
     // binds one; `lib.rs` applies it (the `data-theme` attribute the
-    // stylesheet keys on, and Thaw's own theme) and writes it back.
+    // stylesheet keys on) and writes it back.
     pub theme_pref: RwSignal<String>,
     // Active sub-tab of the Security workbench (`SecurityTab::value`; typed
     // writers go through `open_security`).

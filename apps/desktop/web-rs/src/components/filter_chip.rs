@@ -7,8 +7,8 @@
 //! (This previously claimed a dynamic Thaw `TabList` "pulls `uuid-v4` on wasm, a
 //! known no-go". Both halves were false: `thaw::tab_list` contains no `uuid`
 //! reference at all — a tab's identity is the caller's `value` string — and
-//! `ConfigProvider` mints a `Uuid::new_v4()` on wasm at root mount on every
-//! single boot, so uuid-on-wasm cannot be a no-go or this app would not start.
+//! Thaw's `ConfigProvider` minted a `Uuid::new_v4()` on wasm at root mount on
+//! every boot, so uuid-on-wasm could not have been a no-go.
 //! Three of the six `TabList` call sites were already dynamic. The real reason
 //! to keep this a `<button>` is the API-capability one above.)
 //!

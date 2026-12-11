@@ -1,7 +1,7 @@
 //! Nothing-mocked mount smoke for Bulk actions, Permission tester and Resource
 //! Access. `reset()` installs the mock IPC bridge with no routes, so every call
 //! these views make rejects; each test proves the view still *mounts and
-//! renders* on that path (catching Thaw-in-headless crashes, missing context,
+//! renders* on that path (catching headless-only crashes, missing context,
 //! and panics on a rejected load) without coupling to internal markup.
 //!
 //! The permission tester and Resource Access behaviour modules
