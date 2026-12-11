@@ -176,7 +176,7 @@ pub(crate) async fn prefetch_office365_role_grants(
     HashMap<String, Vec<ResourcePermission>>,
     Vec<AuditCoverageGap>,
 ) {
-    let (exo, spo) = futures::join!(
+    let (exo, spo) = futures_util::join!(
         prefetch_resource_role_grants(
             client,
             OFFICE365_EXCHANGE_ONLINE_APP_ID,
@@ -534,7 +534,7 @@ pub(crate) async fn prefetch_graph_usage(state: &AppState, tenant_id: &str) -> U
     let la = state.log_analytics_for(tenant_id);
     let timespan = format!("P{USAGE_WINDOW_DAYS}D");
     let (usage_kql, window_kql) = (graph_usage_kql(), graph_usage_window_kql());
-    let (rows, window) = match futures::try_join!(
+    let (rows, window) = match futures_util::try_join!(
         la.query(&workspace, &usage_kql, &timespan),
         la.query(&workspace, &window_kql, &timespan),
     ) {

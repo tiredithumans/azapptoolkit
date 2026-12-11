@@ -5,7 +5,7 @@
 //! progress panels (audit / bulk / site-sweep / mailbox-probe).
 #![cfg(target_arch = "wasm32")]
 
-use futures::StreamExt;
+use futures_util::StreamExt;
 use wasm_bindgen_test::*;
 
 use azapptoolkit_dto::events as names;
@@ -27,9 +27,9 @@ async fn bulk_progress_stream_delivers_emitted_events() {
     assert!(!item.cancelled);
 }
 
-/// `tauri-sys` drops (and `log::error!`s) an event it cannot decode instead of
-/// panicking, so one malformed payload must not end the stream: the next good
-/// one still arrives. At the old pin the decode `unwrap` aborted the module.
+/// The bridge logs and drops an event it cannot decode instead of panicking,
+/// so one malformed payload must not end the stream: the next good one still
+/// arrives.
 #[wasm_bindgen_test]
 async fn an_undecodable_event_is_dropped_and_the_stream_keeps_delivering() {
     ts::reset();

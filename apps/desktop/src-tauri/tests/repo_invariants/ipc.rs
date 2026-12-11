@@ -10,10 +10,10 @@
 //! an agent's Write/Edit and skips without `jq`. This module is the gate; the
 //! hook is the fast local escort.
 //!
-//! It also pins the single door to `tauri-sys` (`bindings/ipc.rs`): upstream
-//! `invoke_result` unwraps a rejection that is not a `UiError` into a panic
-//! that freezes the window, so a binding that imports it directly reopens that
-//! hole.
+//! It also pins the single door to the IPC bridge (`bindings/ipc.rs` over
+//! `bindings/tauri_bridge.rs`): the bridge hands back a raw rejection, and only
+//! the wrapper maps one that is not a `UiError` to code `ipc`, so a binding
+//! that calls the bridge directly loses that mapping.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ fn web_src() -> PathBuf {
         .join("web-rs/src")
 }
 
-/// The wrapper module every binding reaches `tauri-sys` through.
+/// The wrapper module every binding reaches the IPC bridge through.
 const IPC_MODULE: &str = "ipc.rs";
 
 // ---------------------------------------------------------------- scanners
@@ -703,17 +703,23 @@ fn binding_return_types_match_their_commands() {
     );
 }
 
-/// `bindings/ipc.rs` is the only door to `tauri_sys::core`'s invoke functions.
+/// `bindings/ipc.rs` is the only door to the IPC bridge's `call`, and
+/// `bindings/tauri_bridge.rs` the only code that touches
+/// `window.__TAURI_INTERNALS__`.
 ///
-/// Upstream `invoke_result` `unwrap`s the rejection into a `UiError`; Tauri
-/// rejects with a plain string for invalid args, an unknown command or a denied
-/// permission, so a direct import turns any of those into a panic that freezes
-/// the window with no message. `tauri_sys::core::is_tauri()` and
-/// `tauri_sys::event` are not IPC calls and stay allowed.
+/// The bridge returns whatever the Promise settled with. Tauri rejects with a
+/// plain string for invalid args, an unknown command or a denied permission,
+/// and only the wrapper turns that into a `UiError` with code `ipc`; a binding
+/// that called the bridge itself would have to decode the rejection, and the
+/// obvious decode (as a `UiError`) fails on exactly those. `events.rs` uses the
+/// bridge's `listen`, which is not a command call, and the mock bridge
+/// (`ipc_mock/`) is the other side of `__TAURI_INTERNALS__`.
 #[test]
-fn bindings_reach_tauri_sys_only_through_the_ipc_module() {
+fn bindings_reach_the_ipc_bridge_only_through_the_ipc_module() {
     let root = web_src();
     let wrapper = root.join("bindings").join(IPC_MODULE);
+    let bridge = root.join("bindings").join("tauri_bridge.rs");
+    let events = root.join("bindings").join("events.rs");
     let wrapper_src = std::fs::read_to_string(&wrapper).unwrap_or_else(|e| {
         panic!(
             "{} is missing ({e}) — it is the single IPC door that maps a non-UiError rejection \
@@ -722,9 +728,14 @@ fn bindings_reach_tauri_sys_only_through_the_ipc_module() {
         )
     });
     assert!(
-        wrapper_src.contains("tauri_sys::core::invoke_result"),
-        "bindings/{IPC_MODULE} no longer calls `tauri_sys::core::invoke_result` — the wrapper \
-         this rule protects has moved; update the rule"
+        wrapper_src.contains("tauri_bridge::call("),
+        "bindings/{IPC_MODULE} no longer calls `tauri_bridge::call` — the wrapper this rule \
+         protects has moved; update the rule"
+    );
+    assert!(
+        bridge.is_file(),
+        "{} is missing — the bridge this rule protects has moved; update the rule",
+        bridge.display()
     );
 
     let mut offenders = Vec::new();
@@ -742,9 +753,12 @@ fn bindings_reach_tauri_sys_only_through_the_ipc_module() {
                 }
                 continue;
             }
-            if path.extension().is_none_or(|e| e != "rs") || path == wrapper {
+            if path.extension().is_none_or(|e| e != "rs") || path == wrapper || path == bridge {
                 continue;
             }
+            let is_mock = path
+                .components()
+                .any(|c| c.as_os_str() == "ipc_mock" || c.as_os_str() == "test_support");
             let Ok(src) = std::fs::read_to_string(&path) else {
                 continue;
             };
@@ -754,7 +768,10 @@ fn bindings_reach_tauri_sys_only_through_the_ipc_module() {
                 if t.starts_with("//") {
                     continue;
                 }
-                if t.contains("tauri_sys::core") && (t.contains("invoke") || t.contains('*')) {
+                let calls_bridge = t.contains("tauri_bridge::")
+                    && !(path == events && t.contains("tauri_bridge::listen"));
+                let touches_internals = t.contains("__TAURI_INTERNALS__") && !is_mock;
+                if calls_bridge || touches_internals || t.contains("tauri_sys") {
                     offenders.push(format!("{}:{}: {}", path.display(), n + 1, t));
                 }
             }
@@ -766,9 +783,9 @@ fn bindings_reach_tauri_sys_only_through_the_ipc_module() {
     );
     assert!(
         offenders.is_empty(),
-        "these reach `tauri_sys::core`'s invoke functions directly — import `invoke_result` \
-         (or the infallible `invoke`) from `bindings::ipc` instead, which maps a rejection that \
-         is not a `UiError` to code `ipc` rather than panicking:\n{}",
+        "these reach the IPC bridge (or `window.__TAURI_INTERNALS__`) directly — import \
+         `invoke_result` (or the infallible `invoke`) from `bindings::ipc` instead, which maps a \
+         rejection that is not a `UiError` to code `ipc`:\n{}",
         offenders.join("\n")
     );
 }

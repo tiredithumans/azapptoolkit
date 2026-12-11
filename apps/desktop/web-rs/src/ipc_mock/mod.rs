@@ -11,22 +11,21 @@
 //!   error (see [`Unmocked`]).
 //!
 //! How the mock works: every front-end → backend call, and every event stream,
-//! bottoms out at `tauri-sys`'s bundled `core.js`, which calls three methods on
-//! `window.__TAURI_INTERNALS__` — `invoke(cmd, args)`, `transformCallback`, and
-//! `convertFileSrc`. We install our own before mounting; fixtures are built from
+//! bottoms out at `bindings::tauri_bridge`, which calls two methods on
+//! `window.__TAURI_INTERNALS__` — `invoke(cmd, args)` and `transformCallback`
+//! (`convertFileSrc` is installed too, for completeness). We install our own before mounting; fixtures are built from
 //! the shared DTO types, serialized to JSON and parsed back ([`wire_value`]) —
 //! the exact shape real Tauri delivers (the backend's `serde_json` output,
-//! `JSON.parse`d in the webview) and `tauri-sys` decodes (`JSON.stringify` +
+//! `JSON.parse`d in the webview) and the bridge decodes (`JSON.stringify` +
 //! `serde_json`) — so a fixture that drifts from the wire format is still
-//! caught. Call args arrive encoded by `tauri-sys` with `serde_wasm_bindgen`,
-//! so the recorded args are read back with it.
+//! caught. Call args arrive as a plain JS object (the bridge `JSON.parse`s
+//! them), so the recorded args are read back the same way.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 use js_sys::{Function, Object, Promise, Reflect};
 use serde::Serialize;
-use serde_wasm_bindgen as swb;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -43,7 +42,7 @@ pub enum Unmocked {
 }
 
 /// A single mocked command response: resolve (`Ok`) or reject (`Err`) the
-/// Promise `__TAURI_INTERNALS__.invoke` returns. `tauri-sys`'s `invoke_result`
+/// Promise `__TAURI_INTERNALS__.invoke` returns. `bindings::ipc::invoke_result`
 /// maps resolve → `Ok(T)` and reject → `Err(E)`, so `Err` drives the error-path
 /// rendering tests.
 enum RouteResult {
@@ -111,10 +110,9 @@ pub fn document() -> web_sys::Document {
 }
 
 /// A reply/event value exactly as real Tauri hands it to the webview: the
-/// backend's `serde_json` output, `JSON.parse`d. Never `serde_wasm_bindgen`
-/// here — its `()`/`None` are `undefined` (which `tauri-sys`'s
-/// `JSON.stringify` decode panics on) and its maps are JS `Map`s (which
-/// stringify to `{}`, silently dropping the entries).
+/// backend's `serde_json` output, `JSON.parse`d. Never a field-by-field
+/// `wasm-bindgen` conversion: that renders `()`/`None` as `undefined` and a
+/// map as a JS `Map` (which stringifies to `{}`, silently dropping entries).
 fn wire_value<T: Serialize>(v: &T) -> JsValue {
     js_sys::JSON::parse(&serde_json::to_string(v).expect("serialize mock value"))
         .expect("mock value is valid JSON")
@@ -131,8 +129,11 @@ pub fn ensure_installed() {
         let cmd = cmd.as_string().unwrap_or_default();
 
         // Record every call (args as plain JSON) for later assertions.
-        let json =
-            swb::from_value::<serde_json::Value>(args.clone()).unwrap_or(serde_json::Value::Null);
+        let json = js_sys::JSON::stringify(&args)
+            .ok()
+            .and_then(|text| text.as_string())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .unwrap_or(serde_json::Value::Null);
         CALLS.with(|c| {
             c.borrow_mut().push(RecordedCall {
                 cmd: cmd.clone(),
@@ -384,7 +385,7 @@ pub fn last_call(cmd: &str) -> Option<RecordedCall> {
 
 /// Deliver an event to a listener registered by the front-end (the 4
 /// progress-stream panels listen via `events::*_progress`). The envelope shape
-/// matches `tauri-sys`'s `Event<T>` (`event` / `id` / `payload`).
+/// matches Tauri's event envelope (`event` / `id` / `payload`).
 pub fn emit_event<T: Serialize>(name: &str, payload: &T) {
     if let Some(func) = LISTENERS.with(|m| m.borrow().get(name).cloned()) {
         let envelope = Object::new();

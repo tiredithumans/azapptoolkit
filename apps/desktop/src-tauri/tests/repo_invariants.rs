@@ -26,7 +26,7 @@
 //!   keyboard-navigable tables, retired TSX pointers, consent detection,
 //!   resource-gated scope fixes)
 //! - [`ipc`] — the IPC contract: handler registry ↔ commands ↔ bindings, arg
-//!   keys, return types, and the single tauri-sys door
+//!   keys, return types, and the single door to the IPC bridge
 //! - [`logging`] — tracing macros set their target with `target:`, not a field
 //! - [`release`] — version identity, CHANGELOG format, mirrored lint block, the
 //!   update gate, the Linux glibc floor and the NSIS install mode

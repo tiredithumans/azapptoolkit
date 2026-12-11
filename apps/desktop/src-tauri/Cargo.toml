@@ -36,7 +36,16 @@ tauri = { version = "2", features = [] }
 # zip >= 9). Releases serve the raw NSIS `-setup.exe` and `.AppImage`
 # (release.yml's latest.json), and macOS `.app.tar.gz` extraction does not
 # depend on the feature, so nothing reads an archive through it.
-tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
+#
+# No `rustls-tls` either: that feature is `reqwest/rustls-no-provider` plus a
+# direct `rustls` dependency with `ring`, and the plugin installs ring as the
+# process-default TLS provider on the first update check. That compiled a
+# second C/asm crypto library beside aws-lc-rs and let call order decide which
+# one served TLS. The plugin's `reqwest` is the workspace's `reqwest` (cargo
+# unifies features), whose `rustls` feature already brings TLS on aws-lc-rs —
+# so the updater's TLS now depends on that workspace line keeping `rustls`.
+# `deny.toml` bans `ring`, and `dependency_policy.rs` pins this feature list.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["system-proxy"] }
 tauri-plugin-dialog = "2"
 # Remembers the main window's size, position and maximized state between
 # launches (it opened at the tauri.conf.json 1280x800 default every time).
@@ -52,7 +61,7 @@ tauri-plugin-window-state = "2"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 async-trait = { workspace = true }
 base64 = { workspace = true }
-futures = { workspace = true }
+futures-util = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -106,7 +115,6 @@ p12-keystore = { version = "0.2.1", default-features = false }
 # an edge, not a crate. `default-features = false` keeps the ring-backed
 # `verify` feature off (its default set is empty; stated so it stays that way).
 x509-parser = { version = "0.18", default-features = false }
-rand = "0.10"
 zeroize = { workspace = true }
 # rcgen's validity fields are time::OffsetDateTime; jiff everywhere else (keep time inside cert.rs).
 time = "0.3"

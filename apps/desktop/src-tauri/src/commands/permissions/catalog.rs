@@ -183,7 +183,7 @@ pub async fn list_resource_permission_counts(
     // token is minted; `graph_for` is not a session proof.
     crate::commands::session::prove_tenant_session(&state, &tenant_id)?;
     let client = state.graph_for(&tenant_id);
-    let summaries = futures::future::join_all(
+    let summaries = futures_util::future::join_all(
         azapptoolkit_permissions::bundled_resources_slice()
             .iter()
             .map(|r| {

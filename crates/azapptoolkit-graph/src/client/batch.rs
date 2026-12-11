@@ -176,7 +176,7 @@ impl GraphClient {
         let chunks: Vec<&[String]> = urls.chunks(BATCH_MAX).collect();
         let mut out: Vec<Result<T>> = Vec::with_capacity(urls.len());
         for group in chunks.chunks(CHUNK_CONCURRENCY) {
-            let results = futures::future::join_all(
+            let results = futures_util::future::join_all(
                 group
                     .iter()
                     .map(|c| self.batch_chunk::<T>(token, c, headers)),

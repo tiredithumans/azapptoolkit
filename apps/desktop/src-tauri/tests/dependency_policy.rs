@@ -84,6 +84,60 @@ fn both_deny_recipes_run_the_advisories_check() {
     }
 }
 
+/// The updater plugin takes its TLS from the workspace `reqwest` (aws-lc-rs),
+/// not from its own `rustls-tls` feature, which compiles `ring` and installs it
+/// as the process-default provider, nor from `native-tls`. With neither feature
+/// the plugin has no TLS of its own, so the workspace `reqwest` line must keep
+/// `rustls`: without it an update check fails on the first https request.
+#[test]
+fn the_updater_takes_its_tls_from_the_workspace_reqwest() {
+    let dep_line = |manifest: &'static str, name: &str| -> &'static str {
+        manifest
+            .lines()
+            .find(|line| line.starts_with(&format!("{name} = ")))
+            .unwrap_or_else(|| panic!("no `{name}` dependency line"))
+    };
+
+    let updater = dep_line(include_str!("../Cargo.toml"), "tauri-plugin-updater");
+    assert!(
+        updater.contains("default-features = false"),
+        "the updater's default features include `rustls-tls`: {updater}"
+    );
+    for feature in ["rustls-tls", "native-tls"] {
+        assert!(
+            !updater.contains(feature),
+            "`{feature}` gives the updater a second TLS stack: {updater}"
+        );
+    }
+
+    let reqwest = dep_line(include_str!("../../../../Cargo.toml"), "reqwest");
+    assert!(
+        reqwest.contains("\"rustls\""),
+        "the updater's only TLS is the workspace reqwest's `rustls` feature: {reqwest}"
+    );
+
+    let deny = include_str!("../../../../deny.toml");
+    assert!(
+        deny.contains("[[bans.deny]]\nname = \"ring\"")
+            || deny.contains("[[bans.deny]]\r\nname = \"ring\""),
+        "deny.toml no longer bans `ring`"
+    );
+}
+
+/// The runtime half of the rule above. The updater builds its client with a
+/// bare `reqwest::ClientBuilder`, and no code in this app installs a
+/// process-default rustls provider, so that build must find a TLS provider
+/// compiled into `reqwest` itself. This binary links `reqwest` with the same
+/// unified features as the app: if the workspace line lost `rustls`, or only
+/// `rustls-no-provider` were left, this fails here instead of in an update
+/// check on an operator's machine.
+#[test]
+fn a_bare_reqwest_client_has_a_tls_provider() {
+    reqwest::Client::builder()
+        .build()
+        .expect("reqwest has no TLS provider compiled in");
+}
+
 /// `just machete` (verify-full + the CI `deny` job) fails on a declared-but-unused
 /// dependency, and `[package.metadata.cargo-machete] ignored` is its escape hatch.
 /// The only legitimate entry today is `thiserror` in a crate that invokes

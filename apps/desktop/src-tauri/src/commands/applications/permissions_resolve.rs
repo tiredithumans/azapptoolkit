@@ -100,11 +100,12 @@ pub(super) async fn resolve_required_resource_access(
             .filter(|id| seen.insert(id.clone()))
             .collect()
     };
-    let lookups = futures::future::join_all(unique_resource_ids.into_iter().map(|id| async move {
-        let sp = client.resolve_resource_sp(&id).await;
-        (id, sp)
-    }))
-    .await;
+    let lookups =
+        futures_util::future::join_all(unique_resource_ids.into_iter().map(|id| async move {
+            let sp = client.resolve_resource_sp(&id).await;
+            (id, sp)
+        }))
+        .await;
     // `Ok(None)` — the resource SP is genuinely absent from the tenant — is an
     // answer, not a degradation: nothing can be granted on a resource with no
     // SP. Only an `Err` (throttling past the retry budget, a transient Graph

@@ -5,7 +5,7 @@
 //! progress bar this way; they differ only in which `events::*_progress` stream
 //! they subscribe to.
 
-use futures::StreamExt;
+use futures_util::StreamExt;
 use leptos::prelude::*;
 
 use crate::bindings::events::JsErrString;
@@ -19,9 +19,9 @@ pub fn use_progress_stream<P, Fut, S>(
 ) where
     P: Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<S, JsErrString>> + 'static,
-    S: futures::Stream<Item = P> + Unpin + 'static,
+    S: futures_util::Stream<Item = P> + Unpin + 'static,
 {
-    let (task, abort) = futures::future::abortable(async move {
+    let (task, abort) = futures_util::future::abortable(async move {
         if let Ok(mut stream) = subscribe().await {
             while let Some(p) = stream.next().await {
                 progress.set(Some(p));

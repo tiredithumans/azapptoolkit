@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use futures::stream::{self, StreamExt};
+use futures_util::stream::{self, StreamExt};
 use parking_lot::Mutex;
 use tauri::State;
 
@@ -105,7 +105,7 @@ pub async fn check_readiness(
             .filter(|f| seen.insert(*f))
             .collect()
     };
-    let scopes_fut = futures::future::join_all(distinct_features.into_iter().map(|f| {
+    let scopes_fut = futures_util::future::join_all(distinct_features.into_iter().map(|f| {
         let st = &state;
         let tid = tenant_id.as_str();
         async move { (f, probe_scope(st, tid, f).await) }

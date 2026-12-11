@@ -24,9 +24,9 @@ updates:
 
   # Both Cargo trees in ONE entry: the root workspace (Cargo.toml + Cargo.lock)
   # and the WASM frontend, which is EXCLUDED from that workspace (it targets
-  # wasm32-unknown-unknown) and carries its own Cargo.toml + Cargo.lock,
-  # including the git-pinned `tauri-sys` rev. Registry crates are pinned by
-  # exact version + checksum in each lockfile; Dependabot proposes the upgrades.
+  # wasm32-unknown-unknown) and carries its own Cargo.toml + Cargo.lock.
+  # Registry crates are pinned by exact version + checksum in each lockfile;
+  # Dependabot proposes the upgrades.
   #
   # They must share one entry because web-rs reaches the root
   # `[workspace.dependencies]` through its `azapptoolkit-core`/`-dto` path deps,

@@ -1,6 +1,6 @@
-//! Typed wrappers over `tauri-sys` for every `#[tauri::command]` exposed by
-//! the backend, plus event-stream helpers. Components depend on this module
-//! instead of `tauri-sys` directly so the IPC layer stays swappable.
+//! Typed wrappers for every `#[tauri::command]` exposed by the backend, plus
+//! event-stream helpers. Components depend on this module, never on the IPC
+//! bridge (`tauri_bridge`) directly, so the IPC layer stays swappable.
 //!
 //! Wire format conventions (mirrored from the backend):
 //! - `TenantContext` and most input/output DTOs use snake_case (Rust default).
@@ -16,7 +16,7 @@
 //!
 //! Every IPC call goes through `ipc`, which turns a rejection that is not a
 //! `UiError` (Tauri's own string errors) into `UiError { code: "ipc" }` instead
-//! of the panic upstream `tauri-sys` would raise. `repo_invariants/ipc.rs`
+//! of a panic. `repo_invariants/ipc.rs`
 //! pins the registry, the command literal, the arg keys and the return type of
 //! every binding against its `#[tauri::command]`.
 
@@ -50,6 +50,7 @@ pub mod remediation;
 pub mod search;
 pub mod sharepoint;
 pub mod sso;
+mod tauri_bridge;
 pub mod updater;
 pub mod usage;
 

@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use futures::stream::{self, StreamExt};
+use futures_util::stream::{self, StreamExt};
 use tauri::{AppHandle, State};
 
 use azapptoolkit_arm::{ArmError, RoleAssignment};

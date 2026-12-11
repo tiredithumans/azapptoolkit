@@ -214,20 +214,18 @@ pub fn generate_self_signed(
 /// pure ASCII, which matters because a PKCS#12 password is encoded as a
 /// BMPString (UTF-16BE) and ASCII is the range every reader agrees on.
 ///
-/// `SysRng` rather than the thread RNG `commands::guid` uses: both are
-/// CSPRNGs, but this is a credential, and the OS source has no reseeding or
-/// thread-local state to reason about. It reports failure rather than hiding
-/// it (`TryRng`), and an unavailable OS entropy source is not something a
-/// credential generator may paper over — so the `expect` is the honest end of
-/// that path, and matches what the pre-0.10 `OsRng` did internally.
+/// The OS source through aws-lc-rs's `SystemRandom`, the one random source
+/// this workspace uses (`azapptoolkit-auth::pkce`, `commands::guid`). It
+/// reports failure rather than hiding it, and an unavailable OS entropy source
+/// is not something a credential generator may paper over — so the `expect` is
+/// the honest end of that path.
 fn random_pfx_password() -> String {
+    use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use rand::TryRng as _;
-    use rand::rngs::SysRng;
 
     let mut bytes = [0u8; 24];
-    SysRng
-        .try_fill_bytes(&mut bytes)
+    SystemRandom::new()
+        .fill(&mut bytes)
         .expect("OS entropy source unavailable");
     let password = URL_SAFE_NO_PAD.encode(bytes);
     bytes.zeroize();

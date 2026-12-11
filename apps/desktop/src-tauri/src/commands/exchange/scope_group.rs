@@ -1,7 +1,7 @@
 //! The toolkit-managed scope group: create + membership commands, consolidating
 //! a scope source onto it, and the fail-closed management-scope repoint.
 
-use futures::StreamExt;
+use futures_util::StreamExt;
 
 use super::*;
 
@@ -296,10 +296,11 @@ pub(super) async fn consolidate_scope_group(
             (dn, result)
         })
         .collect();
-    let reads: Vec<(&String, Result<Vec<ExoGroupMember>, String>)> = futures::stream::iter(pending)
-        .buffered(EXO_READ_CONCURRENCY)
-        .collect()
-        .await;
+    let reads: Vec<(&String, Result<Vec<ExoGroupMember>, String>)> =
+        futures_util::stream::iter(pending)
+            .buffered(EXO_READ_CONCURRENCY)
+            .collect()
+            .await;
     let planned = plan_source_membership(
         &reads
             .iter()
@@ -576,7 +577,7 @@ async fn copy_members(
         .cloned()
         .partition(|m| already_in.contains(&m.key));
     let outcomes: Vec<(SourceMember, Option<Result<(), ExchangeError>>)> =
-        futures::stream::iter(missing)
+        futures_util::stream::iter(missing)
             .map(|m| {
                 let (group_name, session) = (group_name.to_string(), session.clone());
                 async move {
@@ -669,7 +670,7 @@ pub(super) async fn retired_scope_groups_per_app(
         return vec![Vec::new(); per_app.len()];
     }
     // Both reads are org-wide and independent of the per-group loop below.
-    let (scopes, policies) = futures::join!(
+    let (scopes, policies) = futures_util::join!(
         exo.list_management_scopes(),
         exo.get_application_access_policies(),
     );
@@ -684,7 +685,7 @@ pub(super) async fn retired_scope_groups_per_app(
         .iter()
         .map(|dn| async move { exo.get_group(dn).await.ok().flatten() })
         .collect();
-    let resolved: Vec<Option<_>> = futures::stream::iter(pending)
+    let resolved: Vec<Option<_>> = futures_util::stream::iter(pending)
         .buffered(EXO_READ_CONCURRENCY)
         .collect()
         .await;
@@ -780,7 +781,7 @@ pub async fn delete_exchange_scope_group(
     // Re-check references live; the caller's snapshot is advisory. The two
     // org-wide reads are independent, so they run concurrently — and under
     // `try_join!`, so EITHER failing still refuses the delete (fail closed).
-    let (scopes, policies) = futures::try_join!(
+    let (scopes, policies) = futures_util::try_join!(
         exo.list_management_scopes(),
         exo.get_application_access_policies(),
     )?;

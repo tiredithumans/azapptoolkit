@@ -205,7 +205,7 @@ pub(crate) async fn scan_app_list(
     //
     // `join`, not `try_join`: the credential roll-up and the name index need no
     // SP, so an unreadable SP index must fail only the pairing rows.
-    let (apps, sps) = futures::future::join(
+    let (apps, sps) = futures_util::future::join(
         timed(client.list_applications_all(query, Some(APPS_MAX))),
         timed(cache::sp_index_cached(state, &client, tenant_id)),
     )
@@ -401,13 +401,13 @@ pub(crate) async fn fetch_application_detail(
     // Wave 1: the owners list keys off the application OBJECT id — the same id
     // the caller passed — so it never needed the fetched application. The SP
     // lookup joins it when the index already named the `appId`.
-    let manifest_and_owners = futures::future::try_join(
+    let manifest_and_owners = futures_util::future::try_join(
         client.get_application(object_id),
         client.list_owners(object_id),
     );
     let (wave_one, early_sp) = match indexed_app_id.as_deref() {
         Some(app_id) => {
-            let (wave_one, sp) = futures::future::join(
+            let (wave_one, sp) = futures_util::future::join(
                 manifest_and_owners,
                 client.get_service_principal_by_app_id(app_id),
             )
@@ -433,7 +433,7 @@ pub(crate) async fn fetch_application_detail(
     // are independent of each other.
     let (app_role_assignments, oauth2_permission_grants) = match service_principal.as_ref() {
         Some(sp) => {
-            futures::future::try_join(
+            futures_util::future::try_join(
                 client.list_app_role_assignments(&sp.id),
                 client.list_oauth2_grants(&sp.id),
             )

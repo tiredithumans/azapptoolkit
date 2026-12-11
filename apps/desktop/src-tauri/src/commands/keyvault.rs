@@ -3,7 +3,7 @@
 //! Clients are built and cached by [`AppState::kv_for`], which wires the
 //! shared token adapter for the `https://vault.azure.net` audience.
 
-use futures::stream::{self, StreamExt};
+use futures_util::stream::{self, StreamExt};
 use jiff::Timestamp;
 use tauri::State;
 

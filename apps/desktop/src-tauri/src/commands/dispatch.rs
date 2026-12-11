@@ -8,7 +8,7 @@
 //! run larger than the cap returned only the final in-flight handful. Routing
 //! every loop through this driver makes that impossible by construction.
 
-use futures::stream::{FuturesUnordered, StreamExt};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::dto::UiError;

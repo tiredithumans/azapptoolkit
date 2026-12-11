@@ -487,7 +487,7 @@ audit:
     cargo audit
 
 # RustSec scan of the frontend lockfile. web-rs is excluded from the root
-# workspace and has its own Cargo.lock (incl. the git-pinned tauri-sys), so the
+# workspace and has its own Cargo.lock, so the
 # root `audit` never sees it — and that WASM code runs inside the webview with
 # IPC access, so it must be gated too.
 
