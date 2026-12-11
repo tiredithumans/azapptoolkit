@@ -388,7 +388,7 @@ pub(super) fn AppRolesContent(
                 <Field label="Description">
                     <Textarea value=f_desc />
                 </Field>
-                <Field label="Allowed member types">
+                <Field label="Allowed member types" group=true>
                     <label class="checkbox-row">
                         <input
                             type="checkbox"

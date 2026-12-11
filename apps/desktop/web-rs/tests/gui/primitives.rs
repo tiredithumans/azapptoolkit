@@ -530,3 +530,44 @@ async fn a_field_label_does_not_reach_outside_the_field() {
         );
     }
 }
+
+/// A `group` field names the set, not one control: the wrapper is a
+/// `role="group"` labelled by the visible text, there is no `<label for>` left
+/// pointing at nothing, and each checkbox keeps the name its own label gives.
+#[wasm_bindgen_test]
+async fn a_group_field_names_its_set_of_checkboxes() {
+    ts::reset();
+    let _m = ts::mount_view(move || {
+        view! {
+            <div class="t-scope">
+                <Field label="Allowed member types" group=true>
+                    <label>
+                        <input type="checkbox" />
+                        " Users/Groups"
+                    </label>
+                    <label>
+                        <input type="checkbox" />
+                        " Applications"
+                    </label>
+                </Field>
+            </div>
+        }
+    });
+    ts::wait_until("the group", || ts::query(".t-scope [role=group]").is_some()).await;
+    let group = ts::query(".t-scope [role=group]").unwrap();
+    let id = group
+        .get_attribute("aria-labelledby")
+        .expect("the group is labelled");
+    let name = ts::query(&format!("#{id}")).expect("the label the group points at");
+    assert_eq!(name.text_content().unwrap().trim(), "Allowed member types");
+    assert!(group.contains(Some(&name)));
+    assert!(ts::query(".t-scope label[for]").is_none());
+    let names: Vec<String> = ts::query_all(".t-scope [role=group] input")
+        .iter()
+        .map(|input| {
+            let own = input.closest("label").unwrap().expect("its own label");
+            own.text_content().unwrap().trim().to_string()
+        })
+        .collect();
+    assert_eq!(names, ["Users/Groups", "Applications"]);
+}

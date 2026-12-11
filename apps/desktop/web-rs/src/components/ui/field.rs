@@ -54,12 +54,22 @@ pub(super) fn claim_field_id() -> Option<String> {
 ///
 /// Without a `label` it is only the grid wrapper, and names nothing.
 ///
+/// `group` is for a label over several controls that each have their own name
+/// (a set of checkboxes): the wrapper becomes a `role="group"` named by the
+/// label text, which is then a `<span>`, not a `<label for>` that could only
+/// point at one of them. No control inside takes the id. It needs a `label`:
+/// without one there is nothing to name the group, and it stays a plain wrapper.
+///
 /// [`Input`]: super::Input
 /// [`Textarea`]: super::Textarea
 /// [`Select`]: super::Select
 /// [`DateInput`]: super::DateInput
 #[component]
-pub fn Field(#[prop(optional, into)] label: Option<String>, children: Children) -> impl IntoView {
+pub fn Field(
+    #[prop(optional, into)] label: Option<String>,
+    #[prop(optional)] group: bool,
+    children: Children,
+) -> impl IntoView {
     // `Provider`, not `provide_context`: a component body runs in its parent's
     // owner, so a bare `provide_context` here would also reach the inputs that
     // follow this field, and one of them would take a label that is not its.
@@ -67,6 +77,23 @@ pub fn Field(#[prop(optional, into)] label: Option<String>, children: Children) 
         id: format!("ui-field-{}", NEXT_FIELD_ID.fetch_add(1, Ordering::Relaxed)),
         claimed: StoredValue::new(false),
     });
+    if group {
+        let id = control.map(|c| c.id);
+        let label = label.zip(id.clone()).map(|(text, id)| {
+            view! {
+                <span class="ui-field__label" id=id>
+                    {text}
+                </span>
+            }
+        });
+        return view! {
+            <div class="ui-field" role=id.as_ref().map(|_| "group") aria-labelledby=id>
+                {label}
+                <Provider value=FieldSlot(None)>{children()}</Provider>
+            </div>
+        }
+        .into_any();
+    }
     let label = label.zip(control.clone()).map(|(text, control)| {
         view! {
             <label class="ui-field__label" for=control.id>
@@ -79,4 +106,5 @@ pub fn Field(#[prop(optional, into)] label: Option<String>, children: Children) 
             {label} <Provider value=FieldSlot(control)>{children()}</Provider>
         </div>
     }
+    .into_any()
 }
