@@ -86,6 +86,15 @@ allow-wildcard-paths = true
 [[bans.deny]]
 name = "rsa"
 
+# One crypto library: everything here (TLS through rustls, PKCE, thumbprints,
+# certificate keys) runs on aws-lc-rs. `ring` was compiled beside it only
+# because `tauri-plugin-updater`'s `rustls-tls` feature depends on rustls with
+# `ring` and installs it as the process-default TLS provider on the first
+# update check. That feature is off (see src-tauri/Cargo.toml); this ban keeps a
+# dependency or a feature change from bringing the second library back.
+[[bans.deny]]
+name = "ring"
+
 [sources]
 # Only crates.io and the one git dependency the frontend needs (tauri-sys,
 # pinned to an exact rev, not the v2 branch — see web-rs/Cargo.toml) are
