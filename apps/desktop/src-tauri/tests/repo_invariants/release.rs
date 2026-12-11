@@ -423,6 +423,34 @@ fn both_changelog_extractors_produce_the_same_notes() {
     );
 }
 
+/// The frontend lint gate also compiles the SHIPPED configuration: release
+/// profile, no features. Code under `cfg(not(any(debug_assertions, feature =
+/// "demo")))` is compiled by nothing else before a tag (`web-build` is debug,
+/// the Pages build is demo), which is how v0.37.2's first cut failed to compile
+/// on all three release legs after every PR check had passed.
+#[test]
+fn web_clippy_also_lints_the_shipped_configuration() {
+    let justfile = include_str!("../../../../../justfile");
+    let body: Vec<&str> = justfile
+        .lines()
+        .skip_while(|line| *line != "web-clippy:")
+        .skip(1)
+        .take_while(|line| line.starts_with("    "))
+        .collect();
+    assert!(
+        !body.is_empty(),
+        "no `web-clippy:` recipe body found in the justfile"
+    );
+    assert!(
+        body.iter().any(|line| line.contains("--release")
+            && line.contains("wasm32-unknown-unknown")
+            && line.contains("-D warnings")
+            && !line.contains("--features")),
+        "`just web-clippy` no longer lints the release, feature-less frontend build; \
+         release-only code would then first be compiled by release.yml: {body:?}"
+    );
+}
+
 /// `verify-full` runs every gate CI runs.
 ///
 /// The recipe's own comment promises "full CI parity", and it is what a

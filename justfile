@@ -406,11 +406,19 @@ web-fmt-check:
 # the largest, IPC-privileged tier. Lints the actual wasm build + the browser
 # test harness; --features test-support so the integration-test targets (which
 # use it) compile under --all-targets. --locked enforces the web-rs Cargo.lock.
+#
+# The second line is the SHIPPED configuration: release profile, no features.
+# Code under `cfg(not(any(debug_assertions, feature = "demo")))` (the webview's
+# context-menu guard) is compiled by nothing else before a tag: `web-build` is
+# debug, the Pages build is demo. v0.37.2's first cut failed on all three legs
+# on an import only that code used. Clippy type-checks without codegen, so this
+# costs far less than the release Trunk build it stands in for.
 
-# Lint the frontend for the wasm target, warnings as errors (CI gate).
+# Lint the frontend for the wasm target, debug + shipped config, warnings as errors (CI gate).
 [working-directory('apps/desktop/web-rs')]
 web-clippy:
     cargo clippy --locked --target wasm32-unknown-unknown --all-targets --features test-support -- -D warnings
+    cargo clippy --locked --release --target wasm32-unknown-unknown -- -D warnings
 
 # Run the frontend unit tests on the host target (web-rs is excluded from the
 # root workspace, so `just test` doesn't reach it). The pure-logic helpers have
