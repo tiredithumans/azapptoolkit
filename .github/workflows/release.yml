@@ -74,14 +74,14 @@ jobs:
             exit 1
           }
 
-      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
       # No rust-cache: its keys are per job and main only ever saves `rust`,
       # `web` and `analyze` caches, so a tag run's guard/build jobs find none
       # (every leg of v0.33.3–v0.34.0 logged "No cache found"); what they saved
       # went under the tag ref, unreachable from any later run, and each tag's
       # ~1.7 GiB crowded main's caches out of the 10 GB quota. Pinned by
       # repo_invariants/release.rs.
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: just,cargo-audit,cargo-deny@0.22.3
       # main-branch CI runs `just audit` per-merge, but an advisory filed after
@@ -145,13 +145,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
 
-      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
           targets: ${{ matrix.rust_target }}, wasm32-unknown-unknown
 
       # No rust-cache (see the guard job): a tag's caches can never be restored.
 
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           # Pinned like ci.yml's trunk: the minified release bundle stays reproducible.
           tool: just,trunk@0.22.2

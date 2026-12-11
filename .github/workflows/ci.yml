@@ -118,16 +118,17 @@ jobs:
         run: echo "Docs-only change — backend build/test skipped."
       # Match the pinned MSRV in rust-toolchain.toml (which rustup honors for the
       # actual build regardless of this line) so the installed toolchain is not
-      # misleadingly older than what compiles. dtolnay publishes no ref for a
-      # patch release (no `1.100.1` as of 2026-12-04), so this pin stays on the
-      # 1.100.0 ref and rustup installs the exact rust-toolchain.toml patch.
-      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+      # misleadingly older than what compiles. dtolnay does not always publish a
+      # ref for a patch release (`1.100.1` appeared weeks after the release);
+      # when one is missing, pin the `X.Y.0` ref and rustup installs the exact
+      # rust-toolchain.toml patch.
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         if: needs.changes.outputs.code == 'true'
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: needs.changes.outputs.code == 'true'
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         if: needs.changes.outputs.code == 'true'
         with:
           tool: just
@@ -162,14 +163,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
           targets: wasm32-unknown-unknown
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/desktop/web-rs
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           # trunk is version-pinned (like cargo-deny) so the release build and its
           # minifier (Trunk.toml `minify`) are reproducible across CI, Pages and
@@ -288,7 +289,7 @@ jobs:
       # list in .cargo/audit.toml). Covers BOTH lockfiles: the root workspace
       # and the frontend's own Cargo.lock (web-rs is excluded from the
       # workspace, so the root scan never sees it).
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: just,cargo-audit
       - name: audit (workspace)
@@ -314,7 +315,7 @@ jobs:
       # recipe's `--config` placement must match the pinned version's CLI.
       # `just machete` fails on a declared-but-unused dependency in either tree
       # (cargo-machete, version-pinned like cargo-deny).
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: just,cargo-deny@0.22.3,cargo-machete@0.10.1
       - name: deny (workspace)
