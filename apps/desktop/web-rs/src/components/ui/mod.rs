@@ -3,6 +3,7 @@
 //! `styles.css` under the "UI primitives" section.
 
 mod badge;
+mod button;
 mod callout;
 mod card;
 mod copy_block;
@@ -25,6 +26,7 @@ mod spinner;
 mod tab_bar;
 
 pub use badge::{Badge, BadgeTone};
+pub use button::{Button, ButtonAppearance};
 pub use callout::Callout;
 pub use card::Card;
 pub use copy_block::CopyBlock;

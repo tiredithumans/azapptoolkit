@@ -1,8 +1,8 @@
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use super::FormError;
 
+use crate::components::ui::{Button, ButtonAppearance};
 use azapptoolkit_dto::UiError;
 
 /// The universal "a section failed to load → message + Retry" primitive. Shows

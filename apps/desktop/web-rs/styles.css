@@ -303,6 +303,101 @@ body {
   text-align: start;
 }
 
+/* ---- Button (.ui-button) — src/components/ui/button.rs ----
+   Every labelled push button. The metrics are the ones Thaw's medium button
+   drew (5px/12px padding around a 14px/20px semibold label, so a 32px box; a
+   96px floor; a 1px border on a 4px radius), and the colours are our tokens.
+   Like `.ui-text` above, this sits ahead of every component rule on purpose:
+   Thaw prepended its sheet to <head>, so a one-class rule further down
+   (`.claims-editor__row > *`, `.btn-icon-label`) always won the tie, and this
+   order keeps it winning. The emphasis ladder itself is described at "Button
+   ladder" under UI primitives; `.button--danger` follows the form-control
+   rules below.
+
+   Hover and pressed are written on `:enabled`, so the disabled rule needs no
+   hover twin and a disabled button never reacts to the pointer. */
+.ui-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  vertical-align: middle;
+  min-width: 96px;
+  margin: 0;
+  padding: 5px var(--space-3);
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-raised);
+  color: var(--text);
+  /* A <button> does not inherit the page font on its own. */
+  font-family: inherit;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  line-height: 20px;
+  text-decoration-line: none;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard);
+}
+/* The hover and pressed fills are the label colour laid thinly over the fill,
+   so they darken a light button and lighten a dark one without a token each. */
+.ui-button:enabled:hover {
+  background-color: color-mix(in srgb, var(--text) 4%, var(--surface-raised));
+}
+.ui-button:enabled:hover:active {
+  background-color: color-mix(in srgb, var(--text) 12%, var(--surface-raised));
+}
+.ui-button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.ui-button--primary {
+  border-color: transparent;
+  background-color: var(--accent);
+  color: var(--on-accent);
+}
+.ui-button--primary:enabled:hover {
+  background-color: var(--accent-hover);
+}
+.ui-button--primary:enabled:hover:active {
+  background-color: color-mix(in srgb, #000 16%, var(--accent-hover));
+}
+
+.ui-button--subtle {
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--text-muted);
+}
+.ui-button--subtle:enabled:hover {
+  background-color: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text);
+}
+.ui-button--subtle:enabled:hover:active {
+  background-color: color-mix(in srgb, var(--text) 14%, transparent);
+  color: var(--text);
+}
+
+/* Disabled reads the same on every rung: a flat grey box, as Thaw drew it.
+   The label is the text colour thinned out rather than `--text-faint`, which
+   is a readable grey: on a Subtle button, where the label is all there is, a
+   disabled one has to look different from an enabled one. */
+.ui-button:disabled {
+  border-color: var(--border);
+  background-color: var(--bg-subtle);
+  color: color-mix(in srgb, var(--text) 38%, transparent);
+  cursor: not-allowed;
+}
+.ui-button--primary:disabled {
+  border-color: transparent;
+}
+.ui-button--subtle:disabled {
+  border-color: transparent;
+  background-color: transparent;
+}
+
 /* Keyboard-focus ring (Fluent-style stacked outline) for interactive rows and
  * nav items. A list row is reachable because `VirtualList` gives the rendered
  * window a roving tabindex (`hooks::use_grid_keynav`) — until that landed this
@@ -374,21 +469,23 @@ textarea:focus-visible {
   width: 100%;
 }
 
-/* Destructive-action buttons (Delete / Remove / Revoke). Class sits on a Thaw
- * `.thaw-button` (`.thaw-button.button--danger` out-specificities Thaw's
- * `.thaw-button--<appearance>` colour rules) so it works on Subtle / Secondary
- * / Primary alike — red text on a faint red tint, clearly destructive without
- * painting list-heavy views solid red. Also covers the confirm button inside
- * ConfirmDialog (the commit / point of no return). */
+/* Destructive-action buttons (Delete / Remove / Revoke). Class sits on a
+ * `.ui-button` (`.ui-button.button--danger:enabled` out-specificities the
+ * `.ui-button--<appearance>` colour rules and their hover states) so it works
+ * on Subtle / Secondary / Primary alike — red text on a faint red tint, clearly
+ * destructive without painting list-heavy views solid red. Also covers the
+ * confirm button inside ConfirmDialog (the commit / point of no return).
+ * `:enabled`, so a disabled one is the same grey box as any other disabled
+ * button: ConfirmDialog's commit turns red when the keyword is typed. */
 /* Labeled destructive buttons (text: Delete / Remove / Revoke) get the full
  * treatment — red border, red text, faint red fill — so the whole box reads
  * destructive at a glance. */
-.thaw-button.button--danger {
+.ui-button.button--danger:enabled {
   border-color: var(--danger);
   color: var(--danger);
   background: var(--danger-soft);
 }
-.thaw-button.button--danger:hover {
+.ui-button.button--danger:enabled:hover {
   border-color: var(--danger);
   color: var(--danger);
   background: var(--danger-soft);
@@ -476,10 +573,10 @@ h3 {
 /* Beside a title or hint (`.row-between`, e.g. the detail header), the text
    side gives way first: a wrapping row's min-content is only its widest button,
    so without this the buttons stacked while the title kept its full width — and
-   a lone Thaw button (`overflow: hidden`) shrank until its label was clipped
+   a lone button (`overflow: hidden`) shrank until its label was clipped
    ("Add transformation" beside the claims hint). */
 .row-between > .actions-row,
-.row-between > .thaw-button {
+.row-between > .ui-button {
   flex-shrink: 0;
 }
 
@@ -3149,8 +3246,8 @@ h3 {
  * Catalog <Icon>s ride inside these — never a second glyph set — so the same
  * action shows the same icon everywhere (Plus = create, Close = dismiss). */
 
-/* A Primary/Subtle text button that leads or trails a catalog <Icon>: thaw's
-   .thaw-button is inline-flex but sets no gap, so add one. */
+/* A Primary/Subtle text button that leads or trails a catalog <Icon>:
+   .ui-button is inline-flex but sets no gap, so add one. */
 .btn-icon-label {
   gap: var(--space-1);
 }
@@ -4023,8 +4120,8 @@ h3 {
 /* `.sso-tab` is a stretch flex column, so every direct child filled the pane —
    including the buttons, which rendered as full-width bars. Nothing else in the
    app does that: an action sits at its natural width. */
-.sso-tab > .thaw-button,
-.cert-rollover > .thaw-button {
+.sso-tab > .ui-button,
+.cert-rollover > .ui-button {
   align-self: flex-start;
 }
 /* The signing-certificate rollover panel is ONE child of `.sso-tab`, so it

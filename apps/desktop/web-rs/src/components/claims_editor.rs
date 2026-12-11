@@ -12,13 +12,13 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance, Input};
+use thaw::Input;
 
 use crate::bindings::sso::{
     ClaimSchemaEntryDto, ClaimsPolicyDto, ClaimsTransformationDto, DEFAULT_NAME_ID_ATTRIBUTE,
     DEFAULT_SAML_CLAIMS, TransformInputClaimDto, TransformOutputClaimDto, TransformParamDto,
 };
-use crate::components::ui::{Callout, Select};
+use crate::components::ui::{Button, ButtonAppearance, Callout, Select};
 
 /// The directory `Source` values plus the UI-only `constant` sentinel (a claim
 /// with no source, just a static `Value`).

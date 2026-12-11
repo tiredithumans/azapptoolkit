@@ -8,12 +8,13 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::activity::{self, ActivityLogItem};
 use crate::bindings::applications::ApplicationDetail;
 use crate::components::feature_load_error::FeatureLoadError;
-use crate::components::ui::{Badge, BadgeTone, Callout, DataTable, Skeleton, SkeletonList};
+use crate::components::ui::{
+    Badge, BadgeTone, Button, ButtonAppearance, Callout, DataTable, Skeleton, SkeletonList,
+};
 use crate::state::use_session;
 
 use crate::util::{fmt_datetime, no_tenant};

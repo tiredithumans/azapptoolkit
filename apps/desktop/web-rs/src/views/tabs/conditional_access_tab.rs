@@ -8,7 +8,6 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::applications::ApplicationDetail;
 use crate::bindings::conditional_access::{
@@ -16,7 +15,9 @@ use crate::bindings::conditional_access::{
 };
 use crate::components::feature_load_error::FeatureLoadError;
 use crate::components::requires_role::RequiresRole;
-use crate::components::ui::{Badge, BadgeTone, DataTable, FormError, SkeletonList};
+use crate::components::ui::{
+    Badge, BadgeTone, Button, ButtonAppearance, DataTable, FormError, SkeletonList,
+};
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;
 use crate::views::dialogs::confirm_dialog::ConfirmDialog;

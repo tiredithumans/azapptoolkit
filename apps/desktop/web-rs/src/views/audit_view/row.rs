@@ -7,12 +7,12 @@ use azapptoolkit_core::audit::{
     AuditItem, AuditPrincipalKind, RemediationAction, RemediationKind, issue,
 };
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
 
 use crate::bindings::remediation;
 use crate::bindings::remediation::{RedundantPermissionsOutcome, RevokeExpiredResult};
+use crate::components::ui::{Button, ButtonAppearance};
 use crate::state::{Session, use_session};
 use crate::util::plural;
 use crate::views::dialogs::add_owner::AddOwnerButton;

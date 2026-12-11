@@ -139,7 +139,7 @@ surfaces reuse it rather than re-implementing the markup.
   ID" / "App ID"); they used to be three different label styles in one narrow column.
 - **Select / dropdown** — `components::ui::Select` (two-way bound to a `RwSignal<String>`, named by
   its required `label`) or a hand-written `<select class="ui-select">` where the change handler
-  parses. Both are bare `<select>`s inside a thaw `Field`. Metrics match the thaw input/button they sit beside, chevron is an
+  parses. Both are bare `<select>`s inside a thaw `Field`. Metrics match the thaw input and the button they sit beside, chevron is an
   inline-SVG data URI because the CSP forbids fetching one, and the stroke colour is baked into
   the URI so the dark-mode override swaps the whole image — keep the two in sync. `:root` also
   sets `color-scheme`, which is the only thing that reaches the OS-drawn popup list and the
@@ -234,7 +234,7 @@ surfaces reuse it rather than re-implementing the markup.
   rule exists to avoid. Reversible actions (Disable sign-in) stay un-reddened on purpose; bulk
   actions derive it from `BulkAction::is_destructive()` rather than per-call-site match arms.
   A per-row destructive control's accessible name names its row, starting with the visible verb
-  (`Remove Application ID URI api://…`): `IconButton` via `aria_label`, a thaw `Button` via
+  (`Remove Application ID URI api://…`): `IconButton` via `aria_label`, a `ui::Button` via
   `attr:aria-label` (it also survives the label being swapped for a spinner), as the dock's Close
   chips do. An action column's header is `""` in `DataTable`, which renders a `.visually-hidden`
   "Actions"; a hand-built table writes the same span into its empty `<th>`.
@@ -281,11 +281,14 @@ item nobody imports any more must move to `RETIRED`.
   (`ui::DateInput`, the native date input the list filters already used), `ProgressBar`
   (`ui::ProgressBar`: a fraction, with NaN read as empty), `Select` (`ui::Select`: Thaw's is a
   wrapper span, and `styles.css` swept `.thaw-select` into the `.ui-select` rule, so it drew a box
-  inside a box with two chevrons) and `Spinner` (`ui::Spinner`: Fluent's
-  20px "tiny" arc, the only size the app used, named by its `label`). Earlier, `Dialog` became
-  `ModalShell` and `TabList`/`Tab` became `TabBar`.
-- **Still on Thaw:** the form controls (`Field`, `Input`, `Textarea`, `InputSuffix`),
-  `Button`, and `ConfigProvider`/`Theme`, which go last. `ConfigProvider`'s wrapper div also sets
+  inside a box with two chevrons), `Spinner` (`ui::Spinner`: Fluent's
+  20px "tiny" arc, the only size the app used, named by its `label`) and `Button` (`ui::Button`
+  with `ButtonAppearance`: a `<button type="button" class="ui-button ui-button--…">` with Thaw's
+  medium metrics; `ButtonRef`/`ComponentRef` became its `node_ref`. A disabled button is grey on
+  every rung, a `button--danger` one included, and it has a focus ring, which Thaw's had not).
+  Earlier, `Dialog` became `ModalShell` and `TabList`/`Tab` became `TabBar`.
+- **Still on Thaw:** the form controls (`Field`, `Input`, `Textarea`, `InputSuffix`) and
+  `ConfigProvider`/`Theme`, which go last. `ConfigProvider`'s wrapper div also sets
   the font every element inherits, to Thaw's stack (`'Segoe UI'` first), not `--font-sans`
   (`"Segoe UI Variable"` first); removing it moves Windows text to Segoe UI Variable unless the
   stack is carried over.
@@ -297,7 +300,9 @@ item nobody imports any more must move to `RETIRED`.
   the same span still wins. Verify a swap by diffing computed styles in the demo build before and
   after, not by reading rule text: the retirement of `Body1` changed none of 85 sampled spans.
 - **Colours come from our tokens.** The replacements use `--accent` and `--border`, not Thaw's
-  brand ramp. Light mode matches Thaw exactly; dark mode takes the app's own, lighter accent.
+  brand ramp. At rest, light mode matches Thaw to within a shade (the `Button` swap moved no size
+  or spacing on 1,766 sampled buttons); hover, pressed, focus and disabled states are the app's
+  own, and dark mode takes the app's own, lighter accent.
 
 ## Theme
 
@@ -326,7 +331,7 @@ gets there with intrinsic CSS rather than a ladder of breakpoints:
 
 - **Flow, don't overflow.** Toolbars, action rows (`.actions-row`, `.app-list__toolbar`, the
   list's count/sort row, …) and tab strips (`.ui-tabs`) `flex-wrap` — beside a title
-  (`.row-between > .actions-row`, `> .thaw-button`) the buttons keep their width so the title
+  (`.row-between > .actions-row`, `> .ui-button`) the buttons keep their width so the title
   wraps first. A panel nested inside a flex-column tab needs the column itself (`.cert-rollover`
   in `.sso-tab`): as a plain block, its buttons sit inline and a `.ui-text` hint — an inline
   `<span>` — wraps around them. Grid

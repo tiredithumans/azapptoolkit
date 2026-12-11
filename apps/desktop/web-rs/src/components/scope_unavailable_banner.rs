@@ -14,10 +14,9 @@
 
 use azapptoolkit_dto::UiError;
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::auth;
-use crate::components::ui::{Callout, FormError};
+use crate::components::ui::{Button, ButtonAppearance, Callout, FormError};
 use crate::components::verify_identity_button::{VERIFY_IDENTITY_MESSAGE, VerifyIdentityButton};
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;

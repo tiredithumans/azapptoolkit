@@ -179,7 +179,7 @@ fn wants_dark(choice: &str, system_dark: bool) -> bool {
 /// Keeps `system_dark` in step with the OS light/dark setting for the life of
 /// the session.
 ///
-/// Sampling `prefers-color-scheme` once left Thaw's components (Input, Button)
+/// Sampling `prefers-color-scheme` once left Thaw's components (Input, Field)
 /// rendering light on dark app chrome after the OS theme was flipped with the
 /// app open, until the next restart — `styles.css` follows the media query
 /// live. Subscribing to it keeps the two together.

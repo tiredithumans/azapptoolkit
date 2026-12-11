@@ -1,7 +1,6 @@
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
-use crate::components::ui::Callout;
+use crate::components::ui::{Button, ButtonAppearance, Callout};
 use crate::util::write_clipboard;
 
 /// A large copyable value — a certificate or a one-time secret — shown as a

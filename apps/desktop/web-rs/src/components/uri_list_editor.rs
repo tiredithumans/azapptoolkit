@@ -40,12 +40,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance, ButtonRef, ComponentRef};
 
 use azapptoolkit_core::redirect::validate_redirect_uri;
 
 use crate::components::icon::IconName;
-use crate::components::ui::IconButton;
+use crate::components::ui::{Button, ButtonAppearance, IconButton};
 
 /// Distinguishes editors mounted at the same time so their generated element
 /// ids can't collide. Three lists share one tab, and the open-items workspace
@@ -434,7 +433,7 @@ pub fn UriListEditor(
     let add_label = noun.with_value(|n| format!("Add {n}"));
     // Focus target of last resort — the only control left if a list is ever
     // emptied; focus must never be dropped onto <body>.
-    let add_ref = ComponentRef::<ButtonRef>::new();
+    let add_ref = NodeRef::<leptos::html::Button>::new();
 
     let add = move |_| noun.with_value(|n| state.add_row(None, n));
 
@@ -454,7 +453,7 @@ pub fn UriListEditor(
                 </strong>
                 <Button
                     appearance=Signal::derive(|| ButtonAppearance::Secondary)
-                    comp_ref=add_ref
+                    node_ref=add_ref
                     on_click=Box::new(add)
                 >
                     {add_label}
@@ -496,7 +495,7 @@ fn UriRowView(
     state: UriListState,
     noun: StoredValue<String>,
     placeholder: StoredValue<String>,
-    add_ref: ComponentRef<ButtonRef>,
+    add_ref: NodeRef<leptos::html::Button>,
 ) -> impl IntoView {
     let key = row.key;
     let issue = Memo::new(move |_| state.issue_for(key));
@@ -525,7 +524,7 @@ fn UriRowView(
             && let Some(b) = add_ref.get_untracked()
         {
             // Nothing left to focus — park on Add rather than dropping to <body>.
-            b.focus();
+            let _ = b.focus();
         }
     };
 

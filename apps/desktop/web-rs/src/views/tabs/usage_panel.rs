@@ -10,12 +10,11 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::applications::ApplicationDetail;
 use crate::bindings::auth;
 use crate::bindings::usage;
-use crate::components::ui::{Callout, DataTable};
+use crate::components::ui::{Button, ButtonAppearance, Callout, DataTable};
 use crate::components::verify_identity_button::{VERIFY_IDENTITY_MESSAGE, VerifyIdentityButton};
 use crate::state::use_session;
 use crate::util::plural;

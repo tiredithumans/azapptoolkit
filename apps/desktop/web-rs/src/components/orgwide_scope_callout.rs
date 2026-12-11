@@ -17,13 +17,12 @@ use azapptoolkit_core::audit::MailPermissionScope;
 use azapptoolkit_dto::managed_identity::AppRoleGrantDto;
 use azapptoolkit_dto::permissions::PermissionKind;
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::components::permission_picker::{MICROSOFT_GRAPH_APP_ID, PickerSelection};
 use azapptoolkit_core::scoping::is_blanket_mailbox_grant;
 
 use crate::components::scope_badge::{is_exchange_scopable_on, is_sharepoint_orgwide};
-use crate::components::ui::Callout;
+use crate::components::ui::{Button, ButtonAppearance, Callout};
 
 /// One held grant that reads as organization-wide, carrying everything the
 /// wizard needs to be pre-seeded to it.

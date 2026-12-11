@@ -11,10 +11,10 @@
 
 use leptos::ev;
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 use wasm_bindgen::JsCast;
 
 use crate::components::icon::{Icon, IconName};
+use crate::components::ui::{Button, ButtonAppearance};
 use crate::hooks::use_escape::use_escape;
 use crate::hooks::use_menu_keynav::use_menu_keynav;
 

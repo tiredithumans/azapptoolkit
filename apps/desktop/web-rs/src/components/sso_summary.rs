@@ -5,10 +5,9 @@
 //! Used by both the wizard's final step and the enterprise-app detail "SSO" tab.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::sso::{OidcSsoSummary, SamlSsoSummary};
-use crate::components::ui::{Callout, CopyBlock, CopyIconButton};
+use crate::components::ui::{Button, ButtonAppearance, Callout, CopyBlock, CopyIconButton};
 
 /// One labelled value in an app-owner summary.
 ///

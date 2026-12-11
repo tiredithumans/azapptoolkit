@@ -8,7 +8,6 @@
 use std::collections::HashSet;
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use azapptoolkit_core::audit::RemediationAction;
 use azapptoolkit_core::models::DirectoryObject;
@@ -17,7 +16,7 @@ use crate::bindings::applications;
 use crate::components::directory_search::DirectorySearch;
 use crate::components::modal_shell::ModalShell;
 use crate::components::tenant_defaults_hint::OwnerDefaultsHint;
-use crate::components::ui::{FormError, Spinner};
+use crate::components::ui::{Button, ButtonAppearance, FormError, Spinner};
 use crate::state::{Session, use_session};
 use crate::util::count_noun;
 

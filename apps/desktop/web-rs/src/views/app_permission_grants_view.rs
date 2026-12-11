@@ -13,11 +13,10 @@
 //! The shared scaffold lives in [`AuditDashboard`].
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::consent::{self, AppPermissionGrantDto};
 use crate::components::audit_dashboard::AuditDashboard;
-use crate::components::ui::{Badge, BadgeTone, Callout};
+use crate::components::ui::{Badge, BadgeTone, Button, ButtonAppearance, Callout};
 use crate::state::use_session;
 use crate::util::{contains_ignore_case, count_noun};
 

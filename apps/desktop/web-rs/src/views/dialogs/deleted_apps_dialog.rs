@@ -11,12 +11,13 @@
 //! each time — the bin is never cached (see `commands::applications::deleted`).
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::{applications, bulk};
 use crate::components::icon::IconName;
 use crate::components::modal_shell::ModalShell;
-use crate::components::ui::{Callout, DataTable, DetailLoadError, EmptyState, SkeletonList};
+use crate::components::ui::{
+    Button, ButtonAppearance, Callout, DataTable, DetailLoadError, EmptyState, SkeletonList,
+};
 use crate::state::use_session;
 use crate::util::{expiry_label, floored_days_until, relative_time};
 use crate::views::dialogs::confirm_dialog::ConfirmDialog;

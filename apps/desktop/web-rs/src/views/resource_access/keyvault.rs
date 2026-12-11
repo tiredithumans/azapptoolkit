@@ -8,7 +8,6 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::auth;
 use crate::bindings::events;
@@ -17,7 +16,7 @@ use crate::bindings::keyvault_rbac::{
 };
 use crate::components::export_menu::ExportMenu;
 use crate::components::toast::ToastKind;
-use crate::components::ui::{Badge, BadgeTone, Callout, ShowMore};
+use crate::components::ui::{Badge, BadgeTone, Button, ButtonAppearance, Callout, ShowMore};
 use crate::components::ui::{ProgressBar, SearchInput};
 use crate::components::verify_identity_button::{VERIFY_IDENTITY_MESSAGE, VerifyIdentityButton};
 use crate::hooks::use_grid_keynav::use_grid_keynav;

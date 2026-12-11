@@ -7,12 +7,11 @@
 use std::time::Duration;
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::TenantContext;
 use crate::bindings::auth;
 use crate::components::support_paths::SupportPathsBlock;
-use crate::components::ui::{Callout, Card, Spinner};
+use crate::components::ui::{Button, ButtonAppearance, Callout, Card, Spinner};
 use crate::state::auth_hints::recovery_hint;
 use crate::state::{Session, use_session};
 use crate::views::config_screen::SettingsErrorCallout;

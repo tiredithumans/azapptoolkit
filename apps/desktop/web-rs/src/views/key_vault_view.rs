@@ -14,12 +14,13 @@
 //! the next tenant's screen.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance, Field};
+use thaw::Field;
 
 use crate::bindings::keyvault::{self, KvSecretItemDto, KvSecretValueDto};
 use crate::components::requires_role::RequiresRole;
 use crate::components::ui::{
-    Badge, BadgeTone, Callout, CopyableId, DataTable, FormError, SectionHeader, Spinner,
+    Badge, BadgeTone, Button, ButtonAppearance, Callout, CopyableId, DataTable, FormError,
+    SectionHeader, Spinner,
 };
 use crate::components::vault_picker::VaultPicker;
 use crate::state::{ActiveView, use_session};

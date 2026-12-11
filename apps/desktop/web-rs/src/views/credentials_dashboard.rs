@@ -13,12 +13,11 @@
 
 use azapptoolkit_core::audit::EXPIRY_WARNING_DAYS as WARNING_DAYS;
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::credentials::{self, CredentialHealthCounts, CredentialRowDto};
 use crate::bindings::diagnostics::ListCacheKindDto;
 use crate::components::audit_dashboard::AuditDashboard;
-use crate::components::ui::{Badge, Callout, CopyableId};
+use crate::components::ui::{Badge, Button, ButtonAppearance, Callout, CopyableId};
 use crate::state::use_session;
 use crate::util::{
     EXPIRY_CRITICAL_DAYS as CRITICAL_DAYS, contains_ignore_case, count_noun,

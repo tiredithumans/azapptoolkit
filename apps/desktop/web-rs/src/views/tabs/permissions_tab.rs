@@ -9,7 +9,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::bindings::applications::ApplicationDetail;
 use crate::bindings::exchange;
@@ -32,7 +31,8 @@ use crate::components::sharepoint_sites_section::SharePointSitesSection;
 use crate::components::toast::{ToastAction, ToastKind};
 use crate::components::type_chip::{AppKind, TypeChip};
 use crate::components::ui::{
-    Badge, BadgeTone, Callout, EmptyState, FormError, IconButton, Spinner, TabBar, TabBarItem,
+    Badge, BadgeTone, Button, ButtonAppearance, Callout, EmptyState, FormError, IconButton,
+    Spinner, TabBar, TabBarItem,
 };
 use crate::hooks::use_command::use_command;
 use crate::hooks::use_grid_keynav::use_grid_keynav;

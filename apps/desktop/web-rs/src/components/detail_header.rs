@@ -6,11 +6,10 @@
 //! owns (it just wires `on_delete` to open its own dialog).
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
 use crate::components::icon::IconName;
 use crate::components::type_chip::{AppKind, TypeChip};
-use crate::components::ui::{CopyIconButton, IconButton};
+use crate::components::ui::{Button, ButtonAppearance, CopyIconButton, IconButton};
 
 #[component]
 pub fn DetailHeader(

@@ -224,6 +224,6 @@ async fn grant_read_is_the_emphasized_default_not_grant_write() {
         ts::has_button_labelled("Grant read")
     })
     .await;
-    assert!(class_of("Grant read").contains("thaw-button--primary"));
-    assert!(class_of("Grant write").contains("thaw-button--secondary"));
+    assert!(class_of("Grant read").contains("ui-button--primary"));
+    assert!(class_of("Grant write").contains("ui-button--secondary"));
 }

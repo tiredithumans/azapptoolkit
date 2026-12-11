@@ -1,6 +1,6 @@
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance};
 
+use crate::components::ui::{Button, ButtonAppearance};
 use crate::constants::RENDER_PAGE;
 
 /// The universal "showing N of M, load another page" footer for a windowed

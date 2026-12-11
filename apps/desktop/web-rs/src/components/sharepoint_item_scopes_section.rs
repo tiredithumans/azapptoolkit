@@ -12,12 +12,14 @@
 //! accepts.
 
 use leptos::prelude::*;
-use thaw::{Button, ButtonAppearance, Field, Input};
+use thaw::{Field, Input};
 
 use crate::bindings::sharepoint::{AppItemScopeDto, ItemScopeRef, ItemScopeStatus};
 use crate::bindings::{auth, sharepoint};
 use crate::components::collapsible_scoping_section::CollapsibleScopingSection;
-use crate::components::ui::{Callout, DataTable, DetailLoadError, FormError, Spinner};
+use crate::components::ui::{
+    Button, ButtonAppearance, Callout, DataTable, DetailLoadError, FormError, Spinner,
+};
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;
 use crate::util::no_tenant;
