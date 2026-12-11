@@ -11,9 +11,14 @@ use crate::dto::UiError;
 
 /// A random v4 GUID in canonical lowercase 8-4-4-4-12 form.
 pub(crate) fn new_v4_guid() -> String {
-    use rand::Rng as _;
+    use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
     let mut b = [0u8; 16];
-    rand::rng().fill_bytes(&mut b);
+    // The one random source this workspace uses (`azapptoolkit-auth::pkce`,
+    // `cert::random_pfx_password`). An id minted from zeroes would collide on
+    // the second call, so a failing OS source is not a state to continue from.
+    SystemRandom::new()
+        .fill(&mut b)
+        .expect("the operating system's random number generator is unavailable");
     b[6] = (b[6] & 0x0f) | 0x40; // version 4
     b[8] = (b[8] & 0x3f) | 0x80; // variant 1 (RFC 4122)
     format!(
