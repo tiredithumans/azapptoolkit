@@ -22,7 +22,7 @@ url = { workspace = true }
 jiff = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-futures = { workspace = true }
+futures-util = { workspace = true }
 
 [dev-dependencies]
 wiremock = { workspace = true }

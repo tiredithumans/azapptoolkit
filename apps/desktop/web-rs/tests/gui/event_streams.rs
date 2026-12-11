@@ -5,7 +5,7 @@
 //! progress panels (audit / bulk / site-sweep / mailbox-probe).
 #![cfg(target_arch = "wasm32")]
 
-use futures::StreamExt;
+use futures_util::StreamExt;
 use wasm_bindgen_test::*;
 
 use azapptoolkit_dto::events as names;

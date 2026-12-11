@@ -82,7 +82,7 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 # that dropped either would otherwise silently break pasting a block of URLs.
 web-sys = { version = "0.3", features = ["MediaQueryList", "MediaQueryListEvent", "Window", "Document", "HtmlElement", "Element", "DomRect", "FocusOptions", "Node", "NodeList", "Clipboard", "ClipboardEvent", "DataTransfer", "Navigator", "ResizeObserver", "ResizeObserverEntry", "Storage", "File", "FileList", "Blob", "HtmlInputElement", "Event", "Selection"] }
 console_error_panic_hook = "0.1"
-futures = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 serde = { version = "1", features = ["derive"] }
 # `raw_value`: `bindings::ipc` takes a reply as raw JSON text and decodes it

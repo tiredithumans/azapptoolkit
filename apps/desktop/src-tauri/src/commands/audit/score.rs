@@ -526,7 +526,7 @@ async fn resolve_permissions(
     // cold cache this collapses N serial round-trips into one concurrent batch;
     // warm hits cost nothing.
     let indexes: HashMap<String, Arc<ResourceIndex>> =
-        futures::future::join_all(resources.into_iter().map(|id| async move {
+        futures_util::future::join_all(resources.into_iter().map(|id| async move {
             let index = resolver.index(&id).await;
             (id, index)
         }))

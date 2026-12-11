@@ -158,7 +158,7 @@ pub(crate) async fn resolve_mail_scopes(
     // managed-identity fallback below), so neither may cancel the other.
     let probe = exo.test_service_principal_authorization(app_id, None);
     let (aap_override, probe) = if enrich {
-        futures::join!(legacy_aap_scope(exo, app_id), probe)
+        futures_util::join!(legacy_aap_scope(exo, app_id), probe)
     } else {
         (None, probe.await)
     };
@@ -432,7 +432,7 @@ pub async fn get_mail_permission_scopes(
     let graph = state.graph_for(&tenant_id);
     // The app manifest read and the resource role indexes are independent —
     // overlap them instead of paying serial round trips on a cold Permissions tab.
-    let (app, resources) = futures::future::try_join(
+    let (app, resources) = futures_util::future::try_join(
         async {
             graph
                 .get_application(&object_id)

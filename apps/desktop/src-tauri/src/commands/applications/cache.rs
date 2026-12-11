@@ -864,7 +864,7 @@ pub(crate) async fn indexes_cached(
     // client directly: the previous `(None, None)` arm reached past both gates,
     // which is precisely the concurrent-cold-reader case single-flight exists to
     // collapse.
-    futures::future::try_join(
+    futures_util::future::try_join(
         sp_index_cached(state, client, tenant_id),
         app_name_index_cached(state, tenant_id),
     )

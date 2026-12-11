@@ -138,7 +138,7 @@ pub async fn run_audit(
         legacy_policies,
         conditional_access,
         directory_roles,
-    ) = futures::join!(
+    ) = futures_util::join!(
         client.list_applications_all(
             // `$expand=owners` brings owner ids inline so the ownership audit
             // rules need no per-app round trip.

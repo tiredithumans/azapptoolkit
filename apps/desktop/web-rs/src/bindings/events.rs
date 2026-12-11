@@ -1,9 +1,9 @@
 //! Streamed Tauri events emitted by long-running backend operations. Each
-//! helper returns a `futures::Stream` of payload values; the stream
+//! helper returns a `futures_util::Stream` of payload values; the stream
 //! auto-cleans its underlying listener when dropped.
 
 use azapptoolkit_dto::events as names;
-use futures::{Stream, StreamExt};
+use futures_util::{Stream, StreamExt};
 use tauri_sys::event::{Event, listen};
 
 use super::audit::AuditProgress;

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use futures::stream::{self, StreamExt};
+use futures_util::stream::{self, StreamExt};
 
 use azapptoolkit_arm::ArmClient;
 use azapptoolkit_core::azure_roles::role_id_tail;

@@ -141,7 +141,7 @@ dependencies = [
  "azapptoolkit-dto",
  "base64 0.23.1",
  "console_error_panic_hook",
- "futures",
+ "futures-util",
  "jiff",
  "js-sys",
  "leptos",

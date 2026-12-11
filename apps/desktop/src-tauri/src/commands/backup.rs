@@ -951,7 +951,8 @@ async fn backup_managed_identities<S: ProgressSink>(
         // `stream::buffered`, whose higher-ranked lifetimes break the Send
         // inference a Tauri command needs. Results come back in input order.
         let reads =
-            futures::future::join_all(group.iter().map(|chunk| read_mi_chunk(client, chunk))).await;
+            futures_util::future::join_all(group.iter().map(|chunk| read_mi_chunk(client, chunk)))
+                .await;
         for (chunk, read) in group.iter().zip(reads) {
             note_graph_failures(session, read.iter().map(Result::as_ref));
             for sp in *chunk {

@@ -306,7 +306,7 @@ pub(crate) async fn list_app_item_scopes_with(
     }
 
     let targets: Vec<SelectedTarget<'_>> = scopes.iter().map(target_of).collect();
-    let (perms, names) = futures::future::try_join(
+    let (perms, names) = futures_util::future::try_join(
         client.batch_list_selected_permissions(&targets),
         client.batch_get_selected_target_names(&targets),
     )

@@ -78,7 +78,7 @@ pub async fn list_oauth2_grants_audit(
     // independent of it — the index only resolves ids to names AFTER both land —
     // so on a cold tenant these two full page-walks overlap instead of running
     // back to back.
-    let (sps, grants) = futures::future::try_join(
+    let (sps, grants) = futures_util::future::try_join(
         sp_index_cached(&state, &client, &tenant_id),
         client.list_all_oauth2_grants(),
     )
@@ -190,7 +190,7 @@ pub async fn list_app_permission_grants(
     // Scan the resources concurrently — one appRoleAssignedTo call each. A
     // resource absent from the tenant (or a failed call) yields no rows, never
     // a hard error.
-    let per_resource = futures::future::join_all(SCANNED_RESOURCE_APP_IDS.iter().map(
+    let per_resource = futures_util::future::join_all(SCANNED_RESOURCE_APP_IDS.iter().map(
         |&resource_app_id| {
             let client = client.clone();
             async move {

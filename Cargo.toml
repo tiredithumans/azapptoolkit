@@ -33,8 +33,10 @@ regex = "1"
 # explicitly: `azapptoolkit-auth` (net, io-util, rt, macros) and `src-tauri` (macros,
 # rt-multi-thread); test builds get `macros`/`rt*` through dev-dependencies.
 tokio = { version = "1.54", features = ["sync", "time"] }
-# No `executor` feature: nothing here blocks on a future outside tokio.
-futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+# `futures-util`, not the `futures` facade: only the combinators, `StreamExt`
+# and the `join!`/`try_join!` macros are used, and reqwest already has this
+# crate in the tree. The facade added itself and `futures-executor`.
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"] }
 # HTTP
 # `system-proxy`: OS proxy discovery for corporate Windows/macOS deployments, enabled
 # here on purpose rather than inherited from the updater plugin's defaults.

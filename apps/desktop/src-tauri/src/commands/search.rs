@@ -165,7 +165,7 @@ async fn search_corpus(
     // short-circuiting join would let an unreadable `/applications` blank the
     // service-principal results too — search's contract is partial results, not
     // an error.
-    let (sps, apps) = futures::future::join(
+    let (sps, apps) = futures_util::future::join(
         crate::commands::applications::sp_index_cached(state, client, tenant_id),
         crate::commands::applications::app_name_index_cached(state, tenant_id),
     )
@@ -284,13 +284,14 @@ pub async fn global_search(
         // (gallery / third-party apps). Each probe is best-effort — a failed
         // lookup contributes no hit — but a failure other than "not found" also
         // flags the result (`lookup_degraded`): an unanswered probe is not a miss.
-        let (app_by_app_id, app_by_obj_id, sp_by_obj_id, sp_by_app_id) = futures::future::join4(
-            client.find_application_by_app_id(&trimmed),
-            client.get_application(&trimmed),
-            client.get_service_principal_by_object_id(&trimmed),
-            client.get_service_principal_by_app_id(&trimmed),
-        )
-        .await;
+        let (app_by_app_id, app_by_obj_id, sp_by_obj_id, sp_by_app_id) =
+            futures_util::future::join4(
+                client.find_application_by_app_id(&trimmed),
+                client.get_application(&trimmed),
+                client.get_service_principal_by_object_id(&trimmed),
+                client.get_service_principal_by_app_id(&trimmed),
+            )
+            .await;
 
         let (app_by_app_id, d1) = probe_hit(app_by_app_id, "application_by_app_id");
         let (app_by_obj_id, d2) = probe_hit(app_by_obj_id.map(Some), "application_by_object_id");

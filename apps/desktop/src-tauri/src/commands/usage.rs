@@ -12,7 +12,7 @@
 
 use azapptoolkit_arm::{ArmError, LogsQueryTable};
 use azapptoolkit_core::cache::CacheKind;
-use futures::stream::{self, StreamExt};
+use futures_util::stream::{self, StreamExt};
 use tauri::State;
 
 use crate::commands::dispatch::ARM_CONCURRENCY;

@@ -247,7 +247,7 @@ impl GraphClient {
         let (probe, count) = if known == Some(SliceMode::Serial) {
             (self.get_json::<Paged<T>>(path, params, false).await, None)
         } else {
-            let (probe, count) = futures::future::join(
+            let (probe, count) = futures_util::future::join(
                 self.get_json::<Paged<T>>(path, params, false),
                 self.count_collection(path),
             )
@@ -479,7 +479,7 @@ impl GraphClient {
         T: DeserializeOwned + DirectoryRow + Send,
     {
         let advanced = mode == SliceMode::Advanced;
-        futures::future::try_join_all(SLICE_PREFIXES.iter().map(|&prefix| async move {
+        futures_util::future::try_join_all(SLICE_PREFIXES.iter().map(|&prefix| async move {
             let filter = format!("startswith(appId,'{prefix}')");
             let mut query: Vec<(&str, &str)> = params.to_vec();
             query.push(("$filter", filter.as_str()));

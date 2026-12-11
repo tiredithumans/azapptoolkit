@@ -107,7 +107,7 @@ async fn consent_with_sp(
     // roles/scopes are already in place, and proceeding would re-grant
     // everything (duplicate/conflicting assignments). The run stops here; a
     // client SP created just before still reaches the caller (see above).
-    let (existing_assignments, existing_grants) = futures::future::try_join(
+    let (existing_assignments, existing_grants) = futures_util::future::try_join(
         client.list_app_role_assignments(&client_sp.id),
         client.list_oauth2_grants(&client_sp.id),
     )

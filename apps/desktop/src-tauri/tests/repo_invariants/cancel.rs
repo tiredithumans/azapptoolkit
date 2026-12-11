@@ -98,7 +98,7 @@ fn every_long_running_command_claims_exactly_one_cancel_token() {
 /// pins that a claim EXISTS, which is what let both known instances through CI.
 ///
 /// This rule was `run_audit`-shaped for one run — it looked for that command's
-/// `futures::join!` prefetch by name, so it could only ever catch the one bug it
+/// `futures_util::join!` prefetch by name, so it could only ever catch the one bug it
 /// was written against. `migrate_application_access_policies` claimed after
 /// three tenant-wide reads (an Exchange client handshake, the mailbox resource
 /// roles, and a walk of every Application Access Policy in the tenant) and the
