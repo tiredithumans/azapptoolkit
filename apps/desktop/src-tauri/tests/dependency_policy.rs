@@ -138,6 +138,134 @@ fn a_bare_reqwest_client_has_a_tls_provider() {
         .expect("reqwest has no TLS provider compiled in");
 }
 
+/// Reads a big-endian `u16` at `at`, or `None` past the end.
+fn be16(bytes: &[u8], at: usize) -> Option<usize> {
+    let pair = bytes.get(at..at + 2)?;
+    Some(usize::from(u16::from_be_bytes([pair[0], pair[1]])))
+}
+
+/// The `(extension id, body)` pairs of a TLS ClientHello handshake message
+/// (RFC 8446 §4.1.2), or `None` if it is not one or is cut short.
+fn client_hello_extensions(hello: &[u8]) -> Option<Vec<(usize, &[u8])>> {
+    if *hello.first()? != 1 {
+        return None;
+    }
+    // Message type (1) + length (3) + legacy_version (2) + random (32), then
+    // three length-prefixed fields: session id, cipher suites, compression.
+    let mut at = 38;
+    at += 1 + usize::from(*hello.get(at)?);
+    at += 2 + be16(hello, at)?;
+    at += 1 + usize::from(*hello.get(at)?);
+    let end = at + 2 + be16(hello, at)?;
+    at += 2;
+    let mut out = Vec::new();
+    while at < end {
+        let len = be16(hello, at + 2)?;
+        out.push((be16(hello, at)?, hello.get(at + 4..at + 4 + len)?));
+        at += 4 + len;
+    }
+    Some(out)
+}
+
+/// Every HTTPS connection offers TLS 1.3 and prefers the hybrid post-quantum
+/// key exchange (X25519MLKEM768). Both are defaults of the rustls + aws-lc-rs
+/// build under `reqwest`, not something this repo configures, so a dependency
+/// or feature change could drop them with nothing else failing. This reads the
+/// ClientHello a bare client (the updater's kind) really sends; the app's own
+/// clients are held to the same defaults by
+/// `trust.rs::no_http_client_overrides_the_tls_defaults`. TLS 1.2 stays
+/// offered on purpose: see "TLS" in `docs/architecture/release-updater-demo.md`.
+#[tokio::test]
+async fn the_client_hello_offers_tls13_and_hybrid_post_quantum() {
+    use std::io::Read;
+    use std::time::Duration;
+
+    const SUPPORTED_GROUPS: usize = 10;
+    const SUPPORTED_VERSIONS: usize = 43;
+    const KEY_SHARE: usize = 51;
+    const TLS13: usize = 0x0304;
+    const X25519MLKEM768: usize = 0x11EC;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("local addr").port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let read_hello = || -> std::io::Result<Vec<u8>> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+            let mut header = [0u8; 5];
+            stream.read_exact(&mut header)?;
+            let mut record = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+            stream.read_exact(&mut record)?;
+            Ok(record)
+        };
+        let _ = tx.send(read_hello());
+    });
+
+    // The listener hangs up after the ClientHello, so the request always fails.
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("reqwest client builds")
+        .get(format!("https://127.0.0.1:{port}/"))
+        .send()
+        .await
+        .expect_err("the listener never answers the handshake");
+
+    let hello = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the client never connected")
+        .expect("read the ClientHello");
+    let extensions = client_hello_extensions(&hello).expect("a well-formed ClientHello");
+    let body = |id: usize| {
+        extensions
+            .iter()
+            .find(|(found, _)| *found == id)
+            .unwrap_or_else(|| panic!("the ClientHello has no extension {id}"))
+            .1
+    };
+
+    // A one-byte list length, then two-byte versions.
+    let versions: Vec<usize> = body(SUPPORTED_VERSIONS)[1..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| usize::from(u16::from_be_bytes(*pair)))
+        .collect();
+    assert!(
+        versions.contains(&TLS13),
+        "TLS 1.3 is not offered: {versions:#06x?}"
+    );
+
+    // A two-byte list length, then two-byte groups in preference order.
+    let groups: Vec<usize> = body(SUPPORTED_GROUPS)[2..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| usize::from(u16::from_be_bytes(*pair)))
+        .collect();
+    assert_eq!(
+        groups.first(),
+        Some(&X25519MLKEM768),
+        "the hybrid post-quantum group is not preferred: {groups:#06x?}"
+    );
+
+    // A two-byte list length, then (group, length, key) entries. The share
+    // itself must be sent, or a server has to ask for it in a second round trip.
+    let shares = body(KEY_SHARE);
+    let mut share_groups = Vec::new();
+    let mut at = 2;
+    while let (Some(group), Some(len)) = (be16(shares, at), be16(shares, at + 2)) {
+        share_groups.push(group);
+        at += 4 + len;
+    }
+    assert!(
+        share_groups.contains(&X25519MLKEM768),
+        "no hybrid post-quantum key share is sent: {share_groups:#06x?}"
+    );
+}
+
 /// `just machete` (verify-full + the CI `deny` job) fails on a declared-but-unused
 /// dependency, and `[package.metadata.cargo-machete] ignored` is its escape hatch.
 /// The only legitimate entry today is `thiserror` in a crate that invokes

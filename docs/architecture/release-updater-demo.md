@@ -227,6 +227,36 @@ and ships it as written (a `WARN Failed to minify JS` in the build log). The rec
 ceiling, `WASM_WARN_KB=7300` (~1.5x the release wasm), prints a `WARN` line and still exits 0 —
 find what grew before raising it, and re-record the table here when it moves materially.
 
+## TLS: 1.3 and hybrid post-quantum key exchange, by default
+
+Every backend HTTPS client, the updater's included, is `reqwest` on `rustls` with `aws-lc-rs`. That
+build offers TLS 1.3 and 1.2, and puts the hybrid post-quantum group `X25519MLKEM768` first with its key
+share already in the ClientHello. Nothing here configures that (rustls's `prefer-post-quantum` feature is
+obsolete and has no effect), so two tests hold it:
+
+- `dependency_policy.rs::the_client_hello_offers_tls13_and_hybrid_post_quantum` reads the ClientHello a
+  bare client really sends.
+- `repo_invariants/trust.rs::no_http_client_overrides_the_tls_defaults` keeps the app's own clients on
+  those defaults.
+
+**TLS 1.2 stays as a fallback on purpose.** The endpoints below all negotiate 1.3 already, so requiring it
+gains nothing there, and it could lock out an operator behind a TLS-inspecting proxy that only speaks 1.2.
+TLS 1.3's downgrade protection stops an attacker forcing 1.2 between two ends that both support 1.3.
+
+Whether a connection is post-quantum is the server's choice. Probed on 2026-12-15, offering the hybrid
+group first:
+
+| Endpoint | TLS | Key exchange |
+|---|---|---|
+| Entra, Graph, Exchange, ARM (commercial and US Gov) | 1.3 | P-384 |
+| Log Analytics (commercial) | 1.3 | P-256 |
+| `github.com` (update check) | 1.3 | X25519 |
+| `objects.` / `release-assets.githubusercontent.com` (update download) | 1.3 | X25519MLKEM768 |
+
+Key Vault, the China and DoD clouds, and US Gov Log Analytics were not checked. A server that enables the
+hybrid group gets it with no app update. Re-probe with OpenSSL 3.5 or later:
+`openssl s_client -connect <host>:443 -groups X25519MLKEM768:X25519:P-256:P-384`.
+
 ## Crypto dependencies: no `rsa`; a deliberate `sha2` pin
 
 Self-signed cert generation (`src-tauri/src/cert.rs`) uses `rcgen` on the **`aws_lc_rs`** backend

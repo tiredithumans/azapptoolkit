@@ -560,6 +560,9 @@ Defensive choices worth knowing:
 
 - OAuth uses PKCE plus a state CSRF parameter, on a loopback redirect
   bound to `127.0.0.1`.
+- The app's HTTPS connections prefer TLS 1.3 with hybrid post-quantum
+  key exchange (X25519MLKEM768), and fall back to the best the server
+  or an inspecting proxy supports, never below TLS 1.2.
 - Bearer tokens are scoped to the resource (Graph / Key Vault /
   Exchange) and never sent to a `nextLink` that points at a different
   origin.
