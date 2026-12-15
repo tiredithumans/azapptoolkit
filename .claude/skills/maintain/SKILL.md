@@ -49,9 +49,21 @@ advisory (or the yanked version), the crate and the patched range.
   majors of it). Add one `### Security` line to `CHANGELOG.md` `[Unreleased]`
   saying what a user was exposed to. Then §2's read, §2's gate, and §3. The age
   wait is skipped; the read is not.
-- **No patched version.** No `deny.toml` ignore is added unattended. "Needs
-  you", with the advisory id and `cargo tree -i <crate>` from each tree that
-  carries it.
+- **No patched version.** No `deny.toml` ignore is added unattended.
+  - Listed in the table below, before its checkpoint: "Held and why", with
+    the advisory ids and the row's "Waits on".
+  - Listed, on or after its checkpoint, and still reported: "Needs you",
+    with the row's "At the checkpoint".
+  - Not listed: "Needs you", with the advisory id and `cargo tree -i <crate>`
+    from each tree that carries it.
+
+**Waiting on upstream.** Notices the owner has chosen to wait out. A row
+whose advisories are no longer reported does nothing; it is deleted by hand.
+
+| Advisories | Crates | Waits on | Checkpoint | At the checkpoint |
+|---|---|---|---|---|
+| RUSTSEC-2026-0370, -0371, -0372 | `zvariant`, `zbus_names`, `zvariant_derive` | `zbus-secret-service-keyring-store` on zbus 6 (open-source-cooperative/zbus-secret-service-keyring-store#46) | 2027-01-29 | revisit: switch the Linux store to `dbus-secret-service-keyring-store` |
+| RUSTSEC-2026-0543 | `chrono` | `tauri-utils` 2.11.1, taken by the lockfile refresh from 2026-12-19 | 2026-12-23 | the refresh did not remove `chrono`: find why |
 
 ## 2. Refresh — once the last one is 7 days old
 
@@ -155,7 +167,8 @@ gh issue edit <n> --body-file <file>
 - the date and `main`'s commit;
 - **Needs you** — only what the owner must act on, one line each with what to
   say or click: a draft waiting ("publish vX.Y.Z", after the `release` skill's
-  §7 checklist), a red `main`, an advisory with no fix, a stopped entry, a
+  §7 checklist), a red `main`, an advisory with no fix that §1's table does
+  not hold, a stopped entry, a
   logged-out tool;
 - **Release** — drafted, due or not, and why;
 - **Landed**, **Held and why**, **Left open**.
