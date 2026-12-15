@@ -63,7 +63,13 @@ whose advisories are no longer reported does nothing; it is deleted by hand.
 | Advisories | Crates | Waits on | Checkpoint | At the checkpoint |
 |---|---|---|---|---|
 | RUSTSEC-2026-0370, -0371, -0372 | `zvariant`, `zbus_names`, `zvariant_derive` | `zbus-secret-service-keyring-store` on zbus 6 (open-source-cooperative/zbus-secret-service-keyring-store#46) | 2027-01-29 | revisit: switch the Linux store to `dbus-secret-service-keyring-store` |
-| RUSTSEC-2026-0543 | `chrono` | `tauri-utils` 2.11.1, taken by the lockfile refresh from 2026-12-19 | 2026-12-23 | the refresh did not remove `chrono`: find why |
+| RUSTSEC-2026-0543 | `chrono` | `tauri-utils` 2.11.1, old enough from 2026-12-20 and taken by the first §2 refresh after that (refreshes run 7 days apart; likely 2026-12-25) | 2026-12-30 | the refresh did not remove `chrono`: find why |
+
+A new version of `zbus-secret-service-keyring-store`, whether in §2's lock
+diff or as a Dependabot PR, is not taken unattended. In §2, put it back with
+`just lock-pin` and list it as held. Either way, add to "Needs you": "run
+Task 4 of `docs/superpowers/plans/2026-12-15-unmaintained-crates.md` before
+taking `<version>`". That line replaces the zbus row's checkpoint text.
 
 ## 2. Refresh — once the last one is 7 days old
 
@@ -94,7 +100,9 @@ back with `just lock-pin` and lists it with the condition that stopped it:
 - a new major of a crate a `Cargo.toml` here declares;
 - `sha2`, `p12-keystore` or another crypto or encoding crate crossing a pin in
   `.claude/rules/release-and-dependencies.md`;
-- `rsa` in either graph (`cargo tree -i rsa` must find nothing in both trees).
+- `rsa` in either graph (`cargo tree -i rsa` must find nothing in both trees);
+- any new version of `zbus-secret-service-keyring-store` (see §1, under the
+  table).
 
 **Toolchain — the first refresh of a month.** The newest stable release at
 least 14 days old (`date` and `[pkg.rust] version` in
@@ -167,9 +175,8 @@ gh issue edit <n> --body-file <file>
 - the date and `main`'s commit;
 - **Needs you** — only what the owner must act on, one line each with what to
   say or click: a draft waiting ("publish vX.Y.Z", after the `release` skill's
-  §7 checklist), a red `main`, an advisory with no fix that §1's table does
-  not hold, a stopped entry, a
-  logged-out tool;
+  §7 checklist), a red `main`, an advisory with no fix that §1 does not put
+  under "Held and why", a stopped entry, a logged-out tool;
 - **Release** — drafted, due or not, and why;
 - **Landed**, **Held and why**, **Left open**.
 
