@@ -630,6 +630,88 @@ fn the_raw_retry_primitive_rule_fires_on_an_open_coded_loop() {
     assert_eq!(names_a_raw_retry_primitive(sanctioned), None);
 }
 
+/// The calls in `src` (comment lines ignored) that replace or weaken the TLS
+/// defaults of an HTTP client.
+fn tls_default_overrides(src: &str) -> Vec<&'static str> {
+    const BANNED: [&str; 9] = [
+        "tls_version_max",
+        "max_tls_version",
+        "use_preconfigured_tls",
+        "tls_backend_preconfigured",
+        "tls_danger_accept_invalid_certs",
+        "danger_accept_invalid_certs",
+        "tls_danger_accept_invalid_hostnames",
+        "danger_accept_invalid_hostnames",
+        "install_default",
+    ];
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    BANNED
+        .into_iter()
+        .filter(|name| {
+            src.lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .any(|line| {
+                    line.match_indices(name).any(|(at, _)| {
+                        !line[..at].chars().next_back().is_some_and(is_ident)
+                            && !line[at + name.len()..].starts_with(is_ident)
+                    })
+                })
+        })
+        .collect()
+}
+
+/// No HTTP client the app builds overrides reqwest's TLS defaults: TLS 1.3
+/// preferred, the hybrid post-quantum key exchange first, certificates checked.
+/// `dependency_policy.rs::the_client_hello_offers_tls13_and_hybrid_post_quantum`
+/// proves what those defaults send, but through a client of its own; this rule
+/// makes that proof hold for the app's clients too.
+#[test]
+fn no_http_client_overrides_the_tls_defaults() {
+    let mut offenders: Vec<String> = Vec::new();
+    let mut builders = 0usize;
+    for (root, src) in retry_scan_sources() {
+        let is_test_file = src.components().any(|c| c.as_os_str() == "tests")
+            || src.file_name().is_some_and(|f| f == "tests.rs");
+        if is_test_file {
+            continue;
+        }
+        let text = std::fs::read_to_string(&src).expect("read source");
+        let code = super::sources::strip_tests(&text);
+        builders += code.matches("Client::builder()").count();
+        for call in tls_default_overrides(&code) {
+            offenders.push(format!("{} — `{call}`", relative(&root, &src)));
+        }
+    }
+    assert!(
+        builders >= 7,
+        "found only {builders} `Client::builder()` call(s) — the source walk is broken, and a \
+         rule that scans nothing passes vacuously"
+    );
+    assert!(
+        offenders.is_empty(),
+        "TLS defaults overridden: {offenders:#?}\n\
+         The defaults already prefer TLS 1.3 with hybrid post-quantum key exchange and verify \
+         certificates against the OS trust store; leave them alone."
+    );
+}
+
+#[test]
+fn tls_default_overrides_are_recognised() {
+    assert_eq!(
+        tls_default_overrides("b.tls_version_max(Version::TLS_1_2).build()"),
+        vec!["tls_version_max"]
+    );
+    assert_eq!(
+        tls_default_overrides("b.tls_danger_accept_invalid_certs(true)"),
+        vec!["tls_danger_accept_invalid_certs"],
+        "the longer name is not also reported as the shorter one"
+    );
+    assert!(
+        tls_default_overrides("// never install_default()\nb.build()\nreinstall_defaults();")
+            .is_empty()
+    );
+}
+
 /// The connect-budget violations in `src` (comment lines ignored).
 ///
 /// Every `Client::builder()` must set `.connect_timeout(` before its
