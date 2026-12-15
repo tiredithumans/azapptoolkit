@@ -7,7 +7,7 @@ Date: 2026-12-15. Status: approach approved; this short design awaits approval.
 The daily maintenance report lists five RustSec "unmaintained" notices under "Needs you". None is a
 vulnerability and `just audit` / `web-audit` / `deny` / `web-deny` all pass. The aim is to clear that
 line: each notice leaves the dependency graph, or is accepted with a written reason and a drop
-condition that something actually checks. It must not be done with blanket ignores.
+condition. It must not be done with blanket ignores.
 
 | Advisory | Crate | Tree | Pulled in by |
 |---|---|---|---|
@@ -19,8 +19,7 @@ condition that something actually checks. It must not be done with blanket ignor
 
 - **Goal:** no unmaintained notice sits under "Needs you" without a dated reason to be there.
 - **Non-goals:** forking Leptos; writing our own Secret Service keyring store.
-- **Anti-goals:** Linux users losing their saved sign-in; a C library added to the Linux build; an
-  ignore that stays after its crate is gone, with nothing to notice it.
+- **Anti-goals:** Linux users losing their saved sign-in; a C library added to the Linux build.
 
 ## Constraints
 
@@ -65,11 +64,11 @@ condition that something actually checks. It must not be done with blanket ignor
      replace it ([leptos-rs/leptos#3685](https://github.com/leptos-rs/leptos/issues/3685), not
      planned), and the 0.9 release candidates still depend on it.
    - Drop condition: `cargo tree -i paste` in `apps/desktop/web-rs` finds nothing.
-4. **Stale-ignore check (my call).** Each maintenance run confirms every ignored advisory's crate is
-   still in one of the two lockfiles. A crate that has gone is reported as "remove the ignore" under
-   "Needs you". This also covers the existing glib entry, which has the same blind spot.
+Item 2 changes `.claude/skills/maintain/SKILL.md` (§1 and §5).
 
-Items 2 and 4 change `.claude/skills/maintain/SKILL.md` (§1 and §5). Item 3 changes the two config
+Not in scope: an automatic check that an ignored advisory's crate is still in a lockfile. It was
+considered and dropped, so the `paste` drop condition, like glib's, is checked by whoever next
+reviews the ignore list. Item 3 changes the two config
 files. No CHANGELOG line: nothing here is user-visible.
 
 ## Left to the builder
