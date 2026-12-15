@@ -25,4 +25,21 @@ ignore = [
     # patched in glib >= 0.20.0; check the locked glib version against that
     # before removing this entry.
     "RUSTSEC-2024-0429",
+
+    # RUSTSEC-2024-0436: `paste` is unmaintained (no vulnerability; the author
+    # archived it). It reaches only the web-rs lockfile, under Leptos 0.8
+    # (`leptos`, `tachys`, `reactive_graph`, `reactive_stores`, `either_of`),
+    # and it is a proc-macro: it runs at build time and none of its code ships
+    # in the WASM bundle. There is no way out from this repo: Leptos declined to
+    # replace it (leptos-rs/leptos#3685, closed as not planned) and its 0.9
+    # release candidates still depend on it.
+    #
+    # This ignore covers BOTH lockfiles, and the root one has no `paste` today,
+    # so a new root crate that pulls it in would also be waved through: check
+    # `cargo tree -i paste` at the root when this entry is reviewed.
+    # `just deny` / `web-deny` print `advisory-not-detected` for this id; that
+    # is expected, because deny.toml sets `unmaintained = "workspace"` and never
+    # reports a transitive unmaintained crate. Drop this ignore once
+    # `cargo tree -i paste` in apps/desktop/web-rs finds nothing.
+    "RUSTSEC-2024-0436",
 ]

@@ -33,6 +33,13 @@ ignore = [
     # surface at all. cargo-audit DOES report it, and the two lists have to
     # match — read the note in `.cargo/audit.toml` before touching this entry.
     "RUSTSEC-2024-0429",
+
+    # `paste` unmaintained — a build-time proc-macro under Leptos 0.8 in the
+    # web-rs tree only, nothing of it ships, and Leptos declined to replace it.
+    # `advisory-not-detected` here is EXPECTED: `unmaintained = "workspace"`
+    # never reports a transitive crate. Kept in sync with .cargo/audit.toml
+    # (see there for the full rationale + drop condition).
+    "RUSTSEC-2024-0436",
 ]
 
 [licenses]

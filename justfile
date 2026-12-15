@@ -498,7 +498,7 @@ web-audit:
 
 # Advisory + license + crate-source + bans policy (config: deny.toml).
 # `advisories` IS in this list: deny.toml carries a fully documented
-# `[advisories]` block (yanked = "deny" plus three reviewed RUSTSEC ignores), and
+# `[advisories]` block (yanked = "deny" plus its reviewed RUSTSEC ignores), and
 # omitting the check meant that block was config nobody executed — `yanked` was
 # never enforced by anything, and the ignores read as if they were load-bearing
 # here when only `.cargo/audit.toml` was actually consulted.
