@@ -38,6 +38,8 @@ toolkit-owned service principal storing tokens you cannot audit.
 
 ## Features
 
+New to the app? Open **Guides** in the left navigation for step-by-step walkthroughs of common tasks.
+
 ### App registrations
 
 - **Browse** every app registration in the tenant in a virtualized

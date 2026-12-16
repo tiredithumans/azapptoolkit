@@ -110,6 +110,10 @@
   /* ---- Layout constants ---- */
   --nav-width: 240px;
   --nav-width-collapsed: 56px;
+  /* What the open guide takes from the window's right and bottom edges; set
+     beside `.guide-panel`. Dialogs and toasts stay clear of both. */
+  --guide-w: 0px;
+  --guide-h: 0px;
   --topbar-height: 52px;
 
   /* ---- Fluid layout (the window runs from 900px wide to maximized) ---- */
@@ -1158,6 +1162,11 @@ h3 {
      row 1 and never geometrically overlaps the row-2 workspace, so lifting it
      only changes paint order for that downward-hanging menu. */
   z-index: 600;
+}
+/* A dialog opened from a pane is painted inside the workspace's layer (z 500),
+   so a tall one had its title covered by the topbar. */
+.shell:has(.workspace .modal-backdrop) .shell__topbar {
+  z-index: auto;
 }
 @supports not (backdrop-filter: blur(1px)) {
   .shell__topbar {
@@ -2334,6 +2343,91 @@ h3 {
   margin-top: var(--space-2);
 }
 
+/* Guides */
+.guides {
+  max-width: var(--page-max);
+}
+.guides p,
+.guides h2,
+.guides h3 {
+  margin: 0;
+}
+.guides__grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: var(--space-4);
+}
+.guides__card {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  text-align: start;
+  font: inherit;
+  color: inherit;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-2);
+  cursor: pointer;
+}
+.guides__card:hover {
+  border-color: var(--accent);
+}
+.guides__card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.guides__card-title {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+/* Takes the slack, so the badges line up along the bottom of a row. */
+.guides__card-summary {
+  flex: 1;
+  color: var(--text-muted);
+}
+.guides__guide {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 100ch;
+}
+.guides__heading,
+.guides__needs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+/* Focused by script when a guide opens, never by Tab: no ring. */
+.guides__heading h2:focus {
+  outline: none;
+}
+.guides__steps {
+  margin: 0;
+  padding-inline-start: var(--space-6);
+  display: grid;
+  gap: var(--space-4);
+}
+.guides__steps .ui-button,
+.guides__check .ui-button {
+  margin-top: var(--space-2);
+}
+.guides__check {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.guides__check h3 {
+  font-size: var(--text-md);
+  margin-bottom: var(--space-1);
+}
+
 /* Home dashboard */
 /* No padding of its own: `.shell__content` already supplies the page gutter,
    and the extra inset here put Home's left edge 24px inside every other
@@ -2755,7 +2849,8 @@ h3 {
 /* ---------- Modal ---------- */
 .modal-backdrop {
   position: fixed;
-  inset: 0;
+  /* Stops at the open guide, so its steps stay readable during a wizard. */
+  inset: 0 var(--guide-w) var(--guide-h) 0;
   background: var(--scrim);
   display: flex;
   align-items: center;
@@ -2771,7 +2866,8 @@ h3 {
   /* 720px up to a ~1700px window, then grows with it to 880px. A dialog is
      a focused task, so it grows only modestly. */
   width: min(92vw, clamp(720px, 42vw, 880px));
-  max-height: 88vh;
+  max-width: calc(100% - var(--space-4));
+  max-height: calc(88vh - var(--guide-h));
   display: grid;
   gap: var(--space-3);
   box-shadow: var(--shadow-16);
@@ -4120,7 +4216,7 @@ h3 {
   .modal--wide {
     width: 96vw;
     padding: var(--space-4);
-    max-height: 92vh;
+    max-height: calc(92vh - var(--guide-h));
   }
   /* Multi-column editor rows collapse to a single stacked column. */
   .claims-editor__basic-ref-grid {
@@ -4139,13 +4235,173 @@ h3 {
 }
 
 /* =====================================================================
+ * The guide kept open beside the app
+ * ===================================================================== */
+/* Last of the layout blocks: it overrides the window-width rules above, which
+   don't know that a panel has taken part of the window. */
+.guide-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+}
+.guide-panel__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+}
+.guide-panel__head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-md);
+}
+/* Focused by script when the panel opens, never by Tab: no ring. */
+.guide-panel__head h2:focus {
+  outline: none;
+}
+.guide-panel__pager {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+.guide-panel__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--space-3) var(--space-3);
+}
+.guide-panel__body p,
+.guide-panel__body h3 {
+  margin: 0;
+}
+/* Behind a dialog the step buttons do nothing; look it. */
+body:has(.modal-backdrop) .guide-panel__body .ui-button {
+  pointer-events: none;
+  color: var(--text-muted);
+  border-style: dashed;
+}
+
+/* Wide window: the whole guide, in a column on the right. */
+@media (min-width: 1200px) {
+  :root:has(.guide-panel) {
+    --guide-w: 320px;
+  }
+  .shell:has(.guide-panel) {
+    grid-template-columns: var(--nav-width) minmax(0, 1fr) var(--guide-w);
+  }
+  .guide-panel {
+    border-left: 1px solid var(--border);
+  }
+  .guide-panel__pager {
+    display: none;
+  }
+  .guide-panel__body .guides__steps {
+    margin-top: var(--space-4);
+    margin-bottom: var(--space-4);
+    padding-inline-start: var(--space-5);
+  }
+}
+/* Nav labels and the panel don't both fit here: the icon rail again. */
+@media (min-width: 1200px) and (max-width: 1439px) {
+  :root:has(.guide-panel) {
+    --nav-width: var(--nav-width-collapsed);
+  }
+  .shell:has(.guide-panel) .shell__brand {
+    justify-content: center;
+    padding: var(--space-3) var(--space-2);
+  }
+  .shell:has(.guide-panel) .shell__brand-text,
+  .shell:has(.guide-panel) .shell__nav-section-label,
+  .shell:has(.guide-panel) .nav__label {
+    display: none;
+  }
+  .shell:has(.guide-panel) .nav__item {
+    justify-content: center;
+    padding: 10px var(--space-2);
+  }
+  .shell:has(.guide-panel) .nav__item--selected::before { left: 0; }
+}
+/* The page is ~560px narrower than the window says: hold back the list columns
+   and the dashboard's third column until they fit. */
+@media (min-width: 1200px) and (max-width: 1599px) {
+  .shell:has(.guide-panel) .app-list__row-col {
+    display: none;
+  }
+  .shell:has(.guide-panel) .dash-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1600px) and (max-width: 1819px) {
+  .shell:has(.guide-panel) .app-list__row-col--extra {
+    display: none;
+  }
+}
+
+/* Narrow window: a strip along the bottom, one step at a time. */
+@media (max-width: 1199px) {
+  :root:has(.guide-panel) {
+    --guide-h: 136px;
+  }
+  .shell:has(.guide-panel) {
+    grid-template-rows: minmax(0, 1fr) var(--guide-h);
+  }
+  .guide-panel {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--border);
+  }
+  .guide-panel__head {
+    padding-block: var(--space-2);
+  }
+  .guide-panel__body .alert,
+  .guide-panel__step:not(.guide-panel__step--current) {
+    display: none;
+  }
+  .guide-panel__body .guides__steps {
+    list-style: none;
+    padding: 0;
+  }
+  .guide-panel__body .guides__check {
+    padding-top: 0;
+    border-top: 0;
+  }
+  /* The step's button sits beside its text: the strip is short, not narrow. */
+  .guide-panel__step--current {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-4);
+  }
+  .guide-panel__step--current p {
+    flex: 1;
+  }
+  .guide-panel__step--current .ui-button {
+    flex: none;
+    margin-top: 0;
+  }
+}
+/* Phones (the web demo only): the strip's text needs more lines. */
+@media (max-width: 740px) {
+  :root:has(.guide-panel) {
+    --guide-h: 200px;
+  }
+  .guide-panel__head,
+  .guide-panel__step--current {
+    flex-wrap: wrap;
+  }
+}
+
+/* =====================================================================
  * Toasts
  * ===================================================================== */
 /* Fixed bottom-right stack, above dialogs (the modal scrim is z-index:1000). */
 .toast-host {
   position: fixed;
-  right: var(--space-4);
-  bottom: var(--space-4);
+  right: calc(var(--space-4) + var(--guide-w));
+  bottom: calc(var(--space-4) + var(--guide-h));
   z-index: 1100;
   display: flex;
   flex-direction: column;

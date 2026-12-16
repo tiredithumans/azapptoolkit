@@ -100,6 +100,8 @@ pub enum ActiveView {
     /// Per-tenant operator defaults (default owners, SSO notification emails,
     /// scope-name pattern). An account-scoped page, not org data.
     Settings,
+    /// Written walkthroughs of common tasks (`views::guides_view`).
+    Guides,
 }
 
 impl ActiveView {
@@ -110,6 +112,7 @@ impl ActiveView {
             Self::Security | Self::PermissionTester | Self::ResourceAccess => "Security",
             Self::Readiness | Self::Settings => "Account",
             Self::BulkActions | Self::DisasterRecovery | Self::KeyVault => "Operations",
+            Self::Guides => "Help",
         }
     }
 
@@ -131,6 +134,7 @@ impl ActiveView {
             Self::BulkActions => "Bulk Actions",
             Self::DisasterRecovery => "Disaster Recovery",
             Self::KeyVault => "Key Vault",
+            Self::Guides => "Guides",
         }
     }
 }
@@ -421,6 +425,14 @@ impl TenantScopedUi {
     }
 }
 
+/// A guide being followed: its index in `GUIDES`, and the step a narrow window
+/// shows (one past the last step is its "Check the result").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenGuide {
+    pub guide: usize,
+    pub step: usize,
+}
+
 #[derive(Clone, Copy)]
 pub struct Session {
     pub active_tenant: RwSignal<Option<TenantContext>>,
@@ -494,6 +506,9 @@ pub struct Session {
     // binds one; `lib.rs` applies it (the `data-theme` attribute the
     // stylesheet keys on) and writes it back.
     pub theme_pref: RwSignal<String>,
+    // The guide kept open beside the app, if any (`views::guides_view::panel`).
+    // Built-in text that names nothing in a tenant, so a switch keeps it.
+    pub guide: RwSignal<Option<OpenGuide>>,
     // Active sub-tab of the Security workbench (`SecurityTab::value`; typed
     // writers go through `open_security`).
     // Lifted to the session so the Home cards and command palette can
@@ -532,6 +547,7 @@ pub fn provide_session() {
         last_mi_tab: RwSignal::new(String::from("overview")),
         settings_tab: RwSignal::new(String::from("app-reg")),
         theme_pref: RwSignal::new(stored_theme_pref()),
+        guide: RwSignal::new(None),
         security_tab: RwSignal::new(SecurityTab::Findings.value().to_string()),
         resource_access_tab: RwSignal::new(String::from("mailboxes")),
         enterprise_apps_reload: RwSignal::new(0),

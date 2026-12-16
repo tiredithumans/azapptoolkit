@@ -6,6 +6,14 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+### Added
+
+- A Guides page walks through common tasks such as mailbox scoping and SSO setup, and stays open as you work.
+
+### Fixed
+
+- In a short window, the top bar no longer covers the title of a dialog opened from an app's page.
+
 ## [0.37.2] - 2026-12-11
 
 ### Changed

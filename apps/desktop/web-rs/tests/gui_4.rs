@@ -25,6 +25,8 @@ mod dr;
 mod event_streams;
 #[path = "gui/global_search.rs"]
 mod global_search;
+#[path = "gui/guides.rs"]
+mod guides;
 #[path = "gui/harness.rs"]
 mod harness;
 #[path = "gui/ipc_wire.rs"]

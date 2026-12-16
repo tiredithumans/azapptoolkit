@@ -357,7 +357,7 @@ gets there with intrinsic CSS rather than a ladder of breakpoints:
   picker lists, which follow the window height). Modals, the global search, the tenant pill and
   dock chips clamp between their old size and a wider one. Intro prose inside a capped page
   keeps a `100ch` measure.
-- **One width breakpoint reaches the desktop:** `max-width: 1199px` collapses the nav to the icon
+- **One width breakpoint reaches the desktop** (an open guide adds its own, see "Guides")**:** `max-width: 1199px` collapses the nav to the icon
   rail, so the content area never drops below ~960 px with labels showing. The 740/560/480 px
   blocks are below the window minimum — they serve the GitHub Pages demo on phones only.
 - **Width-gated extras use the window, not the container.** A list row gains columns when there
@@ -578,6 +578,27 @@ sub-tabs (the two audit panes plus four inventory lenses). (Finding
   refetch remounts the whole Suspense body — a bar mounted inside it wipes its run summary (and
   the post-delete Undo state) on the very refetch the run triggers. Its app-name map therefore
   reads `tenant_ui.app_names` (published per fetch by `LoadedApps`) instead of a local signal.
+
+## Guides
+
+The Guides page (`views/guides_view/`) is written help, not a tour: it highlights nothing and tracks no
+progress. To add a guide, append a `Guide` to `GUIDES` in `content.rs`.
+
+- **`**label**` marks on-screen text, never emphasis.** `tests/guide_labels.rs` requires each one to be a
+  whole string literal elsewhere in `src/`, so renaming a control fails until its guide follows. It
+  can't tell whether the control is on the screen the step describes: walk the guide in the demo.
+- **Links call the `Session` navigation helpers**, and roles come from the capability catalog (`needs`).
+- **`changes` says what following the guide does to the tenant**, including any change made before the
+  wizard's last button (adding mailboxes writes to Exchange on step 2). `None` shows "Read-only".
+- **A guide being followed lives on `Session::guide`** and shows in `panel.rs`, mounted once by the shell
+  beside the page: any step button, or **Keep open beside the app**, moves it there. It names nothing in a
+  tenant, so a tenant switch keeps it.
+- **One markup, two layouts, chosen by window width in `styles.css`.** From 1200px it is a 320px column
+  (the nav drops to its icon rail below 1440px, and list and dashboard columns wait for a wider window);
+  below that, a strip along the bottom with one step and Back / Next.
+- **Dialogs and toasts stop at its edge** through `--guide-w` / `--guide-h`, so anything new that is
+  `position: fixed` must subtract them. Behind a dialog the panel is for reading: its step buttons do
+  nothing. A dialog keeps Tab to itself, so the strip's Back / Next need the mouse until it closes.
 
 ## Browser GUI tests: sharding and its constraints
 

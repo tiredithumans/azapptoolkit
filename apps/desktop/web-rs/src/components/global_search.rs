@@ -651,6 +651,13 @@ const DESTINATIONS: &[Destination] = &[
         icon: IconName::Settings,
         route: Route::View(ActiveView::Settings),
     },
+    Destination {
+        label: "Guides",
+        context: "",
+        keywords: "help how to tutorial walkthrough getting started learn",
+        icon: IconName::BookOpen,
+        route: Route::View(ActiveView::Guides),
+    },
     // Security workbench sub-tabs.
     Destination {
         label: SecurityTab::Findings.label(),

@@ -14,6 +14,7 @@ pub mod dr;
 pub mod enterprise_application_detail_pane;
 pub mod enterprise_application_list;
 pub mod enterprise_applications_view;
+pub mod guides_view;
 pub mod home_dashboard;
 pub mod key_vault_view;
 pub mod managed_identities;
