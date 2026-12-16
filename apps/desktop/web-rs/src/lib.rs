@@ -52,6 +52,7 @@ use views::{
     config_screen::ConfigScreen,
     dr::DisasterRecoveryView,
     enterprise_applications_view::EnterpriseApplicationsView,
+    guides_view::GuidesView,
     home_dashboard::HomeDashboard,
     key_vault_view::KeyVaultView,
     managed_identities::ManagedIdentitiesView,
@@ -389,6 +390,7 @@ fn AuthedShell() -> impl IntoView {
             )}
             {keep_alive(view, visited, ActiveView::Readiness, || view! { <ReadinessView /> })}
             {keep_alive(view, visited, ActiveView::Settings, || view! { <SettingsView /> })}
+            {keep_alive(view, visited, ActiveView::Guides, || view! { <GuidesView /> })}
         </AppShell>
     }
 }

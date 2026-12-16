@@ -28,6 +28,7 @@ use crate::views::dialogs::{
     deleted_apps_dialog::DeletedAppsDialog, gallery_dialog::GalleryDialog,
     new_app_chooser_dialog::NewAppChooserDialog, sso_wizard_dialog::SsoWizardDialog,
 };
+use crate::views::guides_view::panel::GuidePanel;
 
 #[component]
 pub fn AppShell(children: Children) -> impl IntoView {
@@ -291,8 +292,8 @@ pub fn AppShell(children: Children) -> impl IntoView {
                     <span class="shell__brand-text">"azapptoolkit"</span>
                 </div>
                 <div class="shell__nav-list">
-                    // Nav IA: three labeled groups (Inventory / Security /
-                    // Operations) via `shell__nav-section-label`. Operator/tenant
+                    // Nav IA: four labeled groups (Inventory / Security /
+                    // Operations / Help) via `shell__nav-section-label`. Operator/tenant
                     // context (Access Readiness, Settings, cache, updates, Sign Out)
                     // is NOT here — it hangs off the top-bar tenant pill's account
                     // menu, since it's about the signed-in operator, not the org's apps.
@@ -309,6 +310,8 @@ pub fn AppShell(children: Children) -> impl IntoView {
                     {nav_row_view("Bulk Actions", IconName::Wrench, ActiveView::BulkActions)}
                     {nav_row_view("Disaster Recovery", IconName::Download, ActiveView::DisasterRecovery)}
                     {nav_row_view("Key Vault", IconName::Key, ActiveView::KeyVault)}
+                    <div class="shell__nav-section-label">"Help"</div>
+                    {nav_row_view("Guides", IconName::BookOpen, ActiveView::Guides)}
                 </div>
             </nav>
             <div class="shell__main">
@@ -581,6 +584,7 @@ pub fn AppShell(children: Children) -> impl IntoView {
                 </div>
                 <OpenItemsDock />
             </div>
+            <GuidePanel />
             <CacheDiagnosticsDialog
                 open=Signal::derive(move || session.tenant_ui.cache_open.get())
                 on_close=Callback::new(move |()| session.tenant_ui.cache_open.set(false))
@@ -758,7 +762,7 @@ mod tests {
     use super::*;
 
     /// Every `ActiveView` gets a breadcrumb, and every breadcrumb sits under one
-    /// of the four nav groups.
+    /// of the known groups.
     ///
     /// `topbar_labels` is a total match, so a NEW variant fails to compile here
     /// — but a variant added with a placeholder, or moved between nav groups
@@ -767,7 +771,7 @@ mod tests {
     /// the pure logic in it.
     #[test]
     fn every_view_has_a_breadcrumb_in_a_known_group() {
-        const GROUPS: [&str; 4] = ["Inventory", "Security", "Account", "Operations"];
+        const GROUPS: [&str; 5] = ["Inventory", "Security", "Account", "Operations", "Help"];
         let views = [
             ActiveView::Home,
             ActiveView::Apps,
@@ -781,6 +785,7 @@ mod tests {
             ActiveView::BulkActions,
             ActiveView::DisasterRecovery,
             ActiveView::KeyVault,
+            ActiveView::Guides,
         ];
         for view in views {
             let (group, leaf) = topbar_labels(view);
@@ -811,6 +816,7 @@ mod tests {
             ActiveView::BulkActions,
             ActiveView::DisasterRecovery,
             ActiveView::KeyVault,
+            ActiveView::Guides,
         ] {
             let (_, leaf) = topbar_labels(view);
             assert!(!seen.contains(&leaf), "duplicate breadcrumb leaf {leaf:?}");

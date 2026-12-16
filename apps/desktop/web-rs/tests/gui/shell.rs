@@ -43,10 +43,10 @@ async fn the_nav_offers_every_top_level_section() {
     let _m = ts::mount_view(|| view! { <AppShell><div /></AppShell> });
 
     ts::wait_for(|| ts::query(".shell__nav-list").is_some()).await;
-    // The three section groupings the nav builders produce. A regression that
+    // The four section groupings the nav builders produce. A regression that
     // drops one is invisible in a unit test — the builders are private and the
     // grouping only exists once rendered.
-    for section in ["Inventory", "Security", "Operations"] {
+    for section in ["Inventory", "Security", "Operations", "Help"] {
         assert!(
             ts::body_contains(section),
             "nav section {section:?} missing from the rendered shell"
