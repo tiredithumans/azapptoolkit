@@ -6,6 +6,8 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-16
+
 ### Added
 
 - A Guides page walks through common tasks such as mailbox scoping and SSO setup, and stays open as you work.
