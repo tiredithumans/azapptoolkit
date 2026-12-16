@@ -10,8 +10,7 @@ yanked = "deny"
 # Flag `unmaintained` advisories for crates we depend on DIRECTLY, not for the
 # whole transitive graph. Every unmaintained hit here today is someone else's to
 # fix and has no upgrade path from this repo: the ten archived gtk-rs GTK3
-# bindings (Tauri's Linux webview stack — the same dead end the RUSTSEC-2024-0429
-# ignore below documents) and
+# bindings (Tauri's Linux webview stack) and
 # the `unic-*` family via a transitive text dep. Listing sixteen advisory ids
 # would be a churning allowlist that hides the signal we actually want: an
 # unmaintained crate WE chose. "workspace" keeps that signal loud and drops the
@@ -22,18 +21,6 @@ unmaintained = "workspace"
 # `dependency_policy.rs` scans it with a hand-rolled parser that stops at the
 # first closing bracket, so one in a rationale hides every entry after it.
 ignore = [
-    # glib unsound VariantStrIter — transitive GTK3 (Linux-only) dep with no
-    # upgrade path until Tauri moves off GTK3; unreachable in the shipped
-    # Windows/macOS builds. Kept in sync with .cargo/audit.toml (see there for
-    # the full rationale + drop condition).
-    #
-    # cargo-deny prints `advisory-not-detected` for this id, and that is
-    # EXPECTED rather than a signal to delete it: the advisory is
-    # `informational = "unsound"`, which the advisories v2 config does not
-    # surface at all. cargo-audit DOES report it, and the two lists have to
-    # match — read the note in `.cargo/audit.toml` before touching this entry.
-    "RUSTSEC-2024-0429",
-
     # `paste` unmaintained — a build-time proc-macro under Leptos 0.8 in the
     # web-rs tree only, nothing of it ships, and Leptos declined to replace it.
     # `advisory-not-detected` here is EXPECTED: `unmaintained = "workspace"`
