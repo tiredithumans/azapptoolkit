@@ -110,6 +110,11 @@ fn row_ids(rows: &[ServicePrincipal]) -> Vec<String> {
 
 /// How many slice requests (any `$filter`) the server has seen, and how many
 /// of those were advanced queries.
+///
+/// Exact only while every wave ran to completion. A slice that fails cancels
+/// the rest of its wave: some of those requests are never sent, and one already
+/// on the wire can be recorded after the scan has returned. Past a cancelled
+/// wave, ask [`scan_sliced`] instead.
 async fn slice_requests(server: &MockServer) -> (usize, usize) {
     let requests = server.received_requests().await.unwrap_or_default();
     let slices: Vec<_> = requests
@@ -121,6 +126,41 @@ async fn slice_requests(server: &MockServer) -> (usize, usize) {
         .filter(|r| r.headers.contains_key("consistencylevel"))
         .count();
     (slices.len(), advanced)
+}
+
+/// The `$filter` of every plain (not advanced) slice request the server has
+/// seen.
+async fn plain_slice_filters(server: &MockServer) -> Vec<String> {
+    let requests = server.received_requests().await.unwrap_or_default();
+    requests
+        .iter()
+        .filter(|r| !r.headers.contains_key("consistencylevel"))
+        .filter_map(|r| r.url.query_pairs().find(|(k, _)| k == "$filter"))
+        .map(|(_, filter)| filter.into_owned())
+        .collect()
+}
+
+/// How many times the server has been asked for `/$count`.
+async fn count_requests(server: &MockServer) -> usize {
+    let requests = server.received_requests().await.unwrap_or_default();
+    requests
+        .iter()
+        .filter(|r| r.url.path() == "/servicePrincipals/$count")
+        .count()
+}
+
+/// Runs one scan, asserts it returned the whole tenant, and reports whether it
+/// sliced.
+///
+/// A scan asks for `/$count` unless the collection is pinned serial, and waits
+/// for the answer, so that request says which scan sent it. A slice request
+/// alone does not: it can be an earlier, cancelled wave's, arriving late.
+async fn scan_sliced(client: &GraphClient, server: &MockServer) -> bool {
+    let counts = count_requests(server).await;
+    let slices = slice_requests(server).await.0;
+    let sps = client.list_service_principals_index().await.unwrap();
+    assert_eq!(row_ids(&sps), all_ids());
+    count_requests(server).await > counts && slice_requests(server).await.0 > slices
 }
 
 fn all_ids() -> Vec<String> {
@@ -265,10 +305,14 @@ async fn rejected_plain_slices_retry_as_an_advanced_query_and_remember_it() {
 
     let sps = client.list_service_principals_index().await.unwrap();
     assert_eq!(row_ids(&sps), all_ids());
-    let (total, advanced) = slice_requests(&server).await;
+    assert_eq!(slice_requests(&server).await.1, 32);
+    // Not the total: a plain slice the first 400 cancelled can be recorded only
+    // now. One wave asks for each prefix once, so a repeat is the second scan's.
+    let plain = plain_slice_filters(&server).await;
+    let distinct: std::collections::HashSet<_> = plain.iter().collect();
     assert_eq!(
-        (total - first_total, advanced - first_advanced),
-        (16, 16),
+        distinct.len(),
+        plain.len(),
         "the second scan must go straight to the advanced slices"
     );
     server.verify().await;
@@ -306,11 +350,8 @@ async fn slices_rejected_in_both_modes_read_serially_from_then_on() {
         "both modes must be tried before falling back"
     );
 
-    let sps = client.list_service_principals_index().await.unwrap();
-    assert_eq!(row_ids(&sps), all_ids());
-    assert_eq!(
-        slice_requests(&server).await.0,
-        first_total,
+    assert!(
+        !scan_sliced(&client, &server).await,
         "a collection that rejected slicing must stay serial"
     );
     server.verify().await;
@@ -505,18 +546,20 @@ async fn a_continuation_400_reads_serially_without_rejecting_the_mode() {
     mount_serial_rest(&server, 3).await;
 
     let client = make_client(&server.uri());
-    for _ in 0..3 {
-        let sps = client.list_service_principals_index().await.unwrap();
-        assert_eq!(row_ids(&sps), all_ids());
+    for scan in 1..=2 {
+        assert!(
+            scan_sliced(&client, &server).await,
+            "scan {scan} slices; the strikes are only being counted"
+        );
     }
-    let (total, advanced) = slice_requests(&server).await;
-    assert_eq!(
-        advanced, 0,
-        "a continuation 400 must not retry as an advanced query"
+    assert!(
+        !scan_sliced(&client, &server).await,
+        "two continuation 400s in a row pin the collection serial"
     );
     assert_eq!(
-        total, 32,
-        "the first two scans slice; the third is pinned serial"
+        slice_requests(&server).await.1,
+        0,
+        "a continuation 400 must not retry as an advanced query"
     );
     server.verify().await;
 }
@@ -557,15 +600,6 @@ async fn mount_failing_slice_7(
         .mount(server)
         .await;
     failing
-}
-
-/// Runs one scan, asserts it returned the whole tenant, and reports whether it
-/// sent any slice request.
-async fn scan_sliced(client: &GraphClient, server: &MockServer) -> bool {
-    let before = slice_requests(server).await.0;
-    let sps = client.list_service_principals_index().await.unwrap();
-    assert_eq!(row_ids(&sps), all_ids());
-    slice_requests(server).await.0 > before
 }
 
 /// A slice whose throttling outlasts the retry budget does not fail the scan:
@@ -689,15 +723,13 @@ async fn a_known_mode_rejected_once_is_not_pinned_outright() {
         .await;
     let sps = client.list_service_principals_index().await.unwrap();
     assert_eq!(row_ids(&sps), all_ids());
-    let (after_rejection, advanced) = slice_requests(&server).await;
     assert_eq!(
-        advanced, 0,
+        slice_requests(&server).await.1,
+        0,
         "a known plain mode must not fall through to advanced slices"
     );
-    let sps = client.list_service_principals_index().await.unwrap();
-    assert_eq!(row_ids(&sps), all_ids());
     assert!(
-        slice_requests(&server).await.0 > after_rejection,
+        scan_sliced(&client, &server).await,
         "the third scan must slice again"
     );
     server.verify().await;
@@ -735,12 +767,8 @@ async fn a_foreign_prefix_row_stops_the_slice_at_page_one() {
     let client = make_client(&server.uri());
     let sps = client.list_service_principals_index().await.unwrap();
     assert_eq!(row_ids(&sps), all_ids());
-    let sliced = slice_requests(&server).await;
-    let sps = client.list_service_principals_index().await.unwrap();
-    assert_eq!(row_ids(&sps), all_ids());
-    assert_eq!(
-        slice_requests(&server).await,
-        sliced,
+    assert!(
+        !scan_sliced(&client, &server).await,
         "the second scan must not slice"
     );
     server.verify().await;
