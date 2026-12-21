@@ -160,7 +160,8 @@ Some features need admin-consent/premium scopes beyond the sign-in bundle:
 | `AuditLog.Read.All` | Directory activity / change log (the Activity tab), **and** the two sign-in reports: the service-principal sign-in-activity report behind the audit's unused-app detection, **and** the beta `reports/appCredentialSignInActivities` behind the unused-credential advisory and the Credentials tab's Last-used column (that one is **Global cloud only** — a sovereign cloud reads it as unavailable and the feature stays off). Both reports' least-privileged scope is `AuditLog.Read.All`, **not** `Reports.Read.All`. |
 | `Policy.Read.All` | Conditional Access visibility (the Conditional Access tab) **and** the app-management-policy reads (tenant default + per-app overrides) behind the Credentials tab's lifetime markers, the add-secret pre-warning, the audit's lifetime advisory and the Home posture line. Both ride the ONE `policy` consent feature / `policy_token`, so the Conditional Access tab's own "Grant consent & retry" (its read pre-acquires the token, so a missing consent arrives typed) also enables the policy reads (v1.0 endpoints, no P1/P2 needed for the lifetime half, unlike CA). |
 | `Policy.ReadWrite.ApplicationConfiguration` + `Application.ReadWrite.All` (one token) | Claims-mapping policies — SAML attribute & claim customization in the SSO wizard / detail "SSO" tab. The policy object itself needs only the Policy scope, but the service-principal `$ref` assign/list/remove need both in the same token, so one bundle (and one consent) covers reading and saving. A failed claims read sets `SsoConfigDto.claims_read_failed`; the SSO tab then turns Save off and offers "Load claims" (consent + reload) rather than saving over claims it never loaded. The same token also reads the admin center's **custom claims policy** (beta `servicePrincipals/{id}/claimsPolicy`; see "Attributes & claims: what the admin center shows" below). |
-| `Policy.Read.All` + `Policy.ReadWrite.ConditionalAccess` (one token) | The network lock on the Conditional Access tab: create, read back, turn on and delete the app's one toolkit-owned Conditional Access policy, and create an untrusted IP named location. Verify-then-write reads the policy on the same token, so one consent covers both. Feature `conditional_access_write`; capability `conditional_access_lock` (Conditional Access Administrator). |
+| `Policy.Read.All` + `Policy.ReadWrite.ConditionalAccess` (one token) | The network lock on the Conditional Access tab: create, read back, turn on and delete the app's one toolkit-owned Conditional Access policy, and create an untrusted IP named location. Verify-then-write reads the policy on the same token, so one consent covers both. Feature `conditional_access_write`; capability `conditional_access_lock` (Conditional Access Administrator, Security Administrator or Global Administrator). |
+| `RoleManagement.ReadWrite.Directory` + `AdministrativeUnit.ReadWrite.All` + the write pair `Application.ReadWrite.All` / `AppRoleAssignment.ReadWrite.All` (one token) | Admin-unit scoping: assign and remove an admin role at an administrative unit, and create a unit by rule. The write pair is what the same run's read grant and strip use, so one consent covers the whole apply. Feature and capability `admin_unit_roles` (Privileged Role Administrator or Global Administrator). |
 | `Sites.FullControl.All` | SharePoint `Sites.Selected` — list/grant/revoke a site's per-app permissions in the Permissions tab's SharePoint site access section. The site-permission endpoints require it even for **reads**, since the verb-selected read token only holds `Directory.Read.All`. |
 | `GroupMember.ReadWrite.All` + `Application.ReadWrite.All` (one token) | Group-membership add/remove for a service principal (the enterprise-app Access tab's "Group memberships" section) — the access model for group-gated APIs like Power BI / Fabric tenant settings. Learn's "Add members" table documents the pair for a `servicePrincipal` member (Graph must also write the SP); `Application.ReadWrite.All` is already in the write bundle, so this widens nothing. Deliberately the membership-only group scope, not `Group.ReadWrite.All` (the app never creates/deletes groups). Membership **reads** ride the sign-in `Directory.Read.All`; only the `$ref` writes need this. |
 | ARM `management.azure.com/.default` | Managed-identity Azure RBAC |
@@ -292,6 +293,36 @@ read scopes never met the ARM policy, so the purge repeated.
   - **a non-Graph feature** (ARM, Exchange, Key Vault, Log Analytics) is first acquired silently and
     opens the browser only when that still fails `interaction_required`; any other failure (a
     missing consent) comes back as-is. So a surface can name every audience its command acquires.
+- **A step-up sends the claims challenge the silent grant could not meet.** Entra asks for a
+  Conditional Access *authentication context* only when the request names it, so a step-up that sent
+  the bare `cp1` capability never satisfied one, and the retried command was challenged again. The
+  challenge comes from the resource (the base64 `claims` of a Graph `401 insufficient_claims`, already
+  merged into the silent re-mint) and from Entra itself (the `claims` string in the `/token`
+  rejection, a JSON string rather than base64); `EntraAuthService::unmet_challenges` keeps the two
+  merged when the grant ends `interaction_required`.
+  - **Keyed by `(tenant, audience)`**, not scope set (`scopes::audience`), because a Graph step-up
+    runs on the read scopes whichever feature was challenged. The latest interrupt that names a
+    challenge replaces the one before it.
+  - **Carried by `step_up_for_scopes` and `reauthenticate`** (the Graph read scopes' other step-up),
+    on `/authorize` and on the code redemption. Consent does not carry it. A non-Graph audience gets
+    the challenge without `cp1`, so its token still belongs in the non-CAE slot.
+  - **Spent by one browser flow**, whatever its result (`challenge_spent`). A policy can block the
+    operator outright, and Entra's block page never redirects back, so all the app sees is a
+    `Cancelled`: a challenge kept until it was met went along with every later step-up and
+    re-authentication and blocked those too, until a sign-out. A command that still needs it is
+    challenged again when it is retried, so a tab closed by mistake costs one more round trip. A
+    challenge raised while the browser was open was not in that flow and stays.
+  - **Dropped with its session:** on `sign_in` and `sign_out`, and wherever a session is found dead:
+    a missing, purged or twice-replaced refresh token (`session_dead`, the only place the service
+    constructs `RefreshTokenMissing`), or an authorization code rejected `invalid_grant`, which the UI
+    reads the same way. So the first re-authentication of a dead session is a plain one, unless
+    another grant still in flight is challenged after that. Each entry also names the epoch it was
+    raised under and counts under no other, and none is recorded while the tenant is not registered.
+  - **Untrusted:** it must parse as a JSON object, and it is at most `MAX_CLAIMS_CHALLENGE_BYTES`
+    long, also once merged (when the two together are longer, Entra's answer is kept alone).
+    Anything else is dropped, and the step-up then sends what it always has. It lives in memory only
+    and is never logged (the interrupt's log line says only whether there was one), and it travels
+    beside the `AuthError`, never in it.
 - Two front-end levers call it, both one per pattern: the toast sink
   (`Session::report_interaction_required`, **Verify identity**, with the caller's
   `consent_feature` — ARM / Exchange writes declare theirs) and, for a surface that renders its own

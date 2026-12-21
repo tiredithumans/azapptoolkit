@@ -141,12 +141,7 @@ impl EntraAuthService {
     /// must mint a CAE token (the token cache keys on CAE-ness), while Exchange
     /// / ARM / Key Vault / Log Analytics stay non-CAE.
     pub fn is_graph_scope_set(&self, scopes: &[String]) -> bool {
-        let prefix = format!("{}/", self.cloud.graph_resource());
-        let mut resource_scopes = scopes
-            .iter()
-            .filter(|s| !matches!(s.as_str(), "offline_access" | "openid" | "profile"))
-            .peekable();
-        resource_scopes.peek().is_some() && resource_scopes.all(|s| s.starts_with(&prefix))
+        audience(scopes) == Some(self.cloud.graph_resource())
     }
 
     /// Prefixes each Graph permission with the Graph resource URL and appends
@@ -195,6 +190,18 @@ impl EntraAuthService {
             "offline_access".to_string(),
         ]
     }
+}
+
+/// The resource a scope set asks a token for: what precedes the last `/` of
+/// every scope other than the reserved OIDC ones. `None` when it names no
+/// resource, or more than one.
+pub(super) fn audience(scopes: &[String]) -> Option<&str> {
+    let mut resources = scopes
+        .iter()
+        .filter(|s| !matches!(s.as_str(), "offline_access" | "openid" | "profile"))
+        .map(|s| s.rsplit_once('/').map(|(resource, _)| resource));
+    let first = resources.next()??;
+    resources.all(|r| r == Some(first)).then_some(first)
 }
 
 #[cfg(test)]
@@ -326,6 +333,39 @@ mod tests {
             "https://management.azure.com/.default".to_string(),
         ];
         assert!(!svc.is_graph_scope_set(&mixed));
+    }
+
+    #[test]
+    fn every_scope_set_names_the_one_audience_its_token_is_for() {
+        let svc = EntraAuthService::new("c", "t");
+        for (scopes, resource) in [
+            (
+                svc.default_graph_read_scopes(),
+                "https://graph.microsoft.com",
+            ),
+            (
+                svc.default_graph_write_scopes(),
+                "https://graph.microsoft.com",
+            ),
+            (
+                svc.default_exchange_scopes(),
+                "https://outlook.office365.com",
+            ),
+            (
+                EntraAuthService::resource_default_scopes("https://management.azure.com/"),
+                "https://management.azure.com",
+            ),
+        ] {
+            assert_eq!(audience(&scopes), Some(resource), "{scopes:?}");
+        }
+        for none in [
+            vec![],
+            vec!["offline_access".to_string()],
+            vec!["User.Read".to_string()],
+            vec!["https://a.example/x".into(), "https://b.example/x".into()],
+        ] {
+            assert_eq!(audience(&none), None, "{none:?}");
+        }
     }
 
     #[test]

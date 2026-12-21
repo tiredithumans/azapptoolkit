@@ -391,8 +391,10 @@ workstation reuses the same client id and tenant id.
 2. On the Authentication blade, set **Allow public client flows** to
    **Yes**.
 3. Under **API permissions → Add a permission**, add the delegated
-   permissions from the [Permissions](#permissions) table below, then have an
-   admin click **Grant admin consent** for the tenant.
+   permissions the [Permissions](#permissions) table below marks as required,
+   plus the optional ones for the features you will use, then have an admin
+   click **Grant admin consent** for the tenant. A feature whose permission you
+   leave out asks for consent when someone first uses it.
 4. Copy the **Application (client) ID** and **Tenant ID** and hand them to
    azapptoolkit — see
    [Providing the client and tenant IDs](#providing-the-client-and-tenant-ids).
@@ -429,6 +431,8 @@ one-click **Grant consent** prompt.
 | Graph | `IdentityRiskyServicePrincipal.Read.All` | **Risky-service-principal** signal in the security audit (Identity Protection `atRisk`/`confirmedCompromised`; also needs Entra ID **Workload Identities premium**, and the audit skips the check without it) | Optional |
 | Graph | `Policy.ReadWrite.ApplicationConfiguration` + `Application.ReadWrite.All` (one token) | **Claims-mapping** policies — SAML attribute & claim customization in the SSO wizard and the enterprise-app SSO tab (assigning and listing a policy on a service principal needs both) | Optional |
 | Graph | `GroupMember.ReadWrite.All` + `Application.ReadWrite.All` | **Group memberships** — add/remove a service principal in security groups (the access model for group-gated APIs like Power BI / Fabric) | Optional |
+| Graph | `Policy.Read.All` + `Policy.ReadWrite.ConditionalAccess` (one token) | **Network lock** on the Conditional Access tab — create, turn on and remove the one Conditional Access policy that limits an app's sign-ins to named locations, and add an IP named location (also needs Entra **Workload ID Premium**, and the Conditional Access Administrator, Security Administrator or Global Administrator role). Asked for only when you use the lock | Optional |
+| Graph | `RoleManagement.ReadWrite.Directory` + `AdministrativeUnit.ReadWrite.All` + `Application.ReadWrite.All` + `AppRoleAssignment.ReadWrite.All` (one token) | **Admin units** in the Grant access wizard — limit an app's user, group or device writes to one admin unit by giving it an admin role there, create an admin unit by rule, and remove such a role. This also needs the Privileged Role Administrator or Global Administrator role, and with either the first of these can assign **any** Entra role. Asked for only when you do one of these; leave the first two out if nobody will | Optional |
 | Graph | `Synchronization.Read.All` | SCIM **provisioning** job status on enterprise apps (needs Entra ID **P1/P2**) | Optional |
 | Graph | `Sites.FullControl.All` | SharePoint **Sites.Selected** — list / grant / revoke a site's per-app permissions (SharePoint site access section on the Permissions tab) | Optional |
 | Office 365 Exchange Online | `Exchange.Manage` | **Exchange mailbox scoping** (RBAC for Applications) — confine an app's mailbox access to specific groups | Optional |

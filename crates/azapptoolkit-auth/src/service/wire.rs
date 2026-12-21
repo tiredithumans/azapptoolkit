@@ -218,6 +218,111 @@ fn decode_claims_challenge(b64: &str) -> Option<Vec<u8>> {
 /// (pinned by `cae_claims_advertise_cp1_and_merge_challenge`).
 const CP1_CLAIMS: &str = r#"{"access_token":{"xms_cc":{"values":["cp1"]}}}"#;
 
+/// The most JSON a [`ClaimsChallenge`] holds, merged ones included. A real one
+/// names a claim or two (`acrs`, `nbf`) or a list of policy ids: tens to a few
+/// hundred bytes. It travels percent-encoded, up to three times as long, in the
+/// `/authorize` URL, so a longer one is dropped rather than risk the whole
+/// step-up on a URL something truncates.
+const MAX_CLAIMS_CHALLENGE_BYTES: usize = 2 * 1024;
+
+/// What an unmet claims challenge asks of the next interactive request, beyond
+/// the client capability this app declares for itself: the claims a resource
+/// named in a `401 insufficient_claims`, or Entra in a `/token` rejection.
+///
+/// Untrusted input, kept in memory only and never logged: `Debug` prints no
+/// content, and there is no `Display`.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ClaimsChallenge(serde_json::Map<String, serde_json::Value>);
+
+impl std::fmt::Debug for ClaimsChallenge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClaimsChallenge(<not shown>)")
+    }
+}
+
+impl ClaimsChallenge {
+    /// The challenge in `json`: `None` when it is too long, is not a JSON
+    /// object (or its `access_token` is not one), or asks for nothing.
+    ///
+    /// `xms_cc` is dropped, so parsing a [`build_cae_claims`] parameter gives
+    /// back the challenge merged into it, and no challenge can switch a non-CAE
+    /// audience's token to CAE: the capability is this client's to declare.
+    pub(super) fn parse(json: &str) -> Option<Self> {
+        if json.len() > MAX_CLAIMS_CHALLENGE_BYTES {
+            return None;
+        }
+        let mut claims: serde_json::Map<_, _> = serde_json::from_str(json).ok()?;
+        if let Some(access_token) = claims.get_mut("access_token") {
+            let access_token = access_token.as_object_mut()?;
+            access_token.remove("xms_cc");
+            if access_token.is_empty() {
+                claims.remove("access_token");
+            }
+        }
+        // Measured again as it is sent: a number can be written out longer
+        // than it came (`1e9`).
+        let challenge = Self(claims);
+        (!challenge.0.is_empty() && challenge.fits()).then_some(challenge)
+    }
+
+    fn json(&self) -> String {
+        serde_json::Value::Object(self.0.clone()).to_string()
+    }
+
+    fn fits(&self) -> bool {
+        self.json().len() <= MAX_CLAIMS_CHALLENGE_BYTES
+    }
+
+    /// Both challenges in one. Where the two name the same claim, `later` wins;
+    /// where they are too long together, `later` alone is kept (it was parsed,
+    /// so it fits).
+    pub(super) fn merged_with(self, later: Self) -> Self {
+        use serde_json::{Value, map::Entry};
+        let mut merged = self;
+        for (member, claims) in later.0.clone() {
+            match merged.0.entry(member) {
+                Entry::Vacant(slot) => {
+                    slot.insert(claims);
+                }
+                Entry::Occupied(mut slot) => match (slot.get_mut(), claims) {
+                    (Value::Object(ours), Value::Object(theirs)) => ours.extend(theirs),
+                    (ours, theirs) => *ours = theirs,
+                },
+            }
+        }
+        if merged.fits() { merged } else { later }
+    }
+}
+
+/// The `claims` member of a `/token` rejection. Entra sends it with an
+/// `interaction_required` as a string holding the JSON (not base64, unlike a
+/// resource's challenge header), to be passed on to `/authorize`. Read apart
+/// from [`TokenErrorBody`], so an unusable one can neither change how the
+/// rejection is classified nor reach that type's `Debug`.
+pub(super) fn rejection_claims(body: &[u8]) -> Option<ClaimsChallenge> {
+    #[derive(Deserialize)]
+    struct Rejection {
+        claims: String,
+    }
+    let rejection: Rejection = serde_json::from_slice(body).ok()?;
+    ClaimsChallenge::parse(&rejection.claims)
+}
+
+/// The `claims` parameter of an interactive request: the `cp1` capability when
+/// `cae`, plus the `challenge` it has to meet. With no challenge it is
+/// [`build_cae_claims`]'s, or absent for a non-CAE audience.
+pub(super) fn interactive_claims(
+    cae: bool,
+    challenge: Option<&ClaimsChallenge>,
+) -> Option<Cow<'static, str>> {
+    match (cae, challenge) {
+        (true, None) => Some(build_cae_claims(None)),
+        (true, Some(challenge)) => Some(Cow::Owned(with_cp1(challenge.0.clone()))),
+        (false, None) => None,
+        (false, Some(challenge)) => Some(Cow::Owned(challenge.json())),
+    }
+}
+
 /// Builds the `claims` request parameter for a CAE-capable token. It always
 /// advertises the `cp1` client capability (`xms_cc`) so Microsoft Graph issues a
 /// CAE token; when a base64 `challenge` from a `401 insufficient_claims` is
@@ -226,19 +331,19 @@ const CP1_CLAIMS: &str = r#"{"access_token":{"xms_cc":{"values":["cp1"]}}}"#;
 /// challenge — every Graph token request but a challenge retry — it borrows
 /// [`CP1_CLAIMS`] instead of building the same JSON again.
 pub(super) fn build_cae_claims(challenge_b64: Option<&str>) -> Cow<'static, str> {
-    use serde_json::{Value, json};
-    let Some(mut claims) = challenge_b64
+    let Some(claims) = challenge_b64
         .and_then(decode_claims_challenge)
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .filter(Value::is_object)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
     else {
         return Cow::Borrowed(CP1_CLAIMS);
     };
+    Cow::Owned(with_cp1(claims))
+}
 
-    let root = claims
-        .as_object_mut()
-        .expect("claims initialized as an object");
-    let access_token = root.entry("access_token").or_insert_with(|| json!({}));
+/// `claims` with the `cp1` client capability added under `access_token`.
+fn with_cp1(mut claims: serde_json::Map<String, serde_json::Value>) -> String {
+    use serde_json::{Value, json};
+    let access_token = claims.entry("access_token").or_insert_with(|| json!({}));
     if !access_token.is_object() {
         *access_token = json!({});
     }
@@ -246,7 +351,7 @@ pub(super) fn build_cae_claims(challenge_b64: Option<&str>) -> Cow<'static, str>
         .as_object_mut()
         .expect("access_token is an object")
         .insert("xms_cc".into(), json!({ "values": ["cp1"] }));
-    Cow::Owned(claims.to_string())
+    Value::Object(claims).to_string()
 }
 
 #[derive(Debug, Default)]
@@ -609,5 +714,113 @@ mod claims_tests {
             serde_json::from_str(&build_cae_claims(Some(&challenge))).unwrap();
         assert_eq!(v["access_token"]["nbf"]["value"], "1700000000");
         assert_eq!(v["access_token"]["xms_cc"]["values"][0], "cp1");
+    }
+
+    const ACRS: &str = r#"{"access_token":{"acrs":{"essential":true,"value":"c1"}}}"#;
+
+    #[test]
+    fn a_challenge_is_what_is_asked_for_beyond_our_own_capability() {
+        // Parsing the parameter a silent grant sent gives the challenge back.
+        let sent = build_cae_claims(Some(&URL_SAFE_NO_PAD.encode(ACRS)));
+        assert_eq!(ClaimsChallenge::parse(&sent), ClaimsChallenge::parse(ACRS));
+        assert!(ClaimsChallenge::parse(ACRS).is_some());
+        // The capability alone is no challenge.
+        assert_eq!(ClaimsChallenge::parse(CP1_CLAIMS), None);
+    }
+
+    #[test]
+    fn a_challenge_is_a_bounded_json_object_or_nothing() {
+        for unusable in [
+            "",
+            "null",
+            "\"text\"",
+            "[]",
+            "{}",
+            "{\"access_token\":",
+            r#"{"access_token":null}"#,
+            r#"{"access_token":[]}"#,
+        ] {
+            assert_eq!(ClaimsChallenge::parse(unusable), None, "{unusable}");
+        }
+        let padded = |len: usize| {
+            let frame = r#"{"access_token":{"a":""}}"#;
+            frame.replace(r#""""#, &format!("\"{}\"", "x".repeat(len - frame.len())))
+        };
+        let longest = padded(MAX_CLAIMS_CHALLENGE_BYTES);
+        assert_eq!(longest.len(), MAX_CLAIMS_CHALLENGE_BYTES);
+        assert!(ClaimsChallenge::parse(&longest).is_some());
+        assert_eq!(
+            ClaimsChallenge::parse(&padded(MAX_CLAIMS_CHALLENGE_BYTES + 1)),
+            None
+        );
+        // Short as it came, too long as it would be sent.
+        let numbers = format!(r#"{{"access_token":{{"a":[{}1e9]}}}}"#, "1e9,".repeat(400));
+        assert!(numbers.len() < MAX_CLAIMS_CHALLENGE_BYTES);
+        assert_eq!(ClaimsChallenge::parse(&numbers), None);
+    }
+
+    /// The bound holds for what is sent, not for each half of it.
+    #[test]
+    fn a_merged_challenge_is_bounded_too() {
+        let of = |claim: &str, len: usize| {
+            let frame = format!(r#"{{"access_token":{{"{claim}":"%"}}}}"#);
+            let json = frame.replace('%', &"x".repeat(len + 1 - frame.len()));
+            assert_eq!(json.len(), len);
+            ClaimsChallenge::parse(&json).unwrap()
+        };
+        // Merging drops one `{"access_token":{` … `}}` and adds a comma.
+        let shared = r#"{"access_token":{}}"#.len() - 1;
+        let (earlier, later) = (
+            of("a", 1000),
+            of("b", MAX_CLAIMS_CHALLENGE_BYTES - 1000 + shared),
+        );
+        let fits = earlier.merged_with(later);
+        assert_eq!(fits.json().len(), MAX_CLAIMS_CHALLENGE_BYTES);
+        assert!(fits.json().contains(r#""a":"#) && fits.json().contains(r#""b":"#));
+
+        let (earlier, later) = (
+            of("a", 1001),
+            of("b", MAX_CLAIMS_CHALLENGE_BYTES - 1000 + shared),
+        );
+        assert_eq!(earlier.merged_with(later.clone()), later);
+    }
+
+    #[test]
+    fn a_challenge_never_shows_its_content() {
+        let challenge = ClaimsChallenge::parse(ACRS);
+        let shown = format!("{challenge:?}");
+        assert!(!shown.contains("acrs") && !shown.contains("c1"), "{shown}");
+    }
+
+    #[test]
+    fn merging_keeps_both_challenges_and_the_later_value() {
+        let parse = |json: &str| ClaimsChallenge::parse(json).unwrap();
+        let merged = parse(
+            r#"{"access_token":{"acrs":{"value":"c1"},"nbf":{"value":"1"}},"id_token":{"a":null}}"#,
+        )
+        .merged_with(parse(
+            r#"{"access_token":{"acrs":{"value":"c2"},"polids":{"values":["p"]}},"userinfo":{"b":null}}"#,
+        ));
+        assert_eq!(
+            merged,
+            parse(
+                r#"{"access_token":{"acrs":{"value":"c2"},"nbf":{"value":"1"},"polids":{"values":["p"]}},"id_token":{"a":null},"userinfo":{"b":null}}"#
+            )
+        );
+    }
+
+    #[test]
+    fn interactive_claims_follow_the_audience_and_the_challenge() {
+        let challenge = ClaimsChallenge::parse(ACRS);
+        assert_eq!(interactive_claims(false, None), None);
+        assert_eq!(interactive_claims(true, None).as_deref(), Some(CP1_CLAIMS));
+        assert_eq!(
+            interactive_claims(false, challenge.as_ref()).as_deref(),
+            Some(ACRS)
+        );
+        assert_eq!(
+            interactive_claims(true, challenge.as_ref()),
+            Some(build_cae_claims(Some(&URL_SAFE_NO_PAD.encode(ACRS))))
+        );
     }
 }

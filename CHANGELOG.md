@@ -6,6 +6,10 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+### Fixed
+
+- Verify identity now satisfies a Conditional Access policy set on a single action, instead of asking again each time.
+
 ## [0.38.0] - 2026-12-16
 
 ### Added
