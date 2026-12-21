@@ -314,8 +314,11 @@ Two kinds vary the pattern:
   `unused`) are post-pass facts. Safe because it's reversible: the handler
   (`remediate_disable_sign_in`) re-resolves the SP from the live application and sets
   `accountEnabled: false`; the enterprise app's Overview toggle re-enables. SP-only unused rows
-  don't get it (their Open lands on the enterprise/MI detail, which has the toggle) — SP-only
-  *risky* rows do, since that finding is about live abuse, not staleness.
+  don't get it (an enterprise app's Open lands on the detail that has the toggle) — SP-only
+  *risky* rows do, since that finding is about live abuse, not staleness. Theirs calls
+  `set_enterprise_app_account_enabled` on the row's own SP: there is no application to start from.
+  A risky managed identity gets no Fix and different advice (Microsoft: it can't be disabled like an
+  app; remove its Azure role assignments and federated credentials, or detach it).
 
 ## Redundant application permissions (Rule 18)
 
