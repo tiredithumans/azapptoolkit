@@ -577,16 +577,17 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   One declaration stays on purpose: the Exchange-scoped path strips the org-wide grant and keeps the
   permission declared, which is how the Permissions tab and the audit see the scoped access. So a
   mailbox permission already gone is first looked up in Exchange (`held_in_exchange`): still given
-  there, it stays declared and only its tag clears (`kept_in_exchange`); Exchange unreadable, or a
-  permission on either mailbox resource whose name can't be read, both stay, with a warning naming
-  it. Exchange's error rides the result only when the session is dead, and never over a Graph one. A
-  mailbox grant revoked in this same run is undeclared without asking Exchange: asking would block an
-  operator without Exchange access from an undeclare that needs none. A grant created after its date had passed is a re-grant, kept
-  (`regranted`); a pair no longer past its date is left alone (`unchanged`); a pair whose
-  resource didn't resolve while some assignment still holds its role is never called gone — it
-  keeps its tag and is reported failed with a warning (`unresolved`); a revoke refused, or whose
-  outcome Graph never reported, keeps its tag and its declaration, and its error rides
-  `RevokeExpiredResult.error`, stopping on a re-auth-fatal code.
+  there, it stays declared and only its tag clears (`kept_in_exchange`; the toast says that "Grant
+  admin consent" would now grant it org-wide, undated); Exchange unreadable, or a permission on
+  either mailbox resource whose name can't be read, both stay, with a warning naming it. Exchange's
+  error rides the result only when the session is dead, and never over a Graph one. A mailbox grant
+  revoked in this same run is undeclared without asking Exchange: asking would block an operator
+  without Exchange access from an undeclare that needs none. A grant created after its date had
+  passed is a re-grant, kept (`regranted`); a pair no longer past its date is left alone
+  (`unchanged`); a pair whose resource didn't resolve while some assignment still holds its role is
+  never called gone — it keeps its tag and is reported failed with a warning (`unresolved`); a
+  revoke refused, or whose outcome Graph never reported, keeps its tag and its declaration, and its
+  error rides `RevokeExpiredResult.error`, stopping on a re-auth-fatal code.
   Anything unfinished keeps the row's Fix and an error toast.
 
 ## Admin-unit scoping (C1)

@@ -464,7 +464,8 @@ fn revoke_expired_report(r: &RevokeExpiredResult) -> (String, bool) {
     }
     if !r.kept_in_exchange.is_empty() {
         parts.push(format!(
-            "Exchange still gives the app this access, so kept in its API permissions: {}{}.",
+            "Exchange still gives the app this access, so kept in its API permissions: {}{}. \
+             \"Grant admin consent\" would give it back for every mailbox, with no expiry date.",
             r.kept_in_exchange.join(", "),
             cleared(" (old expiry cleared)")
         ));
@@ -584,7 +585,7 @@ fn RevokeExpiredGrantsAction(
             <ConfirmDialog
                 open=Signal::derive(move || open.get())
                 title="Revoke expired grants?"
-                body="Revokes these application permissions now: their expiry dates have passed. On an app registration they're also removed from its API permissions. To keep one, cancel and set a new expiry on the Permissions tab instead."
+                body="Revokes these application permissions now: their expiry dates have passed. On an app registration they're also removed from its API permissions, unless Exchange still gives the app that mailbox access. To keep one, cancel and set a new expiry on the Permissions tab instead."
                 subject=subject
                 confirm_label="Revoke"
                 busy=Signal::derive(move || busy.get())
@@ -1013,6 +1014,13 @@ mod tests {
         );
         assert!(
             msg.contains("kept in its API permissions: Mail.Read (old expiry cleared)."),
+            "{msg}"
+        );
+        // Kept declared, so the portal's button can undo the Exchange limit.
+        assert!(
+            msg.contains(
+                "\"Grant admin consent\" would give it back for every mailbox, with no expiry date."
+            ),
             "{msg}"
         );
 

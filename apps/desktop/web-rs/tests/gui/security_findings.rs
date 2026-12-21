@@ -1240,6 +1240,10 @@ async fn expired_grants_group_offers_revoke_with_a_named_confirm() {
             .as_deref(),
         Some("Chat Archiver: Chat.Read.All")
     );
+    assert!(
+        ts::body_contains("unless Exchange still gives the app that mailbox access"),
+        "the confirm must not promise to undeclare what Exchange still gives"
+    );
     ts::click_button_labelled("Revoke");
     ts::wait_for(|| ts::call_count("remediate_revoke_expired_grants") == 1).await;
     let args = ts::last_call("remediate_revoke_expired_grants")
