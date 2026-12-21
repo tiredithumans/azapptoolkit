@@ -1152,9 +1152,10 @@ pub fn disable_sign_in_remediation() -> RemediationAction {
 /// item to High; with any other finding it crosses to Critical — deliberate:
 /// a vendor-confirmed compromise is the one signal that can mean live abuse.
 /// When the SP is still enabled it carries the [`RemediationKind::DisableSignIn`]
-/// one-click fix (reuses the unused-app handler; the report's own advice is
-/// "disable while investigating"). A dedupe guard keeps the unused post-pass
-/// from stacking a second identical Fix on the same row.
+/// one-click fix: an app registration's row goes through the unused-app handler,
+/// a row without a registration disables its own service principal. A dedupe
+/// guard keeps the unused post-pass from stacking a second identical Fix on the
+/// same row.
 ///
 /// A managed identity gets other advice and no Fix: Microsoft says it can't be
 /// disabled like an app; its Azure role assignments go, a user-assigned one can

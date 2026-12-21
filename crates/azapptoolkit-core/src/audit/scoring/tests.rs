@@ -2929,8 +2929,8 @@ fn risky_flag_offers_disable_sign_in_only_while_enabled_and_once() {
     assert_eq!(fixes, 1, "{:?}", item.remediations);
 }
 
-/// Microsoft: a managed identity can't be disabled like an app. The row must
-/// not offer a Fix that would fail, and has to say what works instead.
+/// Microsoft: a managed identity can't be disabled like an app. So the row
+/// offers no Disable sign-in, and has to say what works instead.
 #[test]
 fn a_risky_managed_identity_is_told_to_lose_its_access_not_its_sign_in() {
     let risky = |kind: &str| {
