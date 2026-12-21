@@ -13,6 +13,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - Restore no longer reports admin consent as re-granted when some was refused, and lists the app for follow-up.
 - The restore report no longer says an app had no service principal in the backup when creating it failed.
 - Downgrading a permission no longer puts its expiry date on a narrower permission the app already had.
+- Running "Revoke expired grants" again now finishes removing them from API permissions if the first try couldn't.
 
 ### Security
 

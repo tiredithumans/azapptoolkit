@@ -563,15 +563,21 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   (`UnscopableGrant.expires_on`) for the checklist.
 - **The Fix** (`remediate_revoke_expired_grants`, click-confirm naming the app and grants) acts
   only on the pairs the confirm named (`AuditItem.expired_grants`), re-reading the tags and held
-  assignments live. It revokes each still-held grant past its date and removes those declarations
-  from an app registration's manifest in one PATCH (so the portal's "Grant admin consent" can't
-  quietly restore them); if that PATCH fails their tags stay and the next audit lists them again.
-  A grant already gone only has its tag cleared — its declaration may be deliberate (the
-  Exchange-scoped path keeps one); a grant created after its date had passed is a re-grant, kept
+  assignments live. It revokes each still-held grant past its date. Every one no longer held —
+  revoked now, answered 404 (a replayed delete that had landed), or gone already (an earlier run's
+  revoke whose PATCH failed) — leaves an app registration's manifest in one PATCH (so the portal's
+  "Grant admin consent" can't quietly restore it), and its tag clears only once that PATCH landed or
+  nothing was declared. If the PATCH fails the tags stay, and the Fix, run again, finishes the job.
+  One declaration stays on purpose: the Exchange-scoped path strips the org-wide grant and keeps the
+  permission declared, which is how the Permissions tab and the audit see the scoped access. So a
+  mailbox permission already gone is first looked up in Exchange (`held_in_exchange`): still given
+  there, it stays declared and only its tag clears (`kept_in_exchange`); Exchange unreadable, both
+  stay, with a warning. A grant created after its date had passed is a re-grant, kept
   (`regranted`); a pair no longer past its date is left alone (`unchanged`); a pair whose
   resource didn't resolve while some assignment still holds its role is never called gone — it
-  keeps its tag and is reported failed with a warning (`unresolved`); a refused revoke
-  keeps its tag and its error rides `RevokeExpiredResult.error`, stopping on a re-auth-fatal code.
+  keeps its tag and is reported failed with a warning (`unresolved`); a revoke refused, or whose
+  outcome Graph never reported, keeps its tag and its declaration, and its error rides
+  `RevokeExpiredResult.error`, stopping on a re-auth-fatal code.
   Anything unfinished keeps the row's Fix and an error toast.
 
 ## Admin-unit scoping (C1)

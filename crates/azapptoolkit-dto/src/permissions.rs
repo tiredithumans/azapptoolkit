@@ -165,9 +165,15 @@ pub struct GrantRef {
 pub struct RevokeExpiredResult {
     /// Revoked now.
     pub revoked: Vec<String>,
-    /// No longer held (revoked by hand, or the resource is gone): only the
-    /// expiry was cleared (and, on an app registration, the declaration).
+    /// No longer held (revoked by hand or by an earlier run, or the resource
+    /// is gone): on an app registration the declaration goes, then the expiry.
+    /// `warnings` says when either stayed.
     pub already_gone: Vec<String>,
+    /// No longer held, but Exchange still gives the app the permission (its
+    /// mailbox access was limited there): kept declared, and only the stale
+    /// expiry cleared.
+    #[serde(default)]
+    pub kept_in_exchange: Vec<String>,
     /// Granted again after its expiry date had passed, so not the grant the
     /// date was set for: kept, and only the stale expiry cleared.
     #[serde(default)]
