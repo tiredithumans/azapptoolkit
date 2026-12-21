@@ -496,7 +496,8 @@ the view from the start of the call until the operator dismisses the value:
   in the app, a secret created in a pane would put an unrelated dialog, left open on another page,
   on top of it.
 - **For the whole app** every hold joins `TenantScopedUi::one_time_holds`, which the update dialog
-  warns on.
+  warns on and Sign Out asks about: a pane parked in the dock behind another page still holds its
+  value.
 - **A reply that lands after its view is gone anyway**, on the same tenant, raises a sticky toast
   naming the app and the credential to remove. Its words (`Minted`) are fixed before the call from
   what the operator typed, so the value cannot reach it. After a tenant switch or a sign-out
@@ -528,10 +529,10 @@ footgun, with the reset enforced **by structure, not vigilance**:
   `audit_severity`, the Findings pane's `audit_expanded_group`); the two lists' creation-date
   ranges (`apps_created_*` / `enterprise_created_*`); both bulk selections
   (`selected_app_ids`, `selected_audit_ids`); the pending deep-link tabs; the shell dialog
-  flags (`cache_open` / `create_open` / `sso_wizard_open`); `dr_unsaved_secrets`, which the
-  DR view's `RestoreCard` keeps set while a restore runs or its report holds unsaved secret values,
-  so the shell's Sign Out confirms first (see backup-and-restore.md); and `one_time_holds` (see
-  "One-time values").
+  flags (`cache_open` / `create_open` / `sso_wizard_open`); and the two the shell's Sign Out
+  confirms on, because it would discard one-time values: `dr_unsaved_secrets`, which the DR view's
+  `RestoreCard` keeps set while a restore runs or its report holds unsaved secret values (see
+  backup-and-restore.md), and `one_time_holds` (see "One-time values").
 - **Who seeds it** — Global Search seeds the list search; the Home dashboard's clickable metrics
   seed the facet via `open_enterprise_with_facet` / `open_managed_identities_with_facet` /
   `open_posture_with_facet` / `open_credentials_with_facet` before navigating.

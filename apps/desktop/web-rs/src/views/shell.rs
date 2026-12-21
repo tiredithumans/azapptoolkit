@@ -103,7 +103,13 @@ pub fn AppShell(children: Children) -> impl IntoView {
         }
     };
     let on_sign_out = move |_| {
-        if session.tenant_ui.dr_unsaved_secrets.get_untracked() {
+        // Both are one-time values the sign-out would drop: a restore's, and one
+        // a pane or a dialog is creating or still shows, perhaps parked in the
+        // dock behind another page.
+        let ui = session.tenant_ui;
+        if ui.dr_unsaved_secrets.get_untracked()
+            || ui.one_time_holds.with_untracked(|h| !h.is_empty())
+        {
             confirm_sign_out.set(true);
         } else {
             sign_out();
@@ -615,7 +621,7 @@ pub fn AppShell(children: Children) -> impl IntoView {
             <ConfirmDialog
                 open=confirm_sign_out
                 title="Sign out?"
-                body="A restore is running or its report holds one-time secret values you haven't saved. Signing out discards them. Sign out anyway?"
+                body="A restore is running, or a one-time secret or private key is still being created or hasn't been saved. Signing out discards them. Sign out anyway?"
                 confirm_label="Sign out anyway"
                 cancel_label="Stay signed in"
                 on_confirm=Callback::new(move |()| {

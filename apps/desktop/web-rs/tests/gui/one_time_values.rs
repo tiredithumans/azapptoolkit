@@ -5,7 +5,8 @@
 //!
 //! - a detail reload already in flight when the operator presses Create keeps
 //!   the tab, whether it lands during the call or during the reveal;
-//! - closing the item asks first, in words that fit a secret;
+//! - closing the item asks first, in words that fit a secret, and so does
+//!   signing out;
 //! - a page change keeps the SSO wizard up while it holds one, and no other
 //!   dialog for a value held elsewhere;
 //! - a reply that lands after its view closed anyway says which credential to
@@ -229,6 +230,76 @@ async fn a_secret_that_lands_after_its_item_closed_says_what_to_remove() {
     assert!(!ts::body_contains(VALUE), "the value must not be shown");
     let parked = ls_get("azapptoolkit:workspace:test-tenant").unwrap_or_default();
     assert!(!parked.contains(VALUE), "nor parked: {parked}");
+}
+
+async fn press_sign_out() {
+    ts::wait_until("the account menu", || {
+        ts::query(".shell__tenant-chip").is_some()
+    })
+    .await;
+    ts::click(".shell__tenant-chip");
+    ts::wait_until("Sign out", || {
+        ts::query(".shell__account-item--signout").is_some()
+    })
+    .await;
+    ts::click(".shell__account-item--signout");
+}
+
+/// Sign Out unmounts every pane, a parked one's reveal included, so it asks
+/// first; with the value put away it does not.
+#[wasm_bindgen_test]
+async fn signing_out_over_a_parked_secret_asks_first() {
+    let m = open_credentials().await;
+    ts::mock_ok("add_password", &new_secret());
+    ts::mock_ok("sign_out", &());
+    create_secret().await;
+    ts::wait_until("the reveal", || ts::body_contains(VALUE)).await;
+    // Another page: the pane, and the secret in it, stay in the dock.
+    m.session.set_view(ActiveView::Security);
+
+    press_sign_out().await;
+    ts::wait_until("the question", || {
+        ts::body_contains("Signing out discards them")
+    })
+    .await;
+    assert_eq!(
+        ts::call_count("sign_out"),
+        0,
+        "signed out before the answer"
+    );
+    ts::click_button_labelled("Stay signed in");
+    ts::wait_until("the question gone", || {
+        !ts::has_button_labelled("Stay signed in")
+    })
+    .await;
+    assert!(ts::body_contains(VALUE), "staying keeps the value");
+
+    ts::click_button_labelled_in(".modal", "Done");
+    ts::wait_until("the hold released", || !m.session.holds_one_time_value()).await;
+    press_sign_out().await;
+    ts::wait_until("signed out", || ts::call_count("sign_out") == 1).await;
+}
+
+/// A create still running is a value too: its reply would land on nobody.
+#[wasm_bindgen_test]
+async fn signing_out_while_a_secret_is_created_asks_first() {
+    let _m = open_credentials().await;
+    ts::mock_pending("add_password");
+    ts::mock_ok("sign_out", &());
+    create_secret().await;
+
+    press_sign_out().await;
+    ts::wait_until("the question", || {
+        ts::body_contains("Signing out discards them")
+    })
+    .await;
+    assert_eq!(
+        ts::call_count("sign_out"),
+        0,
+        "signed out before the answer"
+    );
+    ts::click_button_labelled("Sign out anyway");
+    ts::wait_until("signed out", || ts::call_count("sign_out") == 1).await;
 }
 
 /// The `n`th field of `selector` in the open dialog.
