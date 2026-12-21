@@ -391,8 +391,10 @@ workstation reuses the same client id and tenant id.
 2. On the Authentication blade, set **Allow public client flows** to
    **Yes**.
 3. Under **API permissions → Add a permission**, add the delegated
-   permissions from the [Permissions](#permissions) table below, then have an
-   admin click **Grant admin consent** for the tenant.
+   permissions the [Permissions](#permissions) table below marks as required,
+   plus the optional ones for the features you will use, then have an admin
+   click **Grant admin consent** for the tenant. A feature whose permission you
+   leave out asks for consent when someone first uses it.
 4. Copy the **Application (client) ID** and **Tenant ID** and hand them to
    azapptoolkit — see
    [Providing the client and tenant IDs](#providing-the-client-and-tenant-ids).
