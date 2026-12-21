@@ -21,7 +21,7 @@ use crate::components::update_splash::UpdateSplash;
 use crate::hooks::use_escape::use_escape;
 use crate::hooks::use_menu_keynav::use_menu_keynav;
 use crate::hooks::use_shortcuts::use_shortcuts;
-use crate::state::{ActiveView, PendingClose, use_session};
+use crate::state::{ActiveView, PendingClose, Unsaved, use_session};
 use crate::views::dialogs::confirm_dialog::ConfirmDialog;
 use crate::views::dialogs::{
     cache_diagnostics_dialog::CacheDiagnosticsDialog, create_app_dialog::CreateAppDialog,
@@ -283,6 +283,23 @@ pub fn AppShell(children: Children) -> impl IntoView {
             </button>
         }
     };
+
+    // Names what the close waiting on `pending_close` would close.
+    let closing_subject = Signal::derive(move || match session.pending_close.get() {
+        Some(PendingClose::One(id)) => session
+            .open_items
+            .with(|l| l.iter().find(|it| it.id == id).map(|it| it.title.clone()))
+            .unwrap_or_default(),
+        Some(PendingClose::All) => "All open items".to_string(),
+        None => String::new(),
+    });
+    // Which of the two close questions to ask. Latched while one is up, so a
+    // create that fails meanwhile does not swap the dialog under the pointer.
+    let closing_loses_value = Memo::new(move |asked: Option<&bool>| {
+        session.pending_close.with(Option::is_some)
+            && (asked.copied().unwrap_or(false)
+                || session.pending_close_loses() == Some(Unsaved::OneTimeValue))
+    });
 
     view! {
         <div class="shell">
@@ -607,21 +624,28 @@ pub fn AppShell(children: Children) -> impl IntoView {
             />
             // The one "discard unsaved edits?" prompt for the open-items working
             // set — every operator close (chip ×, Close all, Cmd/Ctrl-W) parks
-            // here when a pane is dirty (`Session::request_close_item`).
+            // here when a pane is dirty (`Session::request_close_item`). Two
+            // dialogs, one question: `ConfirmDialog`'s words are fixed, and what
+            // a one-time secret costs is not "edits".
             <ConfirmDialog
-                open=Signal::derive(move || session.pending_close.with(Option::is_some))
+                open=Signal::derive(move || {
+                    session.pending_close.with(Option::is_some) && !closing_loses_value.get()
+                })
                 title="Discard unsaved changes?"
                 body="This item has edits that were not saved. Closing it discards them."
-                subject=Signal::derive(move || match session.pending_close.get() {
-                    Some(PendingClose::One(id)) => session
-                        .open_items
-                        .with(|l| l.iter().find(|it| it.id == id).map(|it| it.title.clone()))
-                        .unwrap_or_default(),
-                    Some(PendingClose::All) => "All open items".to_string(),
-                    None => String::new(),
-                })
+                subject=closing_subject
                 confirm_label="Discard and close"
                 cancel_label="Keep editing"
+                on_confirm=Callback::new(move |()| session.confirm_pending_close())
+                on_close=Callback::new(move |()| session.pending_close.set(None))
+            />
+            <ConfirmDialog
+                open=closing_loses_value
+                title="Close and lose this secret?"
+                body="A secret or private key that can be shown only once is on screen here, or is still being created. Closing loses it for good, and the credential stays active on the app until you remove it."
+                subject=closing_subject
+                confirm_label="Close and lose it"
+                cancel_label="Keep open"
                 on_confirm=Callback::new(move |()| session.confirm_pending_close())
                 on_close=Callback::new(move |()| session.pending_close.set(None))
             />
@@ -639,6 +663,12 @@ pub fn AppShell(children: Children) -> impl IntoView {
 /// only things that genuinely differ are the view a dialog mounts under, the
 /// flag that opens it, and the element itself — so those are the only things
 /// left at the call site.
+///
+/// Leaving the view unmounts the dialog, except while it holds a one-time value
+/// (the SSO wizard's client secret, on screen or being created): a toast's
+/// "View" sits above the dialog and navigates, and would take the only copy with
+/// it. Such a dialog then stays up until it is closed, so a create that fails
+/// after the page was left still shows why.
 fn tool_dialog<V>(
     mount_on: ActiveView,
     flag: RwSignal<bool>,
@@ -647,9 +677,15 @@ fn tool_dialog<V>(
 where
     V: IntoView + 'static,
 {
-    let view = use_session().view;
+    let session = use_session();
+    let view = session.view;
+    let kept = Memo::new(move |was: Option<&bool>| {
+        flag.get()
+            && (was.copied().unwrap_or(false)
+                || (view.get() != mount_on && session.holds_one_time_value()))
+    });
     view! {
-        <Show when=move || view.get() == mount_on>
+        <Show when=move || view.get() == mount_on || kept.get()>
             {move || {
                 if !flag.get() {
                     return ().into_any();

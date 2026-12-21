@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use azapptoolkit_core::audit::{EXPIRY_WARNING_DAYS as WARN_DAYS, credential_over_cap, is_expired};
+use azapptoolkit_core::models::PasswordCredential;
 use azapptoolkit_dto::credentials::{
     CredentialUsageDto, DEFAULT_CERT_LIFETIME_DAYS, DEFAULT_SECRET_LIFETIME_DAYS,
     MAX_CERT_LIFETIME_DAYS as MAX_CERT_VALIDITY_DAYS, MAX_SECRET_LIFETIME_DAYS,
@@ -25,6 +26,7 @@ use crate::components::ui::{
     DateInput, Field, FormError, Input, Select, Spinner,
 };
 use crate::components::vault_picker::VaultPicker;
+use crate::hooks::one_time::{Minted, use_one_time_value};
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;
 use crate::util::{
@@ -365,9 +367,11 @@ pub fn CredentialsTab(
     // via `run_with` + `fail_into` (the recovery lever, then the text). The
     // per-row Removes also track WHICH key is in flight (`removing` /
     // `removing_cert`, for the row's spinner) beside their handle's busy.
-    let cmd_create = use_command();
     let error: RwSignal<Option<String>> = RwSignal::new(None);
-    let revealed: RwSignal<Option<String>> = RwSignal::new(None);
+    // The two calls whose reply carries a value Entra returns once. Each holds
+    // this tab from the call until its reveal is dismissed (`hooks::one_time`).
+    let new_secret = use_one_time_value::<PasswordCredential>();
+    let new_cert = use_one_time_value::<GeneratedCertificateResult>();
     let cmd_remove_secret = use_command();
     let removing: RwSignal<Option<String>> = RwSignal::new(None);
     let cert_open = RwSignal::new(false);
@@ -494,8 +498,6 @@ pub fn CredentialsTab(
     let gencert_subject =
         RwSignal::new(detail.with_untracked(|d| d.application.display_name.clone()));
     let gencert_validity = RwSignal::new(DEFAULT_CERT_LIFETIME_DAYS.to_string());
-    let cmd_gencert = use_command();
-    let gencert_result: RwSignal<Option<GeneratedCertificateResult>> = RwSignal::new(None);
     // Reported inside the reveal, not through the shared `error` banner (which
     // renders in the tab body, behind the modal backdrop) and not through a
     // toast (whose stacking above a modal is not something to bet a one-time
@@ -534,24 +536,24 @@ pub fn CredentialsTab(
             }
         };
         let on_changed_cb = on_changed;
-        cmd_create.run_with(
-            move |cred: azapptoolkit_core::models::PasswordCredential| {
+        new_secret.mint(
+            Minted::client_secret(dn.trim(), app_name.get_untracked()),
+            move |cred: PasswordCredential| {
                 add_open.set(false);
-                // Defer the detail reload until the reveal dialog is dismissed: the
-                // reload re-runs the resource this whole subtree (incl. our local
-                // `revealed` signal) is built from, which would tear the dialog down
-                // before the user can copy the one-time secret value.
-                match cred.secret_text {
-                    Some(text) => revealed.set(Some(text)),
-                    None => {
-                        on_changed_cb.try_run(());
-                    }
+                // Defer the detail reload until the reveal is dismissed: this
+                // tab is what a reload it asked for rebuilds, and the value is
+                // on screen in it. (A reload something else asked for keeps the
+                // tab while `new_secret` holds it.)
+                if cred.secret_text.is_some() {
+                    new_secret.show(cred);
+                } else {
+                    on_changed_cb.try_run(());
                 }
             },
             {
                 // A secret Graph may have minted despite the error: reload to
                 // show it (see the rotate handler), the error on a toast.
-                let fail = cmd_create.fail_into(error);
+                let fail = new_secret.fail_into(error);
                 move |e: azapptoolkit_dto::UiError| {
                     if e.names_leftover_secret() {
                         add_open.set(false);
@@ -794,18 +796,17 @@ pub fn CredentialsTab(
                 return;
             }
         };
-        cmd_gencert.run_with(
+        new_cert.mint(
+            Minted::certificate(subject.clone(), app_name.get_untracked()),
             move |r| {
                 gencert_open.set(false);
                 // Defer the detail reload until the reveal is dismissed — same
-                // reason as `create_secret` above. The reload re-runs the
-                // resource this whole subtree (incl. `gencert_result`) is built
-                // from, so calling it here tore the modal down before it
-                // painted: the operator saw the dialog promise a one-time
-                // private key and then never got one.
-                gencert_result.set(Some(r));
+                // reason as `create_secret` above. Asking for it here once tore
+                // the modal down before it painted: the operator saw the dialog
+                // promise a one-time private key and then never got one.
+                new_cert.show(r);
             },
-            cmd_gencert.fail_into(error),
+            new_cert.fail_into(error),
             move |tenant_id| {
                 let input = GenerateCertificateInput {
                     object_id: id,
@@ -823,7 +824,7 @@ pub fn CredentialsTab(
     // half of the new certificate is already on the app, so the list behind the
     // modal is stale until this runs.
     let dismiss_gencert = Callback::new(move |()| {
-        gencert_result.set(None);
+        new_cert.dismiss();
         pfx_saved.set(None);
         pfx_error.set(None);
         pk_copy.set(None);
@@ -1131,7 +1132,7 @@ pub fn CredentialsTab(
             <ModalShell
                 open=Signal::derive(move || add_open.get())
                 title="New client secret"
-                busy=Signal::derive(move || cmd_create.busy.get())
+                busy=Signal::derive(move || new_secret.busy.get())
                 on_close=Callback::new(move |()| add_open.set(false))
             >
                 // Failures from this dialog's action land here, not only in the
@@ -1202,17 +1203,17 @@ pub fn CredentialsTab(
                     <Button
                         appearance=Signal::derive(|| ButtonAppearance::Secondary)
                         on_click=Box::new(move |_| add_open.set(false))
-                        disabled=Signal::derive(move || cmd_create.busy.get())
+                        disabled=Signal::derive(move || new_secret.busy.get())
                     >
                         "Cancel"
                     </Button>
                     <Button
                         appearance=Signal::derive(|| ButtonAppearance::Primary)
                         on_click=Box::new(create_secret)
-                        disabled=Signal::derive(move || cmd_create.busy.get())
+                        disabled=Signal::derive(move || new_secret.busy.get())
                     >
                         {move || {
-                            if cmd_create.busy.get() {
+                            if new_secret.busy.get() {
                                 view! { <Spinner /> }
                                     .into_any()
                             } else {
@@ -1223,14 +1224,15 @@ pub fn CredentialsTab(
                 </div>
             </ModalShell>
             {move || {
-                revealed
+                new_secret
                     .get()
+                    .and_then(|cred| cred.secret_text)
                     .map(|secret| {
                         view! {
                             <SecretRevealDialog
                                 secret_text=secret
                                 on_close=Callback::new(move |()| {
-                                    revealed.set(None);
+                                    new_secret.dismiss();
                                     on_changed.run(());
                                 })
                             />
@@ -1240,7 +1242,7 @@ pub fn CredentialsTab(
             <ModalShell
                 open=Signal::derive(move || gencert_open.get())
                 title="Generate self-signed certificate"
-                busy=Signal::derive(move || cmd_gencert.busy.get())
+                busy=Signal::derive(move || new_cert.busy.get())
                 on_close=Callback::new(move |()| gencert_open.set(false))
             >
                 // Failures from this dialog's action land here, not only in the
@@ -1261,17 +1263,17 @@ pub fn CredentialsTab(
                     <Button
                         appearance=Signal::derive(|| ButtonAppearance::Secondary)
                         on_click=Box::new(move |_| gencert_open.set(false))
-                        disabled=Signal::derive(move || cmd_gencert.busy.get())
+                        disabled=Signal::derive(move || new_cert.busy.get())
                     >
                         "Cancel"
                     </Button>
                     <Button
                         appearance=Signal::derive(|| ButtonAppearance::Primary)
                         on_click=Box::new(do_generate_cert)
-                        disabled=Signal::derive(move || cmd_gencert.busy.get())
+                        disabled=Signal::derive(move || new_cert.busy.get())
                     >
                         {move || {
-                            if cmd_gencert.busy.get() {
+                            if new_cert.busy.get() {
                                 view! { <Spinner /> }
                                     .into_any()
                             } else {
@@ -1282,7 +1284,7 @@ pub fn CredentialsTab(
                 </div>
             </ModalShell>
             <ModalShell
-                open=Signal::derive(move || gencert_result.with(|r| r.is_some()))
+                open=Signal::derive(move || new_cert.is_shown())
                 title="Certificate generated"
                 on_close=dismiss_gencert
                 wide=true
@@ -1292,7 +1294,7 @@ pub fn CredentialsTab(
                 close_on_escape=false
             >
             {move || {
-                gencert_result
+                new_cert
                     .get()
                     .map(|r| {
                         let pk = r.private_key_pem.clone();

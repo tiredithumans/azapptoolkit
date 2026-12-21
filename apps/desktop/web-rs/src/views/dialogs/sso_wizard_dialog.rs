@@ -27,6 +27,7 @@ use crate::components::sso_summary::{OidcSummaryView, SamlSummaryView};
 use crate::components::ui::{
     Button, ButtonAppearance, Callout, Field, FormError, Input, Select, Spinner, Textarea,
 };
+use crate::hooks::one_time::{Minted, use_one_time_value};
 use crate::state::use_session;
 
 /// Splits a textarea (one URL per line) into a trimmed, non-empty Vec.
@@ -98,15 +99,17 @@ pub fn SsoWizardDialog(
     let needs_consent = RwSignal::new(false);
     // Created summaries (one is set depending on protocol).
     let saml_result: RwSignal<Option<SamlSsoSummary>> = RwSignal::new(None);
-    let oidc_result: RwSignal<Option<OidcSsoSummary>> = RwSignal::new(None);
+    // Its own handle: the OIDC summary carries the client secret, which Entra
+    // returns once, so the wizard is held until it is closed from there.
+    let oidc = use_one_time_value::<OidcSsoSummary>();
+    let working = Signal::derive(move || busy.get() || oidc.busy.get());
 
     // Escape closes the wizard — but not on the final step of an OIDC create:
     // it shows the client secret once ("can never be retrieved again"), and a
     // reflex Escape there threw it away — the hazard SecretReveal and
     // `close_on_escape=false` exist for. The explicit Done button remains.
-    let close_on_escape = Signal::derive(move || {
-        !oidc_result.with(|r| r.as_ref().is_some_and(|s| s.client_secret.is_some()))
-    });
+    let close_on_escape =
+        Signal::derive(move || !oidc.get().is_some_and(|s| s.client_secret.is_some()));
 
     // Seed the SAML notification emails from the tenant default. One-shot at
     // construction: the shell mounts this dialog only while it is open, so each
@@ -138,13 +141,12 @@ pub fn SsoWizardDialog(
     let run_create = move || {
         // Reached after an await on the consent-retry path, when the dialog
         // may be disposed: reading a disposed signal panics, so check first.
-        if busy.is_disposed() || busy.get_untracked() {
+        if busy.is_disposed() || working.get_untracked() {
             return;
         }
         let Some(t) = session.active_tenant.get_untracked() else {
             return;
         };
-        busy.set(true);
         error.set(None);
         needs_consent.set(false);
         let is_saml = protocol.get_untracked() == "saml";
@@ -161,11 +163,8 @@ pub fn SsoWizardDialog(
         };
         if let Some(problem) = lifetime {
             error.set(Some(problem));
-            busy.set(false);
             return;
         }
-        let tenant_id = t.tenant_id.clone();
-
         if is_saml {
             // Validate notification emails up front (same rule as the backend's
             // `set_notification_emails`) so the create flow — where the step is
@@ -176,12 +175,10 @@ pub fn SsoWizardDialog(
                 error.set(Some(
                     "Entra allows at most 5 notification email addresses.".to_string(),
                 ));
-                busy.set(false);
                 return;
             }
             if let Some(bad) = emails.iter().find(|e| !e.contains('@')) {
                 error.set(Some(format!("\"{bad}\" is not a valid email address.")));
-                busy.set(false);
                 return;
             }
             let policy = claims_state.to_dto();
@@ -201,6 +198,8 @@ pub fn SsoWizardDialog(
                 claims_policy: (!policy.is_empty()).then_some(policy),
                 notification_emails: emails,
             };
+            let tenant_id = t.tenant_id;
+            busy.set(true);
             leptos::task::spawn_local(async move {
                 let res = sso::create_saml_sso_application(&tenant_id, &input).await;
                 // Sign-out mid-create: the summary belongs to nobody on screen.
@@ -237,28 +236,27 @@ pub fn SsoWizardDialog(
                 },
                 secret_lifetime_days: secret_days.get_untracked().trim().parse().ok(),
             };
-            leptos::task::spawn_local(async move {
-                let res = sso::create_oidc_sso_application(&tenant_id, &input).await;
-                if !session.is_active_tenant(&tenant_id) {
-                    busy.set(false);
-                    return;
-                }
-                match res {
-                    Ok(summary) => {
-                        oidc_result.set(Some(summary));
-                        step.set(3);
-                        on_created.try_run(());
-                    }
-                    Err(e) => session.fail_inline(&e, "write", error),
-                }
-                busy.set(false);
-            });
+            oidc.mint(
+                Minted::client_secret(
+                    input.secret_display_name.clone().unwrap_or_default(),
+                    input.display_name.clone(),
+                ),
+                move |summary| {
+                    oidc.show(summary);
+                    step.set(3);
+                    on_created.try_run(());
+                },
+                oidc.fail_into(error),
+                move |tenant_id| async move {
+                    sso::create_oidc_sso_application(&tenant_id, &input).await
+                },
+            );
         }
     };
 
     // Grant the claims-write consent, then retry the create.
     let grant_and_retry = move |_| {
-        if busy.get_untracked() {
+        if working.get_untracked() {
             return;
         }
         let Some(t) = session.active_tenant.get_untracked() else {
@@ -299,8 +297,7 @@ pub fn SsoWizardDialog(
             .get_untracked()
             .map(|s| (s.service_principal_id, "sso"))
             .or_else(|| {
-                oidc_result
-                    .get_untracked()
+                oidc.get_untracked()
                     .map(|s| (s.service_principal_id, "overview"))
             });
         if let Some((sp, tab)) = target {
@@ -329,7 +326,7 @@ pub fn SsoWizardDialog(
         <ModalShell
             open=open
             title="New application"
-            busy=busy
+            busy=working
             on_close=on_close
             wide=true
             close_on_escape=close_on_escape
@@ -490,7 +487,7 @@ pub fn SsoWizardDialog(
                                     <Button
                                         appearance=Signal::derive(|| ButtonAppearance::Primary)
                                         on_click=Box::new(grant_and_retry)
-                                        disabled=Signal::derive(move || busy.get())
+                                        disabled=working
                                     >
                                         "Grant consent & retry"
                                     </Button>
@@ -503,7 +500,7 @@ pub fn SsoWizardDialog(
             // ---- Step 3: output summary ----
             <Show when=move || step.get() == 3 fallback=|| ()>
                 {move || saml_result.get().map(|s| view! { <SamlSummaryView summary=s /> })}
-                {move || oidc_result.get().map(|s| view! { <OidcSummaryView summary=s /> })}
+                {move || oidc.get().map(|s| view! { <OidcSummaryView summary=s /> })}
             </Show>
 
             {move || error.get().map(|e| view! { <FormError>{e}</FormError> })}
@@ -537,7 +534,7 @@ pub fn SsoWizardDialog(
                             on_click=Box::new(move |_| {
                                 if step.get() == 0 { close() } else { step.update(|s| *s -= 1) }
                             })
-                            disabled=Signal::derive(move || busy.get())
+                            disabled=working
                         >
                             {move || if step.get() == 0 { "Cancel" } else { "Back" }}
                         </Button>
@@ -546,10 +543,10 @@ pub fn SsoWizardDialog(
                                 <Button
                                     appearance=Signal::derive(|| ButtonAppearance::Primary)
                                     on_click=Box::new(move |_| run_create())
-                                    disabled=Signal::derive(move || busy.get())
+                                    disabled=working
                                 >
                                     {move || {
-                                        if busy.get() {
+                                        if working.get() {
                                             view! {
                                                 <Spinner />
                                             }

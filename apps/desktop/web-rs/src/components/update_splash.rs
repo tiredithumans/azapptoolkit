@@ -181,6 +181,7 @@ pub fn UpdateSplash(open: RwSignal<bool>, info: RwSignal<Option<UpdateInfo>>) ->
                                     // button rather than after the relaunch.
                                     {move || {
                                         (session.has_unsaved_items()
+                                            || session.holds_one_time_value()
                                             || session.tenant_ui.bulk_running.get()
                                             || session.tenant_ui.dr_unsaved_secrets.get())
                                             .then(|| {

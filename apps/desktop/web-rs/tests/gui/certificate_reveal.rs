@@ -34,7 +34,7 @@ fn generated() -> GeneratedCertificateResult {
 ///
 /// `on_changed` is not cosmetic here: in the real pane it is `bump_reload`,
 /// which re-runs the `LocalResource` this whole subtree — including the local
-/// `gencert_result` signal — is rendered from. Firing it while the reveal is up
+/// `new_cert` handle — is rendered from. Firing it while the reveal is up
 /// unmounts the reveal. A no-op callback cannot catch that, so the counter is
 /// the stand-in for the teardown.
 fn mount_tab_counting() -> (ts::Mounted, RwSignal<u32>) {
@@ -263,7 +263,7 @@ async fn a_failed_generate_explains_itself_inside_the_dialog() {
 ///
 /// Regression: the success handler called `on_changed` immediately, which in the
 /// real detail pane re-runs the resource the tab is built from. The tab — and
-/// with it `gencert_result` — was torn down and rebuilt empty, so the "shows the
+/// with it `new_cert` — was torn down and rebuilt empty, so the "shows the
 /// private key once" modal never painted and the key was gone for good. The
 /// sibling secret-create flow already defers the reload for exactly this reason;
 /// the certificate flow did not, and the isolated test above (a no-op

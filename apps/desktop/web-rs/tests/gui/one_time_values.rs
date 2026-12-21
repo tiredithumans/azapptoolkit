@@ -1,0 +1,334 @@
+//! GUI tests for one-time values — a client secret's text and a generated
+//! certificate's private key, which Entra returns only in the reply that creates
+//! them (`hooks::one_time`). Losing the view that shows one loses the value for
+//! good and leaves a live credential nobody can use, so these pin that:
+//!
+//! - a detail reload already in flight when the operator presses Create keeps
+//!   the tab, whether it lands during the call or during the reveal;
+//! - closing the item asks first, in words that fit a secret;
+//! - a page change keeps the SSO wizard up while it holds one;
+//! - a reply that lands after its view closed anyway says which credential to
+//!   remove, and never says the value.
+//!
+//! Mounted through [`AppShell`], which owns the close question, the toast stack
+//! and the wizard. The isolated tab's reveal is `certificate_reveal.rs`.
+#![cfg(target_arch = "wasm32")]
+
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_test::*;
+
+use azapptoolkit_core::models::PasswordCredential;
+use azapptoolkit_dto::applications::GeneratedCertificateResult;
+use azapptoolkit_dto::sso::OidcSsoSummary;
+use azapptoolkit_web_rs::bindings::applications::ApplicationDetail;
+use azapptoolkit_web_rs::state::{ActiveView, OpenItemKind};
+use azapptoolkit_web_rs::test_support::{self as ts, fixtures};
+use azapptoolkit_web_rs::util::ls_get;
+use azapptoolkit_web_rs::views::shell::AppShell;
+
+const VALUE: &str = "ONETIMEVALUE";
+const ASKS: &str = "Close and lose this secret?";
+const REFRESH: &str = "button[aria-label=\"Refresh this application\"]";
+
+/// The app's detail under `name`, holding one named client secret. A reload is
+/// told from the first load by the name it brings.
+fn detail(name: &str) -> ApplicationDetail {
+    let mut d = fixtures::application_detail("obj-1", "app-1", name);
+    d.application.password_credentials = vec![PasswordCredential {
+        key_id: "key-1".into(),
+        display_name: Some("Build agent".into()),
+        end_date_time: Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(90 * 24)),
+        ..Default::default()
+    }];
+    d
+}
+
+fn new_secret() -> PasswordCredential {
+    PasswordCredential {
+        key_id: "key-2".into(),
+        secret_text: Some(VALUE.into()),
+        ..Default::default()
+    }
+}
+
+/// The shell with the app open on its Credentials tab.
+async fn open_credentials() -> ts::Mounted {
+    ts::reset();
+    ts::mock_ok("get_application_detail", &detail("Contoso CRM"));
+    ts::mock_ok("invalidate_application_detail", &());
+    ts::mock_ok("list_credential_usage", &fixtures::credential_usage_empty());
+    ts::mock_ok(
+        "get_app_credential_policy",
+        &fixtures::credential_policy_unknown(),
+    );
+    let m = ts::mount_view(|| view! { <AppShell><div /></AppShell> });
+    m.session.last_app_tab.set("credentials".into());
+    m.session
+        .open_item(OpenItemKind::AppReg, "obj-1", "Contoso CRM");
+    ts::wait_until("the Credentials tab", || {
+        ts::has_button_labelled("+ New secret")
+    })
+    .await;
+    m
+}
+
+/// Ask for a new client secret; `add_password` answers as the test mocked it.
+async fn create_secret() {
+    ts::click_button_labelled("+ New secret");
+    ts::wait_until("the new-secret dialog", || {
+        ts::button_labelled_in(".modal", "Create").is_some()
+    })
+    .await;
+    ts::click_button_labelled_in(".modal", "Create");
+    ts::wait_until("the create call", || ts::call_count("add_password") == 1).await;
+}
+
+/// Settle the pending detail read under a new name and wait for it on screen.
+async fn land_reload() {
+    let landed = ts::resolve_pending("get_application_detail", &detail("Contoso CRM v2"));
+    assert_eq!(landed, 1, "one reload in flight");
+    ts::wait_until("the reloaded detail", || {
+        ts::text(".app-detail__title") == "Contoso CRM v2"
+    })
+    .await;
+    // The pane decides what to rebuild in the same effect; let it paint.
+    for _ in 0..3 {
+        ts::tick().await;
+    }
+}
+
+/// The header's Refresh throws every tab away, and this one was pressed before
+/// Create: the tab must outlive it, or the reply has nowhere to go.
+#[wasm_bindgen_test]
+async fn a_refresh_that_lands_while_a_secret_is_created_keeps_the_tab() {
+    let _m = open_credentials().await;
+    ts::mock_pending("get_application_detail");
+    ts::mock_pending("add_password");
+    ts::click(REFRESH);
+    ts::wait_until("the refresh in flight", || {
+        ts::call_count("get_application_detail") == 2
+    })
+    .await;
+
+    create_secret().await;
+    land_reload().await;
+
+    assert_eq!(ts::resolve_pending("add_password", &new_secret()), 1);
+    ts::wait_until("the reveal", || {
+        ts::text(".modal .secret-reveal").contains(VALUE)
+    })
+    .await;
+}
+
+/// The same for a reload the tab itself asked for (removing another secret),
+/// landing while a private key is on screen.
+#[wasm_bindgen_test]
+async fn the_tabs_own_reload_keeps_a_private_key_on_screen() {
+    let _m = open_credentials().await;
+    ts::mock_ok("remove_password", &());
+    ts::mock_ok(
+        "generate_self_signed_certificate",
+        &GeneratedCertificateResult {
+            thumbprint: "SHA1".into(),
+            thumbprint_sha256: "SHA256".into(),
+            certificate_pem: "PUBLICPART".into(),
+            private_key_pem: VALUE.into(),
+            pfx_base64: "PFX".into(),
+            pfx_password: "PFXPASSWORD".into(),
+            expires: "2027-01-01T00:00:00Z".into(),
+        },
+    );
+    ts::mock_pending("get_application_detail");
+    ts::click("button[aria-label=\"Remove secret Build agent\"]");
+    ts::wait_until("the remove question", || {
+        ts::button_labelled_in(".modal", "Remove").is_some()
+    })
+    .await;
+    ts::click_button_labelled_in(".modal", "Remove");
+    ts::wait_until("the tab's reload in flight", || {
+        ts::call_count("get_application_detail") == 2
+    })
+    .await;
+
+    ts::click_button_labelled("Generate certificate…");
+    ts::wait_until("the generate dialog", || {
+        ts::button_labelled_in(".modal", "Generate").is_some()
+    })
+    .await;
+    ts::click_button_labelled_in(".modal", "Generate");
+    ts::wait_until("the reveal", || ts::body_contains(VALUE)).await;
+
+    land_reload().await;
+    assert!(
+        ts::body_contains(VALUE) && ts::body_contains("PFXPASSWORD"),
+        "the reload rebuilt the tab and took the only copy of the key"
+    );
+
+    // Done is what lets go of it.
+    ts::click_button_labelled_in(".modal", "Done");
+    ts::wait_until("the reveal gone", || !ts::body_contains(VALUE)).await;
+}
+
+/// Closing an item that shows a secret asks, and not about "edits".
+#[wasm_bindgen_test]
+async fn closing_an_item_that_shows_a_secret_asks_about_the_secret() {
+    let m = open_credentials().await;
+    ts::mock_ok("add_password", &new_secret());
+    create_secret().await;
+    ts::wait_until("the reveal", || ts::body_contains(VALUE)).await;
+    ts::wait_until("the chip's mark", || {
+        ts::query(".open-dock__chip-unsaved[title=\"One-time secret not saved\"]").is_some()
+    })
+    .await;
+
+    ts::click(".open-dock__close");
+    ts::wait_until("the question", || ts::body_contains(ASKS)).await;
+    assert!(!ts::body_contains("Discard unsaved changes?"));
+    ts::click_button_labelled("Keep open");
+    ts::wait_until("the question gone", || !ts::body_contains(ASKS)).await;
+    assert!(ts::body_contains(VALUE), "keeping it open keeps the value");
+
+    ts::click(".open-dock__close");
+    ts::wait_until("the question again", || ts::body_contains(ASKS)).await;
+    ts::click_button_labelled("Close and lose it");
+    ts::wait_until("the item closed", || {
+        ts::query(".open-dock__chip").is_none()
+    })
+    .await;
+    assert!(!m.session.holds_one_time_value());
+}
+
+/// Closed while the call ran: the reply has no view, so a toast names the app
+/// and the credential to remove. The value itself reaches nothing.
+#[wasm_bindgen_test]
+async fn a_secret_that_lands_after_its_item_closed_says_what_to_remove() {
+    let _m = open_credentials().await;
+    ts::mock_pending("add_password");
+    create_secret().await;
+
+    ts::click(".open-dock__close");
+    ts::wait_until("the question", || ts::body_contains(ASKS)).await;
+    ts::click_button_labelled("Close and lose it");
+    ts::wait_until("the item closed", || {
+        ts::query(".open-dock__chip").is_none()
+    })
+    .await;
+
+    assert_eq!(ts::resolve_pending("add_password", &new_secret()), 1);
+    ts::wait_until("the toast", || {
+        ts::text(".toast--error").contains("Remove that client secret")
+    })
+    .await;
+    let toast = ts::text(".toast--error");
+    assert!(
+        toast.contains("Contoso CRM") && toast.contains("\"client-secret\""),
+        "the toast names the app and the credential: {toast}"
+    );
+    assert!(!ts::body_contains(VALUE), "the value must not be shown");
+    let parked = ls_get("azapptoolkit:workspace:test-tenant").unwrap_or_default();
+    assert!(!parked.contains(VALUE), "nor parked: {parked}");
+}
+
+/// The `n`th field of `selector` in the open dialog.
+fn fill(selector: &str, n: usize, value: &str) {
+    let field = ts::query_all(selector)
+        .into_iter()
+        .nth(n)
+        .unwrap_or_else(|| panic!("no `{selector}` #{n}"));
+    let event = if let Some(input) = field.dyn_ref::<web_sys::HtmlInputElement>() {
+        input.set_value(value);
+        "input"
+    } else {
+        field
+            .unchecked_ref::<web_sys::HtmlSelectElement>()
+            .set_value(value);
+        "change"
+    };
+    field
+        .dispatch_event(&web_sys::Event::new(event).unwrap())
+        .unwrap();
+}
+
+async fn press(label: &str) {
+    ts::wait_until(label, || ts::button_labelled_enabled(label)).await;
+    ts::click_button_labelled(label);
+}
+
+/// The shell with the SSO wizard's OIDC create sent, answered as mocked.
+async fn create_oidc_app() -> ts::Mounted {
+    ts::mock_ok("get_tenant_defaults", &fixtures::tenant_defaults());
+    let m = ts::mount_view(|| view! { <AppShell><div /></AppShell> });
+    m.session.set_view(ActiveView::EnterpriseApps);
+    m.session.open_sso_wizard();
+    ts::wait_until("step 1", || ts::body_contains("Step 1 of 3")).await;
+    fill(".modal select", 0, "oidc");
+    fill(".modal input", 0, "Contoso OIDC");
+    press("Next").await;
+    ts::wait_until("step 2", || ts::body_contains("Step 2 of 3")).await;
+    ts::set_textarea_value(".modal textarea", "https://app.contoso.com/auth/callback");
+    press("Next").await;
+    ts::wait_until("step 3", || ts::body_contains("Step 3 of 3")).await;
+    press("Create").await;
+    ts::wait_until("the create call", || {
+        ts::call_count("create_oidc_sso_application") == 1
+    })
+    .await;
+    m
+}
+
+fn oidc_summary() -> OidcSsoSummary {
+    OidcSsoSummary {
+        object_id: "obj-demo".into(),
+        service_principal_id: "sp-demo".into(),
+        client_id: "app-demo".into(),
+        client_secret: Some(VALUE.into()),
+        ..Default::default()
+    }
+}
+
+/// A finished job's "View" toast sits above the wizard and changes page. The
+/// wizard is mounted under Enterprise Applications only, so that used to take
+/// the client secret with it.
+#[wasm_bindgen_test]
+async fn a_page_change_keeps_the_wizard_up_while_it_shows_the_secret() {
+    ts::reset();
+    ts::mock_ok("create_oidc_sso_application", &oidc_summary());
+    let m = create_oidc_app().await;
+    ts::wait_until("the secret", || ts::body_contains(VALUE)).await;
+
+    m.session.set_view(ActiveView::Security);
+    for _ in 0..3 {
+        ts::tick().await;
+    }
+    assert!(
+        ts::body_contains(VALUE),
+        "leaving the page closed the wizard on its one-time secret"
+    );
+    assert!(
+        m.session.holds_one_time_value(),
+        "the update dialog warns while it is on screen"
+    );
+
+    ts::click_button_labelled_in(".modal", "Done");
+    ts::wait_until("the wizard closed", || !ts::body_contains(VALUE)).await;
+    ts::wait_until("the hold released", || !m.session.holds_one_time_value()).await;
+}
+
+/// The wizard's own late reply: closed while the app was being created.
+#[wasm_bindgen_test]
+async fn a_wizard_secret_that_lands_after_the_wizard_closed_says_what_to_remove() {
+    ts::reset();
+    ts::mock_pending("create_oidc_sso_application");
+    let m = create_oidc_app().await;
+    m.session.tenant_ui.sso_wizard_open.set(false);
+    ts::wait_until("the wizard closed", || !ts::body_contains("Step 3 of 3")).await;
+
+    let landed = ts::resolve_pending("create_oidc_sso_application", &oidc_summary());
+    assert_eq!(landed, 1);
+    ts::wait_until("the toast", || {
+        ts::text(".toast--error").contains("Contoso OIDC")
+    })
+    .await;
+    assert!(!ts::body_contains(VALUE), "the value must not be shown");
+}

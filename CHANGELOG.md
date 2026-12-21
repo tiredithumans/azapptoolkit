@@ -9,6 +9,7 @@ After 0.34.1, each change is one line written for the person using the app.
 ### Changed
 
 - The security audit now lists other tenants' apps whose only broad access is delegated consent for every user.
+- Closing an open app that shows a new client secret or private key now asks first, since it can't be shown again.
 
 ### Fixed
 
@@ -26,6 +27,9 @@ After 0.34.1, each change is one line written for the person using the app.
 - When Graph permissions can't be read, the audit's warning now says listed enterprise apps may be missing theirs.
 - The security audit and Home now say when Identity Protection flags principals the audit couldn't match.
 - For risky managed identities, whose sign-in can't be disabled, the security audit now says what to do instead.
+- A refresh no longer closes a new client secret or private key on the Credentials tab before you copy it.
+- Changing page no longer closes the New application wizard while it shows a new client secret.
+- If a new secret or certificate finishes after its view was closed, a message now says which one to remove.
 
 ### Security
 

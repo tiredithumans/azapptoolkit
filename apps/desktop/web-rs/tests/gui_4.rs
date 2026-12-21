@@ -10,7 +10,8 @@
 //! `docs/architecture/frontend-workspace.md`).
 //!
 //! This shard holds the small, mostly self-contained surfaces plus shell-level (non-view)
-//! behaviour — none pulls a large view subtree.
+//! behaviour — none pulls a large view subtree beyond the one `AppShell` links for `shell` and
+//! `one_time_values`.
 #![cfg(target_arch = "wasm32")]
 
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
@@ -33,6 +34,8 @@ mod harness;
 mod ipc_wire;
 #[path = "gui/key_vault.rs"]
 mod key_vault;
+#[path = "gui/one_time_values.rs"]
+mod one_time_values;
 #[path = "gui/primitives.rs"]
 mod primitives;
 #[path = "gui/reauth.rs"]
