@@ -4741,7 +4741,9 @@ mod tests {
     /// token is gone, so a new path to that verdict drops the challenges too.
     #[test]
     fn only_session_dead_declares_a_session_dead() {
-        let production = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
+        // A Windows checkout has CRLF endings, which `"\n    }\n"` would miss.
+        let source = include_str!("mod.rs").replace("\r\n", "\n");
+        let production = source.split("#[cfg(test)]").next().unwrap();
         let verdicts: Vec<usize> = production
             .match_indices("AuthError::RefreshTokenMissing(")
             .map(|(at, _)| at)

@@ -944,9 +944,15 @@ pub const OPAQUE_SCOPES: &[&str] = &[DIRECTORY_READ];
 /// other files and are not checked.
 #[test]
 fn the_docs_an_admin_approves_from_name_every_scope_in_the_catalog() {
+    // A Windows checkout has CRLF endings; the headings below are found by `\n`.
+    let unix = |text: &str| text.replace("\r\n", "\n");
     let scopes = catalog_scopes(
-        include_str!("../../../../../crates/azapptoolkit-auth/src/service/scopes.rs"),
-        include_str!("../../../../../crates/azapptoolkit-core/src/constants.rs"),
+        &unix(include_str!(
+            "../../../../../crates/azapptoolkit-auth/src/service/scopes.rs"
+        )),
+        &unix(include_str!(
+            "../../../../../crates/azapptoolkit-core/src/constants.rs"
+        )),
     )
     .unwrap_or_else(|why| panic!("scopes.rs builds a scope set this test cannot read: {why}"));
     assert!(
@@ -957,7 +963,7 @@ fn the_docs_an_admin_approves_from_name_every_scope_in_the_catalog() {
         "the scan no longer sees the catalog: {scopes:?}"
     );
 
-    let readme = include_str!("../../../../../README.md");
+    let readme = unix(include_str!("../../../../../README.md"));
     let table = readme
         .split_once("\n### Permissions\n")
         .and_then(|(_, rest)| rest.split_once("\n### "))
@@ -981,7 +987,9 @@ fn the_docs_an_admin_approves_from_name_every_scope_in_the_catalog() {
          from it, so say what each is for"
     );
 
-    let roles = include_str!("../../../../../docs/operator-rbac/OPERATOR-ROLES.md");
+    let roles = unix(include_str!(
+        "../../../../../docs/operator-rbac/OPERATOR-ROLES.md"
+    ));
     let consented = roles
         .split_once("**Delegated OAuth scopes still required**")
         .and_then(|(_, rest)| rest.split_once("\n\n"))
