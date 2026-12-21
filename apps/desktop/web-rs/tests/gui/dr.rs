@@ -652,6 +652,14 @@ async fn privileged_grants_render_before_confirm_and_only_ticked_apps_are_approv
         ts::body_text()
     );
     assert!(ts::body_contains("Application.ReadWrite.All"));
+    // What the restore would do, not what the original app had: the file's
+    // consent flag covers the whole app, and an older build's can be wrong.
+    assert!(ts::body_contains(
+        "Application permissions to grant tenant-wide:"
+    ));
+    assert!(ts::body_contains(
+        "The original app may not have had admin consent for every permission listed."
+    ));
     // The badge ranks by value: Application.ReadWrite.All is tier-0.
     assert!(ts::body_contains("Tier-0"));
     assert!(

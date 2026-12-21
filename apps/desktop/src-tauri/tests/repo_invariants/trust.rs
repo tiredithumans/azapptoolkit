@@ -357,6 +357,59 @@ fn restore_refuses_a_bad_manifest_before_its_first_write() {
     }
 }
 
+/// The calls through which a restore gives an app something to sign in or act
+/// with.
+const RESTORE_GRANTS: [&str; 5] = [
+    "add_password",
+    "add_federated_credential",
+    "add_owner",
+    "grant_admin_consent_to_app_core",
+    "add_group_member",
+];
+
+/// Every restore function that gives an app a credential, an owner, consent or
+/// a group first asks `SourceDisabled::holds`.
+///
+/// A service principal is created enabled, so an app the source had switched
+/// off can sign in here until the restore disables it. Pass 1 does that, and
+/// `holds` answers true until it has worked: a grant that does not ask gives
+/// fresh access to an app that may be live. Derived from the calls, so a new
+/// pass that grants is in scope the moment it is written.
+#[test]
+fn every_restore_grant_asks_whether_the_app_is_still_enabled() {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut offenders: Vec<String> = Vec::new();
+    for (module, src) in command_modules() {
+        if module != "commands/restore.rs" && !module.starts_with("commands/restore/") {
+            continue;
+        }
+        for f in functions_in(&src) {
+            let grants: Vec<&str> = RESTORE_GRANTS
+                .into_iter()
+                .filter(|g| calls(&f.body, g))
+                .collect();
+            if !grants.is_empty() && !calls(&f.body, "holds") {
+                offenders.push(format!("{module}::{} calls {grants:?}", f.name));
+            }
+            seen.extend(grants);
+        }
+    }
+    assert_eq!(
+        seen.len(),
+        RESTORE_GRANTS.len(),
+        "only {seen:?} of {RESTORE_GRANTS:?} found under commands/restore/ — a call was renamed \
+         or moved, and a rule that scans nothing passes vacuously"
+    );
+    assert!(
+        offenders.is_empty(),
+        "restore function(s) that grant access without asking `SourceDisabled::holds`: \
+         {offenders:#?}\n\
+         The source may have had the app's sign-in disabled, and disabling it here may have \
+         failed. Skip the grant while `holds` is true, flag the app `incomplete`, and let \
+         `SourceDisabled::report` name it."
+    );
+}
+
 /// Every function that mints a SAML signing certificate bounds its lifetime
 /// first, through `sso::resolve_cert_lifetime_days` (per function, one helper
 /// level — see the module doc).

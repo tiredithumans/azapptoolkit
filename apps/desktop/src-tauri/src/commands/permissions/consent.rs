@@ -144,7 +144,7 @@ async fn consent_with_sp(
             }
             Err(err) => {
                 failures.push(GrantFailure {
-                    code: None,
+                    code: Some(err.ui_code().to_string()),
                     resource_app_id: resource.resource_app_id.clone(),
                     permission_id: None,
                     kind: "Resource".into(),

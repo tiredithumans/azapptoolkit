@@ -128,8 +128,18 @@ the chunks, and Pass 3 reads them four at a time:
 - **Pass 1 — app registrations:** per chunk, `batch_get_applications_backup_json`
   (one consolidated `$expand=owners` doc per app — app + auth + Expose-an-API +
   owners) and `batch_list_federated_credentials`, fired together. `has_sp` comes
-  from the index, and `admin_consent_granted` is derived from declared
-  permissions — no per-app SP/grant probe.
+  from the index. `admin_consent_granted` is only seeded here, from the declared
+  permissions; once every app is read, `record_granted_consent` replaces it with
+  what each app's service principal holds: any app-role assignment
+  (`batch_list_app_role_assignments`), or a delegated grant that is admin consent
+  (`list_admin_consent_grants`, `OAuth2PermissionGrant::is_admin_consent`:
+  `consentType` `AllPrincipals`). One user's own consent (`Principal`), or a type
+  that is missing or unknown, does not count. Backups written by 0.38.0 and
+  earlier counted every delegated grant, so an app only some users had consented
+  to is flagged in them; restore does not repair that, and the plan says the
+  original app may not have had consent for everything listed. Where the grants
+  can't be read, the seeded value stays and `skipped` says so
+  (`applicationConsent`).
 - **Pass 2 — enterprise apps:** per chunk, the full SP read
   (`batch_get_service_principals` — the lean index lacks `appRoles`/`tags`/
   `appRoleAssignmentRequired`), `batch_list_app_role_assigned_to`, and
@@ -258,7 +268,7 @@ manifest list sends none) — or on an adopted app someone pre-planted with its
 own permissions. So Pass 3 (`reconsent`) re-reads the app and consents only when
 its list equals the remapped backup list (order- and case-insensitive), through
 `grant_admin_consent_to_app_core` with that same read; a mismatch or a failed
-read is a `ManualItem`/warning, never a consent. Where the consented tokens go
+read is a warning and a `ManualItem`, never a consent. Where the consented tokens go
 is held the same way, one pass earlier: Pass 1 never adopts an app whose reply
 URLs, implicit-grant or public-client flags, identifier URIs, scopes or
 pre-authorized clients go beyond what Pass 2 writes from the backup (below), so
@@ -267,9 +277,12 @@ consent never reaches a reply URL the plan did not show.
 `restore_tenant` replays the manifest in five passes so inter-app dependencies
 resolve:
 
-1. **Create shells** — `create_application_core_with` per app (+ paired SP),
-   or adoption of the app an earlier run created (below); build the
-   `source_app_id → new_app_id` remap.
+1. **Create shells** — `create_application_core_with` per app (+ paired SP,
+   when the app's entry records one or the backup lists it as disabled:
+   `needs_service_principal`, which the plan's Pass 4 counts ask too), or
+   adoption of the app an earlier run created (below); build the
+   `source_app_id → new_app_id` remap. An app the source had sign-in disabled
+   for is disabled here, as soon as its service principal exists (below).
 2. **Wire references** — declared permissions (`remap_required_resource_access`:
    first-party appIds survive, custom ones remapped, permission ids preserved),
    identifier URIs (`rewrite_identifier_uris`: every `api://` segment naming
@@ -294,8 +307,36 @@ resolve:
 3. **Re-consent** — `grant_admin_consent_core` per app that had consent, run
    *after* all apps are wired so a custom resource's SP + scopes already exist —
    only for an approved (or approval-free) app whose live declared permissions
-   still match the backup (above).
+   still match the backup (above). `RestoredApp.consent_granted` is true only
+   when nothing was refused: the consent core collects a refused grant in
+   `GrantResult.failures` and still returns `Ok`, so `reconsent` reads those,
+   notes each one's code on the session latch (a session that died there flags
+   the app `incomplete`), and leaves a `ManualItem` naming the app.
 4. **Enterprise applications** and 5. **Managed identities** — below.
+
+**An app the source had disabled is disabled before it gets anything.** A
+service principal is created enabled, so an app whose enterprise app the backup
+records as `accountEnabled: false` can sign in here until something disables it.
+Pass 1 makes sure such an app has a service principal even when its own entry
+records none, since a later step (Pass 3's consent) would create a missing one
+enabled. It sends that PATCH right after the service principal is created or, for an
+adopted app, found (a pending adoption: once it is taken), with no cancel check
+in between, waiting out a "not found" as replication lag. It was once Pass 4's
+first step, so a cancel or a dead session after Pass 2 left the app enabled with
+fresh secrets and its consent, and nothing in the report said so.
+`SourceDisabled` (`restore/sign_in.rs`) tracks each such app from "not reached",
+and `holds` is true until the PATCH has worked. While it is, Pass 2 adds no
+secret, federated credential or owner, Pass 3 no consent and Pass 4 no group
+membership, and the app is flagged `RestoredApp.incomplete`
+(`trust.rs::every_restore_grant_asks_whether_the_app_is_still_enabled`). Pass 4
+tries a failed one once more. However the run ends, `SourceDisabled::report`
+adds a `ManualItem` for each one not proved disabled: one that failed (why, and
+to treat it as enabled), one Pass 4 disabled in the end (finish it with a
+re-run), and one the run stopped before reaching, since an earlier run may have
+created it. An app Pass 1 refused to adopt says so in its own item. The PATCH
+changes a field the service-principal index selects; it only ever follows a
+create or an adoption, so `RestoreEffects.created_any` already drops the list
+tier for it. Adopted apps are disabled like created ones, as before.
 
 The passes run in `run_restore(client, &impl ProgressSink, CancelToken,
 RestoreRun)`; `restore_tenant` is the shell (manifest refusals, cloud check,
@@ -315,8 +356,8 @@ structs; the rest is split by phase under `commands/restore/`: `manifest.rs`
 `adoption.rs` (Pass 1: create or adopt), `wire.rs` (Pass 2's
 `wire_application`, with the redirect and logout-URL checks it calls),
 `reconsent.rs` (Pass 3), `enterprise.rs` (Pass 4), `managed_identities.rs`
-(Pass 5) and `principals.rs` (`resolve_principal` and its memo). The tests
-live in `restore/tests.rs`.
+(Pass 5), `sign_in.rs` (the apps the source had disabled) and `principals.rs`
+(`resolve_principal` and its memo). The tests live in `restore/tests.rs`.
 
 **Principals resolve only on exactly one match.** A UPN is looked up exactly
 (`find_user_by_upn`, `userPrincipalName eq`). A display name is looked up
@@ -497,13 +538,16 @@ rather than kept by its source appId).
 
 **Enterprise applications** restore in Pass 4. For an SP that was recreated by
 its paired app registration (it's in the `app_id_remap` and not foreign), the
-restore re-applies settings (tags, `appRoleAssignmentRequired`), **app-role
+restore tries again to disable one Pass 1 could not (above), then re-applies
+settings (tags, `appRoleAssignmentRequired`), **app-role
 assignments** (each principal remapped by display name via `resolve_principal`;
 the role remapped by `map_assignee_role_id` — the default-access role passes
 through, a custom role is matched by `value` on the new SP), and **group
 memberships** (each group remapped by display name). Foreign/gallery apps and
 paired apps that weren't restored become `ManualItem` runbook entries
-(re-consent / re-instantiate from the gallery). Custom app-role *definitions*
+(re-consent / re-instantiate from the gallery). So does an app whose service
+principal is missing here; its item says the backup had none only when that is
+so, and otherwise that creating it failed. Custom app-role *definitions*
 aren't restored, so an assignment to an unmatched custom role is reported, not
 applied. The backup captures this detail in its batched Pass 2
 (`backup_enterprise_chunk`, above).

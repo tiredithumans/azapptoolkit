@@ -10,8 +10,10 @@ use crate::dto::backup::{
 };
 use crate::state::CancelToken;
 
+use super::adoption::needs_service_principal;
 use super::plan::app_approval;
 use super::principals::{PrincipalMemo, owner_label, resolve_principal};
+use super::sign_in::SourceDisabled;
 use super::{PassCtx, RestoreProgress};
 
 /// Default-access app role (the all-zero GUID) — present on every SP, so an
@@ -27,10 +29,14 @@ pub(super) const DEFAULT_ACCESS_ROLE: &str = "00000000-0000-0000-0000-0000000000
 /// that dies here stops the restore instead of producing one wrong runbook item
 /// per remaining app. `withhold` (its app was not approved in the plan) skips
 /// the group memberships into one runbook item; role assignments still apply.
+///
+/// Pass 1 has already disabled an app the source had disabled. One it could not
+/// is tried again here, and if that fails too it joins no group.
 pub(super) async fn restore_enterprise_app(
     ctx: &PassCtx<'_>,
     ent: &EnterpriseAppBackup,
     withhold: bool,
+    source_disabled: &mut SourceDisabled,
     report: &mut RestoreReport,
     principals: &mut PrincipalMemo,
     cancel: &CancelToken,
@@ -62,11 +68,22 @@ pub(super) async fn restore_enterprise_app(
     // The SP is created alongside its app registration in Pass 1.
     let sp = match client.get_service_principal_by_app_id(&new_app_id).await {
         Ok(Some(sp)) => sp,
+        // "Had none in the backup" is true only of an app Pass 1 creates none
+        // for. For any other it tried.
         Ok(None) => {
+            let tried = ctx.apps.iter().any(|a| {
+                a.source_app_id == ent.source_app_id && needs_service_principal(a, source_disabled)
+            });
+            let reason = if tried {
+                "This restore could not create its service principal, or it is not visible yet, so \
+                 its settings, role assignments and group memberships were not re-applied. Run \
+                 the restore again with the same backup to finish it."
+            } else {
+                "Service principal was not created (the app had none in the backup)."
+            };
             report.manual_items.push(ManualItem {
                 display_name: ent.display_name.clone(),
-                reason: "Service principal was not created (the app had none in the backup)."
-                    .into(),
+                reason: reason.into(),
             });
             return;
         }
@@ -91,27 +108,13 @@ pub(super) async fn restore_enterprise_app(
         ..Default::default()
     };
 
-    // Sign-in disabled in the source: disabled here too, before anything else
-    // is re-applied. A new service principal is created enabled, so without
-    // this an app the source had switched off (this tool's own "Disable
-    // sign-in" fix included) came back able to sign in, with fresh secrets and
-    // its consent. A failure is a runbook item, not only a warning: the
-    // operator has to switch it off by hand.
-    if ent.account_enabled == Some(false) {
-        let body = serde_json::json!({ "accountEnabled": false });
-        if let Err(e) = client.patch_service_principal(&sp.id, &body).await {
-            session.note_code(e.ui_code());
-            out.warnings.push(format!("disable sign-in: {e}"));
-            report.manual_items.push(ManualItem {
-                display_name: ent.display_name.clone(),
-                reason: format!(
-                    "Sign-in was disabled for this app in the source, but disabling it here \
-                     failed ({e}). It is ENABLED in this tenant — disable sign-in from its \
-                     Overview tab."
-                ),
-            });
-        }
-    }
+    // Before anything else is re-applied. The run's runbook item for an app
+    // that is still enabled is written once, at the end (`SourceDisabled::report`).
+    out.warnings.extend(
+        source_disabled
+            .retry(client, session, &ent.source_app_id, &sp.id)
+            .await,
+    );
 
     // Settings (best-effort).
     if !ent.tags.is_empty()
@@ -185,6 +188,15 @@ pub(super) async fn restore_enterprise_app(
             });
         }
         &[]
+    } else if source_disabled.holds(&ent.source_app_id) {
+        if !ent.group_memberships.is_empty() {
+            out.warnings.push(
+                "group memberships not added: sign-in was disabled for this app in the source, \
+                 and disabling it here failed"
+                    .into(),
+            );
+        }
+        &[]
     } else {
         &ent.group_memberships
     };
@@ -235,14 +247,18 @@ pub(super) fn map_assignee_role_id(
 
 /// Pass 4 of [`run_restore`](super::run_restore): re-apply each enterprise
 /// app's access ([`restore_enterprise_app`]) to the service principal Pass 1
-/// recreated; group memberships only for an app `approved` names.
+/// recreated; group memberships only for an app `approved` names, and not for
+/// one `source_disabled` still holds.
 ///
 /// Stops at the next enterprise app on `cancel` (flagging the report) and on a
 /// dead session. Ticks `progress` once per enterprise app it settles.
+// Eight, not a struct: see `pass2_wire`.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn pass4_enterprise(
     ctx: &PassCtx<'_>,
     enterprise_apps: &[EnterpriseAppBackup],
     approved: &HashSet<RestoreApproval>,
+    source_disabled: &mut SourceDisabled,
     principals: &mut PrincipalMemo,
     cancel: &CancelToken,
     report: &mut RestoreReport,
@@ -264,6 +280,7 @@ pub(super) async fn pass4_enterprise(
             ctx,
             ent,
             !approved.contains(&app_approval(&ent.source_app_id)),
+            source_disabled,
             report,
             principals,
             cancel,

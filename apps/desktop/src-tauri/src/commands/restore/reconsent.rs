@@ -11,6 +11,7 @@ use crate::dto::backup::{ManualItem, RestoreReport, RestoredApp};
 use crate::state::CancelToken;
 
 use super::plan::Withheld;
+use super::sign_in::SourceDisabled;
 use super::wire::CreatedApp;
 use super::{PassCtx, RestoreProgress};
 
@@ -23,13 +24,28 @@ use super::{PassCtx, RestoreProgress};
 /// carry permissions someone else declared — so the live list is re-read and
 /// consent proceeds only when it equals the remapped backup list, using that
 /// same read (never a second one that could change in between). Anything else
-/// is a runbook item, never a consent.
+/// is a runbook item, never a consent. So is a consent that did not land whole:
+/// the core collects each refused grant rather than failing, so only a run with
+/// none of them is reported as consented.
+///
+/// An app the source had disabled and this run could not is never consented
+/// ([`SourceDisabled::holds`]): it is left unfinished for a re-run.
 pub(super) async fn reconsent(
     ctx: &PassCtx<'_>,
     c: &CreatedApp,
     out: &mut RestoredApp,
     manual: &mut Vec<ManualItem>,
+    source_disabled: &SourceDisabled,
 ) {
+    if source_disabled.holds(&c.backup.source_app_id) {
+        out.incomplete = true;
+        out.warnings.push(
+            "admin consent skipped: sign-in was disabled for this app in the source, and \
+             disabling it here failed"
+                .into(),
+        );
+        return;
+    }
     let PassCtx {
         client,
         session,
@@ -40,10 +56,11 @@ pub(super) async fn reconsent(
     let live = match client.get_application(&c.new_object_id).await {
         Ok(live) => live,
         Err(e) => {
-            session.note_code(e.ui_code());
+            out.incomplete |= session.note_code(e.ui_code());
             out.warnings.push(format!(
                 "admin consent skipped: couldn't re-read the app's declared permissions ({e})"
             ));
+            manual.push(consent_unfinished(c));
             return;
         }
     };
@@ -69,24 +86,37 @@ pub(super) async fn reconsent(
     // The freshly-restored app reg usually has its SP already (Pass 1),
     // and a run that created one still busts the list tier, since
     // `created` is non-empty — so `sp_created` is moot here.
-    match grant_admin_consent_to_app_core(client, &live).await {
-        Ok(run) => {
-            out.consent_granted = run.error.is_none();
-            for f in run.result.failures {
-                out.warnings
-                    .push(format!("consent: {} ({})", f.message, f.resource_app_id));
-            }
-            if let Some(e) = run.error {
-                session.note_code(&e.code);
-                out.warnings
-                    .push(format!("admin consent failed: {}", e.message));
-            }
+    let (refused, stopped) = match grant_admin_consent_to_app_core(client, &live).await {
+        Ok(run) => (run.result.failures, run.error),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    out.consent_granted = refused.is_empty() && stopped.is_none();
+    if out.consent_granted {
+        return;
+    }
+    for f in refused {
+        if let Some(code) = &f.code {
+            out.incomplete |= session.note_code(code);
         }
-        Err(e) => {
-            session.note_code(&e.code);
-            out.warnings
-                .push(format!("admin consent failed: {}", e.message));
-        }
+        out.warnings
+            .push(format!("consent: {} ({})", f.message, f.resource_app_id));
+    }
+    if let Some(e) = stopped {
+        out.incomplete |= session.note_code(&e.code);
+        out.warnings
+            .push(format!("admin consent failed: {}", e.message));
+    }
+    manual.push(consent_unfinished(c));
+}
+
+/// The runbook item for an app whose consent was tried and did not land whole.
+fn consent_unfinished(c: &CreatedApp) -> ManualItem {
+    ManualItem {
+        display_name: c.backup.display_name.clone(),
+        reason: "Admin consent was not fully granted; the app's warnings in this report say why. \
+                 Run the restore again with the same backup, or review the app's API permissions \
+                 and grant consent from its Permissions tab."
+            .into(),
     }
 }
 
@@ -131,7 +161,8 @@ fn rra_fingerprint(
 /// ([`reconsent`]) for each created or adopted app that had it — after Pass 2
 /// wired every app, so a custom resource's SP and scopes already exist. An app
 /// in `withheld` (not approved in the plan, or made to need approval by a read
-/// that failed during the run) gets a warning and a runbook item instead.
+/// that failed during the run) gets a warning and a runbook item instead, and
+/// one `source_disabled` holds gets a warning.
 /// `report.apps` holds Pass 2's entries, index-aligned with `created` (Pass 2
 /// reports an app it did not reach as well).
 ///
@@ -143,6 +174,7 @@ pub(super) async fn pass3_reconsent(
     ctx: &PassCtx<'_>,
     created: &[CreatedApp],
     withheld: &HashMap<String, Withheld>,
+    source_disabled: &SourceDisabled,
     cancel: &CancelToken,
     report: &mut RestoreReport,
     progress: &mut RestoreProgress<'_, impl ProgressSink>,
@@ -201,7 +233,14 @@ pub(super) async fn pass3_reconsent(
             progress.tick(&c.backup.display_name);
             continue;
         }
-        reconsent(ctx, c, &mut report.apps[idx], &mut report.manual_items).await;
+        reconsent(
+            ctx,
+            c,
+            &mut report.apps[idx],
+            &mut report.manual_items,
+            source_disabled,
+        )
+        .await;
         progress.tick(&c.backup.display_name);
     }
 }

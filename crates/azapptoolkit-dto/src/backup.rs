@@ -163,9 +163,12 @@ pub struct AppRegistrationBackup {
     /// against the destination tenant.
     #[serde(default)]
     pub required_resource_access: Vec<RequiredResourceAccess>,
-    /// Whether the source app's permissions were admin-consented (its SP had any
-    /// app-role assignments or delegated grants). Restore re-grants consent only
-    /// when this was true.
+    /// Whether the source app's permissions were admin-consented (its SP held
+    /// any app-role assignment or tenant-wide delegated grant). Restore
+    /// re-grants consent only when this was true. Not proof on its own: where
+    /// that could not be read it is recorded from the declared permissions (and
+    /// noted in `TenantBackup.skipped`), and backups written by 0.38.0 and earlier
+    /// also set it for a grant one user made for themselves.
     #[serde(default)]
     pub admin_consent_granted: bool,
 
@@ -367,8 +370,8 @@ pub struct RestorePlan {
     #[serde(default)]
     pub enterprise_apps_to_reapply: usize,
     /// Enterprise apps that become a runbook item instead — foreign/gallery
-    /// apps, or no paired app registration with a service principal in this
-    /// backup.
+    /// apps, or no app registration in this backup that the restore gives a
+    /// service principal.
     #[serde(default)]
     pub enterprise_apps_manual: usize,
     /// Pass 5: managed identities whose Graph app-roles are re-bound, matched
@@ -575,8 +578,7 @@ pub struct RestoreReport {
     /// True when the run stopped early — either cancelled by the operator or
     /// aborted because the session died (see [`Self::session_expired`]). Every
     /// app the run created or adopted is still in [`Self::apps`] with its new
-    /// ids; one it stopped before wiring fully is flagged
-    /// [`RestoredApp::incomplete`].
+    /// ids; one it did not wire fully is flagged [`RestoredApp::incomplete`].
     pub cancelled: bool,
     /// True when the run stopped because the sign-in session died mid-restore
     /// (a re-auth-fatal error), rather than the operator cancelling.
@@ -646,14 +648,18 @@ pub struct RestoredApp {
     /// credential was rejected, a consent resource wasn't found, …). The app
     /// was still created.
     pub warnings: Vec<String>,
+    /// Every permission the app declares was consented. When some or all of
+    /// them were refused this is false, and a runbook item names the app.
     pub consent_granted: bool,
     /// The app was not created by this run: an earlier restore of the same
     /// backup had already created it (it carries that run's restore tag), and
     /// this run recognised it and finished wiring it instead of duplicating it.
     #[serde(default)]
     pub adopted: bool,
-    /// The run stopped (a cancel, or a dead session) before this app was fully
-    /// wired: it exists in the tenant, but some of its configuration,
+    /// The run did not fully wire this app: it stopped first (a cancel, or a
+    /// dead session), or the source had the app's sign-in disabled and
+    /// disabling it here failed, so its credentials and consent were left out.
+    /// The app exists in the tenant, but some of its configuration,
     /// credentials, owners or secrets — or all of them — were not restored;
     /// its warnings say which. Running the restore again with the same backup
     /// adopts it by its restore tag and finishes it.
