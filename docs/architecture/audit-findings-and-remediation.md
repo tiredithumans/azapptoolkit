@@ -555,7 +555,8 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   `every_app_role_revoke_prunes_unheld_expiries`. A narrower grant already held keeps its own date or
   none. One made here is dated even when a later step failed, as a retry finds it already held; a
   grant whose reply was lost is looked for and counts as made if it is there. The downgrade
-  drops the broad grant's expiry only once the permission is neither held (a 404 on the revoke counts) nor declared. A prune after some other revoke still drops an
+  drops the broad grant's expiry only once the permission is neither held (after a 404 on the revoke,
+  only if a new list no longer has it) nor declared. A prune after some other revoke still drops an
   expiry not yet past its date while the permission is declared; that is accepted.
   The scope converters' org-wide strip is exempt: a stale expiry there only reads as already gone.
 - **Rule 25** reads every row's tags from the run's SP index (which selects `tags`), so it costs

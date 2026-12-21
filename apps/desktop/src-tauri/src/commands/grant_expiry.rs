@@ -1962,6 +1962,30 @@ mod tests {
             assert!(outcome.broad_revoked && outcome.declaration_swapped);
         }
 
+        /// A 404 alone doesn't prove the broad grant gone: a replica may not
+        /// know a grant made moments ago. Still listed, or the list
+        /// unreadable, it stays declared with its expiry, and the narrower
+        /// grant made above is dated too.
+        #[tokio::test]
+        async fn a_downgrade_whose_revoke_answers_404_checks_the_grant_is_gone() {
+            for (after_revoke, code) in [(Ok(true), "not_found"), (Err(403), "forbidden")] {
+                let (outcome, error) = downgrade_with(
+                    Downgrade {
+                        revoke: &[404],
+                        after_revoke,
+                        manifest: None,
+                        ..CLEAN
+                    },
+                    &[tag(ROLE, BROAD_DATE)],
+                    &[tag(ROLE, BROAD_DATE), tag(OTHER_ROLE, BROAD_DATE)],
+                )
+                .await
+                .unwrap();
+                assert_eq!(error.map(|e| e.code).as_deref(), Some(code));
+                assert!(!outcome.broad_revoked && !outcome.declaration_swapped);
+            }
+        }
+
         /// The manifest PATCH writes the whole collection back, so it starts
         /// from a fresh read: a permission taken out meanwhile stays out.
         #[tokio::test]

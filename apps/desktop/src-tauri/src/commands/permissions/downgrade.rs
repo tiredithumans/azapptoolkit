@@ -175,9 +175,18 @@ pub(crate) async fn downgrade_application_permission_core(
                 .remove_app_role_assignment(&sp.id, &broad_assignment.id)
                 .await
             {
-                // Listed as held just now, so a 404 is most likely the replay
-                // of a revoke that landed.
-                Ok(()) | Err(GraphError::NotFound(_)) => outcome.broad_revoked = true,
+                Ok(()) => outcome.broad_revoked = true,
+                // Either the replay of a revoke that landed, or a grant so new
+                // that the Graph replica answering didn't know it. Revoked
+                // only if it is gone from a new list: going on with it live
+                // would leave it undeclared and with no expiry.
+                Err(e @ GraphError::NotFound(_)) => {
+                    match client.list_app_role_assignments(&sp.id).await {
+                        Ok(now) if !holds(&now, &broad_id) => outcome.broad_revoked = true,
+                        Ok(_) => error = Some(e.into()),
+                        Err(unread) => error = Some(unread.into()),
+                    }
+                }
                 Err(e) => error = Some(e.into()),
             }
         }
