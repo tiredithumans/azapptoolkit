@@ -421,13 +421,14 @@ nothing it reports is a scope.
   `NetworkLock` via `conditional_access::network_lock_for`: an enabled policy whose client axis
   names the service principal (or every workload identity, `ServicePrincipalsInMyTenant`
   included), whose resource axis covers the **grant's** resource (exclude wins; `Office365` / an
-  application filter only "may"), that includes every location (`All`, trusted ones excluded)
-  with a `block` control and no `servicePrincipalRiskLevels` gate — a block on a deny-list of
-  places or on `AllTrusted` is not a lock. Report-only and may-apply policies get their own
-  verdicts. `NotPossible` covers what Conditional Access for workload identities can't target
-  (managed identities, apps owned by another tenant, multi-tenant apps, apps without a service
-  principal — `lock_ineligibility_for_app` / `_sp`), and wins over `Unknown`: it is known
-  without the read.
+  application filter only "may"; an attribute filter in any mode but `include`, on either axis,
+  may exempt the app or resource, so it caps even an explicit or `All` match at "may"), that
+  includes every location (`All`, trusted ones excluded) with a `block` control and no
+  `servicePrincipalRiskLevels` gate — a block on a deny-list of places or on `AllTrusted` is not a
+  lock. Report-only and may-apply policies get their own verdicts. `NotPossible` covers what
+  Conditional Access for workload identities can't target (managed identities, apps owned by
+  another tenant, multi-tenant apps, apps without a service principal —
+  `lock_ineligibility_for_app` / `_sp`), and wins over `Unknown`: it is known without the read.
 - **Usage, per grant** (`audit/usage.rs`): one static table of Graph request-path families for
   the communications permissions (call records, online meetings and their transcripts /
   recordings / attendance reports, calls, channel messages, chats), most specific first, renders

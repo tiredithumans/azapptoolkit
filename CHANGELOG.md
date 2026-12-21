@@ -40,6 +40,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - Rotate into Key Vault now reports an old secret it could not remove even if you closed that app's details.
 - The security audit no longer misses a service principal that was added in the last hour.
 - Home no longer says the tenant looks healthy while the audit rates any app Medium, High or Critical.
+- A network lock is no longer reported as on when a filter in the Conditional Access policy may exempt the app.
 
 ### Security
 
