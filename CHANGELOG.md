@@ -23,6 +23,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - Downgrading or cleaning up permissions no longer undoes an API permission change someone else made meanwhile.
 - The security audit now says so when a sign-in outage kept it from checking for risky service principals.
 - The security audit now flags apps that Identity Protection reports as risky; until now it never did.
+- When Graph permissions can't be read, the audit's warning now says listed enterprise apps may be missing theirs.
 
 ### Security
 

@@ -261,8 +261,10 @@ pub enum AuditCoverageGap {
     /// org-wide vs scoped mailbox reconciliation — without it `orgwide_granted`
     /// is empty, so a `Scoped` verdict is never defeated and an un-stripped
     /// org-wide grant scores at the reduced scoped weight — AND the SP-only
-    /// scoring phase, which then finds no enterprise apps, managed identities
-    /// or orphaned service principals at all — AND the granted-but-undeclared
+    /// scoring phase, which then finds only the enterprise apps, managed
+    /// identities and orphaned service principals something else admits (an
+    /// Office 365 role, delegated consent, a risk flag, an expiry tag) and
+    /// scores those without their Graph roles — AND the granted-but-undeclared
     /// merge, so an app's Graph roles granted outside its manifest go unscored.
     GraphAppRoleAssignments,
     /// The tenant-wide `appRoleAssignedTo` read on the legacy Office 365
@@ -299,14 +301,13 @@ pub enum AuditCoverageGap {
     /// The tenant-wide service-principal index read that supplies the candidate
     /// pool for the SP-only scoring phase.
     ///
-    /// Its failure has the same consequence
-    /// [`AuditCoverageGap::GraphAppRoleAssignments`] documents — no enterprise
-    /// apps, managed identities or orphaned service principals are scored at
-    /// all — but it is a different read, and for a long time it had no gap of
-    /// its own: the error was logged at `info!`, an empty vec was returned,
-    /// and the run reported itself complete and cached itself as
-    /// authoritative. An operator could not tell "no SP-only findings" from
-    /// "never looked".
+    /// Its failure costs more than
+    /// [`AuditCoverageGap::GraphAppRoleAssignments`]'s — no enterprise apps,
+    /// managed identities or orphaned service principals are scored at all —
+    /// and for a long time it had no gap of its own: the error was logged at
+    /// `info!`, an empty vec was returned, and the run reported itself complete
+    /// and cached itself as authoritative. An operator could not tell "no
+    /// SP-only findings" from "never looked".
     ServicePrincipalIndex,
     /// The Identity Protection risky-service-principal report could not be
     /// read even though the tenant looked entitled to it, or its token could
@@ -366,11 +367,12 @@ impl AuditCoverageGap {
     pub fn description(self) -> &'static str {
         match self {
             AuditCoverageGap::GraphAppRoleAssignments => {
-                "Tenant-wide Microsoft Graph app-role assignments could not be read, so \
-                 enterprise applications, managed identities and orphaned service principals \
-                 were not scored, Microsoft Graph permissions granted to an application but \
-                 missing from its manifest were not found, and mailbox permissions could not be \
-                 checked for an un-stripped org-wide grant."
+                "Tenant-wide Microsoft Graph app-role assignments could not be read. \
+                 Enterprise applications, managed identities and orphaned service principals \
+                 were not scored, or were scored without their Microsoft Graph permissions. \
+                 Microsoft Graph permissions granted to an application but missing from its \
+                 manifest were not found, and mailbox permissions could not be checked for an \
+                 un-stripped org-wide grant."
             }
             AuditCoverageGap::ServicePrincipalIndex => {
                 "The tenant's service-principal list could not be read in full (the read \
