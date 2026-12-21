@@ -10,7 +10,9 @@
 //! - a page change keeps the SSO wizard up while it holds one, and no other
 //!   dialog for a value held elsewhere;
 //! - a reply that lands after its view closed anyway says which credential to
-//!   remove, and never says the value.
+//!   remove, and never says the value;
+//! - a rotation into Key Vault, whose value the vault keeps, still reports an
+//!   old secret it could not remove when its tab is gone.
 //!
 //! Mounted through [`AppShell`], which owns the close question, the toast stack
 //! and the wizard. The isolated tab's reveal is `certificate_reveal.rs`.
@@ -20,8 +22,10 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
 
+use azapptoolkit_core::defaults::TenantDefaults;
 use azapptoolkit_core::models::PasswordCredential;
 use azapptoolkit_dto::applications::GeneratedCertificateResult;
+use azapptoolkit_dto::keyvault::RotateCredentialResult;
 use azapptoolkit_dto::sso::OidcSsoSummary;
 use azapptoolkit_web_rs::bindings::applications::ApplicationDetail;
 use azapptoolkit_web_rs::state::{ActiveView, OpenItemKind};
@@ -300,6 +304,90 @@ async fn signing_out_while_a_secret_is_created_asks_first() {
     );
     ts::click_button_labelled("Sign out anyway");
     ts::wait_until("signed out", || ts::call_count("sign_out") == 1).await;
+}
+
+/// Start "Rotate & remove" into a vault, left in flight.
+async fn start_rotation() {
+    ts::mock_ok(
+        "get_tenant_defaults",
+        &TenantDefaults {
+            default_vault: Some("kv-contoso".into()),
+            ..Default::default()
+        },
+    );
+    ts::mock_ok("list_available_key_vaults", &Vec::<String>::new());
+    ts::mock_pending("rotate_app_credential");
+    ts::click_button_labelled("Rotate into Key Vault…");
+    ts::wait_until("the default vault filled in", || {
+        ts::query_all(".modal input").iter().any(|el| {
+            el.dyn_ref::<web_sys::HtmlInputElement>()
+                .is_some_and(|input| input.value() == "kv-contoso")
+        })
+    })
+    .await;
+    ts::click_button_labelled("Rotate & remove 1 existing");
+    ts::wait_until("the remove question", || {
+        ts::button_labelled_in(".modal", "Rotate & remove").is_some()
+    })
+    .await;
+    ts::click_button_labelled("Rotate & remove");
+    ts::wait_until("the rotation call", || {
+        ts::call_count("rotate_app_credential") == 1
+    })
+    .await;
+}
+
+/// Settle the rotation with an old secret left behind and wait for the word.
+async fn land_rotation_with_a_warning() {
+    let landed = ts::resolve_pending(
+        "rotate_app_credential",
+        &RotateCredentialResult {
+            new_key_id: "key-new".into(),
+            vault_name: "kv-contoso".into(),
+            secret_name: "secret-app-1".into(),
+            expires: None,
+            removed_key_ids: vec![],
+            warnings: vec!["failed to remove key-1: forbidden".into()],
+        },
+    );
+    assert_eq!(landed, 1);
+    ts::wait_until("the warning", || {
+        ts::text(".toast--error").contains("failed to remove key-1")
+    })
+    .await;
+    let toast = ts::text(".toast--error");
+    assert!(toast.contains("Contoso CRM"), "it names the app: {toast}");
+    assert_eq!(ts::query_all(".toast--error").len(), 1, "said once");
+}
+
+/// Nothing unsaved is on screen, so closing mid-rotation does not ask. The old
+/// secret it could not remove is still live, and only the reply says so.
+#[wasm_bindgen_test]
+async fn a_rotation_that_lands_after_its_item_closed_still_reports_its_warning() {
+    let m = open_credentials().await;
+    start_rotation().await;
+    let id = m.session.is_open(OpenItemKind::AppReg, "obj-1").unwrap();
+    m.session.request_close_item(id);
+    ts::wait_until("the item closed", || {
+        ts::query(".open-dock__chip").is_none()
+    })
+    .await;
+    land_rotation_with_a_warning().await;
+}
+
+/// The same when a refresh rebuilds the tab under the rotation.
+#[wasm_bindgen_test]
+async fn a_rotation_that_lands_after_a_refresh_still_reports_its_warning() {
+    let _m = open_credentials().await;
+    ts::mock_pending("get_application_detail");
+    ts::click(REFRESH);
+    ts::wait_until("the refresh in flight", || {
+        ts::call_count("get_application_detail") == 2
+    })
+    .await;
+    start_rotation().await;
+    land_reload().await;
+    land_rotation_with_a_warning().await;
 }
 
 /// The `n`th field of `selector` in the open dialog.

@@ -165,6 +165,26 @@ fn last_vault_key(tenant_id: &str) -> String {
     format!("azapptoolkit:lastvault:{tenant_id}")
 }
 
+/// What a finished rotation did, for its toast. Any warnings follow in full
+/// (e.g. "failed to remove {key_id}: {reason}"), not just a count: there is no
+/// log viewer in the UI, so "see the log" pointed nowhere.
+fn rotation_summary(r: &RotateCredentialResult) -> String {
+    let done = format!(
+        "Rotated into Key Vault \u{201c}{}\u{201d} as secret \u{201c}{}\u{201d}; new credential created, {} old removed.",
+        r.vault_name,
+        r.secret_name,
+        r.removed_key_ids.len(),
+    );
+    if r.warnings.is_empty() {
+        return done;
+    }
+    format!(
+        "{done} {}: {}",
+        count_noun(r.warnings.len(), "warning", "warnings"),
+        r.warnings.join("; "),
+    )
+}
+
 /// The portal's "Expires" presets for a new client secret: label + lifetime in
 /// days, with "Custom" (start/end pickers) as the escape hatch. The keys are
 /// the dropdown's values, so they stay literal; the first is the recommended
@@ -695,6 +715,7 @@ pub fn CredentialsTab(
         error.set(None);
         let id = object_id.get();
         let app = app_id.get();
+        let rotated_app = app_name.get_untracked();
         let Some((vault, secret_name, days)) = rotate_inputs() else {
             return;
         };
@@ -715,26 +736,10 @@ pub fn CredentialsTab(
                 // Same reason as `remove_expired`: `on_changed` unmounts this
                 // subtree, so the confirmation has to outlive it on the session
                 // toast stack. Warnings ride an error toast so they linger.
-                let msg = format!(
-                    "Rotated into Key Vault \u{201c}{}\u{201d} as secret \u{201c}{}\u{201d}; new credential created, {} old removed.",
-                    r.vault_name,
-                    r.secret_name,
-                    r.removed_key_ids.len(),
-                );
                 if r.warnings.is_empty() {
-                    session.toast_success(msg);
+                    session.toast_success(rotation_summary(&r));
                 } else {
-                    session.toast_error(
-                        // The warnings themselves (e.g. "failed to remove {key_id}:
-                        // {reason}"), not just a count: there is no log viewer in
-                        // the UI, so "see the log" pointed nowhere.
-                        format!(
-                            "{msg} {}: {}",
-                            count_noun(r.warnings.len(), "warning", "warnings"),
-                            r.warnings.join("; "),
-                        ),
-                        None,
-                    );
+                    session.toast_error(rotation_summary(&r), None);
                 }
                 on_changed_cb.try_run(());
             },
@@ -774,7 +779,21 @@ pub fn CredentialsTab(
                     lifetime_days: Some(days),
                     remove_key_ids,
                 };
-                async move { keyvault::rotate_app_credential(&tenant_id, &input).await }
+                async move {
+                    let reply = keyvault::rotate_app_credential(&tenant_id, &input).await;
+                    // The success handler is dropped once this tab is closed or
+                    // rebuilt, and a warning is most often an old secret that
+                    // is still live, so say it from here, naming the app.
+                    if cmd_rotate.busy.is_disposed()
+                        && session.is_active_tenant(&tenant_id)
+                        && let Ok(r) = &reply
+                        && !r.warnings.is_empty()
+                    {
+                        session
+                            .toast_error(format!("{rotated_app}: {}", rotation_summary(r)), None);
+                    }
+                    reply
+                }
             },
         );
     };
