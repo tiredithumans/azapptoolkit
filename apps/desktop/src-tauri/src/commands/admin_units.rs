@@ -15,8 +15,8 @@ use azapptoolkit_core::guid::is_guid;
 use azapptoolkit_core::models::{AdministrativeUnit, DirectoryRoleAssignment};
 use azapptoolkit_core::scoping::MICROSOFT_GRAPH_APP_ID;
 use azapptoolkit_core::scoping::admin_unit::{
-    AdminUnitMemberKind, DirectoryWriteMapping, covering_permission, covering_role_name,
-    directory_write_mapping, satisfies_tenant_read,
+    AdminUnitMemberKind, DirectoryWriteMapping, covering_names, directory_write_mapping,
+    satisfies_tenant_read,
 };
 use azapptoolkit_graph::{GraphClient, GraphError};
 
@@ -129,27 +129,6 @@ pub(crate) fn removable_unit_assignment<'a>(
         ));
     }
     Ok(found)
-}
-
-/// What still lets the app write everywhere despite a unit limit: a
-/// tenant-scope role among `roles` that covers `mapping`, or a held
-/// `Directory.ReadWrite.All` (among `held_values`).
-fn covering_role(
-    mapping: &DirectoryWriteMapping,
-    roles: &[DirectoryRoleAssignment],
-    held_values: &[&String],
-) -> Option<String> {
-    roles
-        .iter()
-        .filter(|r| r.is_tenant_scope())
-        .find_map(|r| covering_role_name(mapping, r.role_template_id()))
-        .map(str::to_string)
-        .or_else(|| {
-            held_values
-                .iter()
-                .any(|v| covering_permission(Some(MICROSOFT_GRAPH_APP_ID), v))
-                .then(|| "Directory.ReadWrite.All".to_string())
-        })
 }
 
 /// Why the tenant-wide write must stay, if it must.
@@ -276,7 +255,17 @@ pub(crate) async fn scope_directory_write_core(
 
     let mut result = DirectoryWriteScopeResult {
         write_held: held_writes > 0,
-        covering_role: covering_role(mapping, &roles, &held_values),
+        covering: covering_names(
+            mapping,
+            roles
+                .iter()
+                .filter(|r| r.is_tenant_scope())
+                .map(|r| r.role_template_id()),
+            held_values.iter().map(|v| v.as_str()),
+        )
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
         ..Default::default()
     };
 
@@ -659,6 +648,8 @@ mod tests {
     const USER_RW: &str = "741f803b-c850-494e-b5df-cde7c675a1ca";
     const USER_R: &str = "df021288-bdef-4463-88db-98f22de89214";
     const DIR_R: &str = "7ab1d382-f21e-4acd-a863-ba3e13f7da61";
+    const ROLE_MGMT_RW: &str = "9e3f62cf-ca93-4989-b6ce-bf83c28f9fe8";
+    const APP_ROLE_RW: &str = "06b708a9-e830-4db3-a914-8e69da51d44f";
     const USER_ADMIN: &str = "fe930be7-5e62-47db-91af-98c3a49a38b1";
     const GLOBAL_ADMIN: &str = "62e90394-69f5-4237-9190-012177145e10";
 
@@ -723,7 +714,9 @@ mod tests {
                         { "id": USER_RW, "value": "User.ReadWrite.All", "allowedMemberTypes": ["Application"] },
                         { "id": USER_R, "value": "User.Read.All", "allowedMemberTypes": ["Application"] },
                         { "id": DIR_R, "value": "Directory.Read.All", "allowedMemberTypes": ["Application"] },
-                        { "id": "19dbc75e-c2e2-444c-a770-ec69d8559fc7", "value": "Directory.ReadWrite.All", "allowedMemberTypes": ["Application"] }
+                        { "id": "19dbc75e-c2e2-444c-a770-ec69d8559fc7", "value": "Directory.ReadWrite.All", "allowedMemberTypes": ["Application"] },
+                        { "id": ROLE_MGMT_RW, "value": "RoleManagement.ReadWrite.Directory", "allowedMemberTypes": ["Application"] },
+                        { "id": APP_ROLE_RW, "value": "AppRoleAssignment.ReadWrite.All", "allowedMemberTypes": ["Application"] }
                     ]
                 }]
             })))
@@ -1061,7 +1054,7 @@ mod tests {
         expect_read_grant(&server, 201, 1).await;
         expect_strip(&server, 1).await;
         let r = run(&server, None, false).await;
-        assert_eq!(r.covering_role.as_deref(), Some("Global Administrator"));
+        assert_eq!(r.covering, ["Global Administrator"]);
         assert!(r.orgwide_removed, "the strip still removes a real grant");
     }
 
@@ -1374,6 +1367,37 @@ mod tests {
         expect_role_post(&server, 201, 1).await;
         expect_strip(&server, 1).await;
         let r = run(&server, None, false).await;
-        assert_eq!(r.covering_role.as_deref(), Some("Directory.ReadWrite.All"));
+        assert_eq!(r.covering, ["Directory.ReadWrite.All"]);
+    }
+
+    /// An app that can assign roles or permissions can lift its own limit, so
+    /// both are reported, beside any covering role: removing one of three
+    /// would leave the limit void.
+    #[tokio::test]
+    async fn everything_that_lets_the_app_lift_its_limit_is_reported() {
+        let server = MockServer::start().await;
+        mount(
+            &server,
+            &World {
+                held: &[USER_RW, USER_R, ROLE_MGMT_RW, APP_ROLE_RW],
+                roles: serde_json::json!([{
+                    "id": "ra-ga", "principalId": SP, "roleDefinitionId": GLOBAL_ADMIN,
+                    "directoryScopeId": "/"
+                }]),
+                ..World::default()
+            },
+        )
+        .await;
+        expect_role_post(&server, 201, 1).await;
+        expect_strip(&server, 1).await;
+        let r = run(&server, None, false).await;
+        assert_eq!(
+            r.covering,
+            [
+                "Global Administrator",
+                "RoleManagement.ReadWrite.Directory",
+                "AppRoleAssignment.ReadWrite.All"
+            ]
+        );
     }
 }

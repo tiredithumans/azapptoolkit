@@ -59,7 +59,7 @@ use crate::components::ui::{Button, ButtonAppearance, Callout, Field, FormError,
 use crate::state::use_session;
 use crate::util::{count_noun, parse_lines};
 use azapptoolkit_core::audit::{is_unscopable_privileged, unmanaged_mechanism_for};
-use azapptoolkit_core::scoping::admin_unit::directory_write_mapping;
+use azapptoolkit_core::scoping::admin_unit::{covering_warning, directory_write_mapping};
 use azapptoolkit_core::scoping::{
     MICROSOFT_GRAPH_APP_ID, ScopeKind, SelectedScopeLevel, scope_kind_for, selected_scope_level_for,
 };
@@ -611,12 +611,7 @@ async fn apply_admin_unit_scoped(
     }
     let mut warnings: Vec<String> = Vec::new();
     warnings.extend(r.kept_reason);
-    if let Some(covering) = r.covering_role {
-        warnings.push(format!(
-            "The app also holds {covering} tenant-wide, so its writes still reach everyone. \
-             Remove that role to make the limit real."
-        ));
-    }
+    warnings.extend(covering_warning(&r.covering));
     warnings.extend(r.warnings);
     Ok(Applied { summary, warnings })
 }
@@ -1196,7 +1191,7 @@ pub fn ScopeWizard(
                         ""
                     };
                     format!(
-                        "Assign {role}, limited to this admin unit, in place of the tenant-wide {perms}. The app keeps reading the whole directory; its writes reach only the unit's members.{over_time}"
+                        "Assign {role}, limited to this admin unit, in place of the tenant-wide {perms}. The app keeps reading the whole directory; its writes reach only the unit's members, unless something else it holds lets it write tenant-wide (the result says so).{over_time}"
                     )
                 }
             }

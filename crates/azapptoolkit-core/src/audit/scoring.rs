@@ -543,8 +543,13 @@ fn rule_sharepoint_advisory(
 /// (`SCOPED_DIRECTORY_WRITE`, the reduced scoped weight per role). Reads the
 /// HELD grants: the fix removes the grant whether or not it is declared. A
 /// limit counts only when the roles are readable, the tenant-wide permission
-/// is gone, and no tenant-scope role (the same one, or Global Administrator)
-/// still covers it. Returns the org-wide set the fix keys off.
+/// is gone, and nothing the principal holds tenant-wide voids it: a role
+/// ([`covers_tenant_wide`]) or a permission ([`covering_permission`]) that
+/// writes everyone, or lets the app give itself that write back. Returns the
+/// org-wide set the fix keys off.
+///
+/// [`covers_tenant_wide`]: crate::scoping::admin_unit::covers_tenant_wide
+/// [`covering_permission`]: crate::scoping::admin_unit::covering_permission
 fn rule_directory_write(perms: &AppPermissions) -> (RuleContribution, Vec<&ResourcePermission>) {
     use crate::scoping::admin_unit::{
         DIRECTORY_WRITE_MAPPINGS, covering_permission, covers_tenant_wide,
@@ -570,16 +575,13 @@ fn rule_directory_write(perms: &AppPermissions) -> (RuleContribution, Vec<&Resou
                 .to_string(),
         );
     }
-    // A tenant-wide Directory.ReadWrite.All writes everyone: no limit is real.
-    let directory_write_held = perms
+    // Directory.ReadWrite.All writes everyone, and an app that can assign roles
+    // or permissions can lift its own limit: beside either, no limit is real.
+    let limit_voided = perms
         .app_role_grants
         .iter()
         .any(|g| covering_permission(g.resource_app_id.as_deref(), &g.value));
-    if let Some(roles) = perms
-        .directory_roles
-        .as_ref()
-        .filter(|_| !directory_write_held)
-    {
+    if let Some(roles) = perms.directory_roles.as_ref().filter(|_| !limit_voided) {
         let mut limited: Vec<String> = Vec::new();
         for m in DIRECTORY_WRITE_MAPPINGS {
             if orgwide.iter().any(|g| g.value == m.permission) {

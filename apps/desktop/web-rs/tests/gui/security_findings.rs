@@ -1650,6 +1650,78 @@ async fn orgwide_directory_write_group_offers_the_scope_fix() {
     .await;
 }
 
+/// A write limited on an app that can give itself the write back: the Fix's
+/// dialog stays open and says so, instead of a success toast.
+#[wasm_bindgen_test]
+async fn the_directory_write_fix_says_when_the_app_can_lift_the_limit() {
+    use azapptoolkit_core::audit::{RemediationAction, RemediationKind};
+    use azapptoolkit_dto::admin_units::{AdminUnitDto, DirectoryWriteScopeResult};
+    const FIX: &str = "Limit 1 directory write permission to an admin unit";
+    ts::reset();
+    let mut run = cached_run();
+    let mut app = fixtures::audit_item(
+        "Directory Sync",
+        RiskLevel::High,
+        &[format!(
+            "{} User.ReadWrite.All",
+            issue::ORG_WIDE_DIRECTORY_WRITE
+        )],
+    );
+    app.remediations = vec![RemediationAction {
+        kind: RemediationKind::ScopeDirectoryWrite,
+        label: FIX.into(),
+        detail: "Assigns the matching admin role".into(),
+        targets: vec!["User.ReadWrite.All".into()],
+    }];
+    run.items.push(app);
+    run.total_apps = run.items.len();
+    ts::mock_ok("get_cached_audit", &run);
+    ts::mock_ok(
+        "list_admin_units",
+        &vec![AdminUnitDto {
+            id: "7d4f2a1b-2c3d-4e5f-9a0b-6c7d8e9f0a12".into(),
+            display_name: "Sales".into(),
+            dynamic: false,
+            membership_rule: None,
+            rule_processing_on: true,
+            restricted: false,
+        }],
+    );
+    ts::mock_ok(
+        "scope_directory_write",
+        &DirectoryWriteScopeResult {
+            role_assigned: true,
+            orgwide_removed: true,
+            covering: vec!["Privileged Role Administrator".into()],
+            ..Default::default()
+        },
+    );
+    let m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("Organization-wide directory write")).await;
+    m.session
+        .tenant_ui
+        .audit_expanded_group
+        .set(Some("orgwide_directory_write".to_string()));
+    ts::wait_for(|| ts::has_button_labelled(FIX)).await;
+    ts::click_button_labelled(FIX);
+    ts::wait_for(|| ts::query(".modal .admin-unit-panel label").is_some()).await;
+    let radio: web_sys::HtmlInputElement = ts::query(".modal .admin-unit-panel label input")
+        .unwrap()
+        .unchecked_into();
+    radio.click();
+    ts::tick().await;
+    ts::click_button_labelled("Limit writes");
+    ts::wait_for(|| {
+        ts::query(".modal").is_some_and(|m| {
+            m.text_content().unwrap_or_default().contains(
+                "The app also holds Privileged Role Administrator tenant-wide, so it can give \
+                 itself tenant-wide write access again. Remove it to make the limit real.",
+            )
+        })
+    })
+    .await;
+}
+
 /// One Fix for two directory writes: limiting the first keeps the Fix for
 /// the second, which it then offers (C1d).
 #[wasm_bindgen_test]

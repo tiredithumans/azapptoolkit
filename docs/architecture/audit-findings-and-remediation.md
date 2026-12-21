@@ -620,10 +620,14 @@ only the unit's members. Microsoft lets a service principal hold these roles, ve
   mapped read or `Directory.Read(Write).All`, else granted and declared), and only then strips the
   tenant-wide write and its declaration — **kept**, with the reason, when the unit was created in
   this run, has no members of the right kind, or its rule is paused (the wizard's review says so for
-  a unit just created or paused, and that an app registration's declaration goes too). A tenant-scope copy of the same role, or Global
-  Administrator, voids the limit: reported, never shown healthy. An expiry on the stripped write
-  (Rule 25) can't carry to a role assignment: the result warns with the date and the command prunes
-  the stale tag.
+  a unit just created or paused, and that an app registration's declaration goes too). Anything
+  else held tenant-wide that voids the limit is reported, all of it (`covering_names`), and never
+  shown healthy: a tenant-scope copy of the same role or a broader one, `Directory.ReadWrite.All`,
+  or a way for the app to give itself the write back (Privileged Role Administrator,
+  `RoleManagement.ReadWrite.Directory`, `AppRoleAssignment.ReadWrite.All`). `covering_warning` /
+  `covering_note` word it, telling "its writes still reach everyone" from "it can give itself
+  tenant-wide write access again". An expiry on the stripped write (Rule 25) can't carry to a role
+  assignment: the result warns with the date and the command prunes the stale tag.
 - **Admin units** are picked (a dynamic unit is refused for a group permission: dynamic rules
   can't add groups) or created by rule (a users-whose-attribute-equals builder over properties
   Microsoft documents for dynamic rules, pinned by test; `"` escaped with a backtick, a backtick
@@ -634,7 +638,8 @@ only the unit's members. Microsoft lets a service principal hold these roles, ve
 - **Rule 26** reads the direct, active role assignments once per run (sign-in `Directory.Read.All`;
   unreadable → unknown; a refusal is no gap, a transient failure is
   `AuditCoverageGap::DirectoryRoles`). Org-wide holders get the Scope fix; a limited principal gets the
-  healthy line and the reduced scoped weight, so limiting never reads as all-clear.
+  healthy line and the reduced scoped weight, so limiting never reads as all-clear. Beside a role or
+  permission that voids the limit it gets neither.
 - **The Directory roles section** lists a principal's direct, active roles; only admin-unit-scoped
   ones have Remove (re-read live; `not_admin_unit_scoped` otherwise).
 - **Limitation:** roles inherited through a role-assignable group and PIM-eligible roles are not

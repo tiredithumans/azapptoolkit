@@ -1141,6 +1141,40 @@ async fn admin_unit_path_assigns_then_reports_kept_or_removed() {
     assert_eq!(args["appId"], "app-0");
 }
 
+/// A limit the app can lift itself is not reported as done: the review leaves
+/// room for it, and the result stays on screen naming what has to go.
+#[wasm_bindgen_test]
+async fn a_limit_the_app_can_lift_stays_on_screen_as_a_warning() {
+    let _m = mount_wizard(Some(graph_app_selection("User.ReadWrite.All")));
+    ts::mock_ok("list_admin_units", &admin_units());
+    ts::mock_ok(
+        "scope_directory_write",
+        &azapptoolkit_dto::admin_units::DirectoryWriteScopeResult {
+            role_assigned: true,
+            orgwide_removed: true,
+            covering: vec![
+                "RoleManagement.ReadWrite.Directory".into(),
+                "AppRoleAssignment.ReadWrite.All".into(),
+            ],
+            ..Default::default()
+        },
+    );
+    ts::wait_for(|| ts::query(".admin-unit-panel label").is_some()).await;
+    admin_unit_radio("Sales").click();
+    ts::tick().await;
+    ts::click_button_labelled("Next");
+    ts::wait_for(|| ts::body_contains("unless something else it holds")).await;
+    ts::click_button_labelled("Grant access");
+    ts::wait_for(|| {
+        ts::body_contains(
+            "The app also holds RoleManagement.ReadWrite.Directory, \
+             AppRoleAssignment.ReadWrite.All tenant-wide, so it can give itself tenant-wide write \
+             access again. Remove them to make the limit real.",
+        )
+    })
+    .await;
+}
+
 #[wasm_bindgen_test]
 async fn create_by_rule_builds_the_rule_and_keeps_tenant_wide() {
     let _m = mount_wizard(Some(graph_app_selection("User.ReadWrite.All")));

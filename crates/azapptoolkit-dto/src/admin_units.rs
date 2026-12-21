@@ -63,7 +63,11 @@ pub struct DirectoryWriteScopeResult {
     pub orgwide_removed: bool,
     /// Why the tenant-wide write permission was kept, when it was.
     pub kept_reason: Option<String>,
-    /// A tenant-scope role that still lets the app write everywhere.
-    pub covering_role: Option<String>,
+    /// Everything the app holds tenant-wide that voids the limit, by name:
+    /// roles and Microsoft Graph permissions that write everywhere, or let the
+    /// app give itself that write back. The UI words it with
+    /// `scoping::admin_unit::covering_warning`.
+    #[serde(default)]
+    pub covering: Vec<String>,
     pub warnings: Vec<String>,
 }
