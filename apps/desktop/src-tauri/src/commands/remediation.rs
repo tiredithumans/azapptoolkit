@@ -541,9 +541,12 @@ pub(crate) async fn remediate_remove_redundant_permissions_core(
         }
     }
 
-    // An expiry set on a revoked grant must not pass to a later one. After the
+    // The expiry of a permission no longer held must not pass to a later grant
+    // of it, whether this run revoked it or it was gone already. After the
     // manifest write: the prune keeps a passed expiry while it is declared.
-    if grants_revoked && let Some(sp_id) = &sp_id {
+    if (grants_revoked || undeclared)
+        && let Some(sp_id) = &sp_id
+    {
         crate::commands::grant_expiry::prune_unheld_expiries(state, tenant_id, sp_id).await;
     }
 
@@ -1019,6 +1022,13 @@ mod tests {
         let manifest = at("PATCH", &format!("/v1.0/applications/{OBJECT}"));
         assert!(manifest < at("GET", "/v1.0/applications"));
         assert!(manifest < at("PATCH", "/v1.0/servicePrincipals/sp-app"));
+    }
+
+    /// A grant already gone before the Fix ran leaves its expiry behind. Once
+    /// undeclared too, that must go, or a later permanent grant inherits it.
+    #[tokio::test]
+    async fn the_redundant_fix_prunes_the_expiry_of_a_grant_already_gone() {
+        fix_a_redundant_permission(false, "2999-01-01", None).await;
     }
 
     /// The manifest PATCH writes the whole collection back, so it starts from
