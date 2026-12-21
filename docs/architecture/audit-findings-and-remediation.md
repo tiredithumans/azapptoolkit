@@ -567,14 +567,18 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   only on the pairs the confirm named (`AuditItem.expired_grants`), re-reading the tags and held
   assignments live. It revokes each still-held grant past its date. Every one no longer held —
   revoked now, answered 404 (a replayed delete that had landed), or gone already (an earlier run's
-  revoke whose PATCH failed) — leaves an app registration's manifest in one PATCH (so the portal's
-  "Grant admin consent" can't quietly restore it), and its tag clears only once that PATCH landed or
-  nothing was declared. If the PATCH fails the tags stay, and the Fix, run again, finishes the job.
+  revoke whose PATCH failed) — leaves an app registration's manifest in one PATCH, built from a
+  re-read just before it (so the portal's "Grant admin consent" can't quietly restore it), and its
+  tag clears only once that PATCH landed or nothing was declared. If the PATCH fails the tags stay,
+  and the Fix, run again, finishes the job.
   One declaration stays on purpose: the Exchange-scoped path strips the org-wide grant and keeps the
   permission declared, which is how the Permissions tab and the audit see the scoped access. So a
   mailbox permission already gone is first looked up in Exchange (`held_in_exchange`): still given
-  there, it stays declared and only its tag clears (`kept_in_exchange`); Exchange unreadable, both
-  stay, with a warning. A grant created after its date had passed is a re-grant, kept
+  there, it stays declared and only its tag clears (`kept_in_exchange`); Exchange unreadable, or a
+  permission on either mailbox resource whose name can't be read, both stay, with a warning naming
+  it. Exchange's error rides the result only when the session is dead, and never over a Graph one. A
+  mailbox grant revoked in this same run is undeclared without asking Exchange: asking would block an
+  operator without Exchange access from an undeclare that needs none. A grant created after its date had passed is a re-grant, kept
   (`regranted`); a pair no longer past its date is left alone (`unchanged`); a pair whose
   resource didn't resolve while some assignment still holds its role is never called gone — it
   keeps its tag and is reported failed with a warning (`unresolved`); a revoke refused, or whose

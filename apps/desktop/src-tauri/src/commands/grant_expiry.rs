@@ -17,8 +17,8 @@ use azapptoolkit_core::audit::{
     AuditPrincipalKind, GrantExpiry, expiries_in, expiry_has_passed, with_expiry,
 };
 use azapptoolkit_core::guid::is_guid;
-use azapptoolkit_core::models::AppRoleAssignment;
-use azapptoolkit_core::scoping::MICROSOFT_GRAPH_APP_ID;
+use azapptoolkit_core::models::{AppRoleAssignment, RequiredResourceAccess};
+use azapptoolkit_core::scoping::{MICROSOFT_GRAPH_APP_ID, OFFICE365_EXCHANGE_ONLINE_APP_ID};
 use azapptoolkit_exchange::ExchangeClient;
 use azapptoolkit_exchange::targets::ScopableMailPermission;
 use azapptoolkit_graph::GraphError;
@@ -353,6 +353,34 @@ pub async fn remediate_revoke_expired_grants(
     .await
 }
 
+/// Whether `required` declares `e`'s permission as an application permission.
+fn declares(required: &[RequiredResourceAccess], e: &GrantExpiry) -> bool {
+    remove_declared_access(
+        &mut required.to_vec(),
+        &e.resource_app_id,
+        &e.app_role_id,
+        Some("Role"),
+    )
+}
+
+/// The warning for mailbox permissions left declared, with their expiry,
+/// because Exchange couldn't say whether it still gives them.
+fn exchange_unreadable_warning(names: &str, err: &UiError) -> String {
+    let left = format!("Left in the app's API permissions, with the expiry date: {names}.");
+    if err.is_consent_required() {
+        // The Exchange consent, which this Fix's own error toast can't offer.
+        return format!(
+            "{left} Checking whether Exchange still gives the app this access needs a consent: \
+             grant it from the banner on the app's Permissions tab, then try again."
+        );
+    }
+    format!(
+        "{left} Couldn't check whether Exchange still gives the app this access. Try again, or \
+         remove what the app no longer uses on the Permissions tab. Reason: {}",
+        err.message
+    )
+}
+
 /// The mailbox permissions among `permissions` that Exchange still gives
 /// `app_id` through a role assignment, scoped or not. Limiting mailbox access
 /// strips the org-wide grant and keeps the permission declared on purpose: the
@@ -511,26 +539,41 @@ pub(crate) async fn revoke_expired(
     let mut kept_declared: Vec<GrantExpiry> = Vec::new();
     let mut expiry_stays: Vec<GrantExpiry> = Vec::new();
     let is_declared = |e: &GrantExpiry| {
-        app.as_ref().is_some_and(|app| {
-            let mut declared = app.required_resource_access.clone();
-            remove_declared_access(
-                &mut declared,
-                &e.resource_app_id,
-                &e.app_role_id,
-                Some("Role"),
-            )
-        })
+        app.as_ref()
+            .is_some_and(|app| declares(&app.required_resource_access, e))
     };
-    let mailbox: Vec<(GrantExpiry, ScopableMailPermission)> = plan
-        .gone
-        .iter()
-        .filter(|e| is_declared(e))
-        .filter_map(|e| {
-            let value = role_names.get(&(e.resource_app_id.clone(), e.app_role_id.clone()))?;
-            let p = ScopableMailPermission::on_resource(&e.resource_app_id, value)?;
-            Some((e.clone(), p))
-        })
-        .collect();
+    let names_of = |es: &[GrantExpiry]| es.iter().map(name).collect::<Vec<_>>().join(", ");
+    let mut mailbox: Vec<(GrantExpiry, ScopableMailPermission)> = Vec::new();
+    for e in plan.gone.iter().filter(|e| is_declared(e)) {
+        let value = role_names
+            .get(&(e.resource_app_id.clone(), e.app_role_id.clone()))
+            .filter(|v| !v.is_empty());
+        match value {
+            Some(value) => mailbox.extend(
+                ScopableMailPermission::on_resource(&e.resource_app_id, value)
+                    .map(|p| (e.clone(), p)),
+            ),
+            // With no name there is nothing to ask Exchange about, and it may
+            // be a permission Exchange still gives.
+            None if [MICROSOFT_GRAPH_APP_ID, OFFICE365_EXCHANGE_ONLINE_APP_ID]
+                .contains(&e.resource_app_id.as_str()) =>
+            {
+                expiry_stays.push(e.clone());
+            }
+            None => {}
+        }
+    }
+    if !expiry_stays.is_empty() {
+        result.warnings.push(format!(
+            "Left in the app's API permissions, with the expiry date: {}. Its name couldn't be \
+             read, so Exchange couldn't be asked whether it still gives the app this access. Try \
+             again later, or remove it on the Permissions tab.",
+            names_of(&expiry_stays)
+        ));
+    }
+    // Reported last, and only for a dead session: Exchange's other failures
+    // are not the revoke's, and their levers (its consent) are not this Fix's.
+    let mut exchange_session_dead: Option<UiError> = None;
     if let Some(app) = &app
         && !mailbox.is_empty()
     {
@@ -549,17 +592,12 @@ pub(crate) async fn revoke_expired(
             ),
             Err(err) => {
                 tracing::warn!(code = %err.code, "expired grants: Exchange unreadable");
-                expiry_stays.extend(mailbox.into_iter().map(|(e, _)| e));
-                let names: Vec<String> = expiry_stays.iter().map(name).collect();
-                result.warnings.push(format!(
-                    "Couldn't check whether Exchange still gives the app {}, so its API \
-                     permissions and expiry dates are unchanged. Try again, or remove what the \
-                     app no longer uses on the Permissions tab.",
-                    names.join(", ")
-                ));
-                if result.error.is_none() {
-                    result.error = Some(err);
-                }
+                let left: Vec<GrantExpiry> = mailbox.into_iter().map(|(e, _)| e).collect();
+                result
+                    .warnings
+                    .push(exchange_unreadable_warning(&names_of(&left), &err));
+                expiry_stays.extend(left);
+                exchange_session_dead = Some(err).filter(UiError::is_reauth_fatal);
             }
         }
     }
@@ -622,37 +660,54 @@ pub(crate) async fn revoke_expired(
 
     // One manifest PATCH for every ended grant still declared. If it fails,
     // their expiries stay, so the next run (and the next audit) sees them.
-    if let Some(app) = &app {
-        let mut next = app.required_resource_access.clone();
-        let mut undeclared: Vec<GrantExpiry> = Vec::new();
-        for e in &ended {
-            if remove_declared_access(&mut next, &e.resource_app_id, &e.app_role_id, Some("Role")) {
-                undeclared.push(e.clone());
-            }
-        }
-        if !undeclared.is_empty() {
-            let patch = azapptoolkit_graph::client::AppPatch {
-                required_resource_access: Some(next),
-                ..Default::default()
-            };
-            if let Err(err) = client.update_application(object_id, &patch).await {
-                tracing::warn!(
-                    code = err.ui_code(),
-                    "expired grants: manifest update failed"
-                );
-                if result.error.is_none() {
-                    result.error = Some(UiError::from(err));
+    let mut undeclared: Vec<GrantExpiry> =
+        ended.iter().filter(|e| is_declared(e)).cloned().collect();
+    if !undeclared.is_empty() {
+        // The PATCH writes the whole collection back, so it starts from the
+        // manifest as it is now: the revokes and Exchange took a while, and an
+        // edit made meanwhile must survive.
+        let written = match client.get_application(object_id).await {
+            Ok(fresh) => {
+                let mut next = fresh.required_resource_access;
+                undeclared.retain(|e| {
+                    remove_declared_access(
+                        &mut next,
+                        &e.resource_app_id,
+                        &e.app_role_id,
+                        Some("Role"),
+                    )
+                });
+                if undeclared.is_empty() {
+                    Ok(())
+                } else {
+                    let patch = azapptoolkit_graph::client::AppPatch {
+                        required_resource_access: Some(next),
+                        ..Default::default()
+                    };
+                    client.update_application(object_id, &patch).await
                 }
-                let names: Vec<String> = undeclared.iter().map(name).collect();
-                result.warnings.push(format!(
-                    "Removing {} from the app's API permissions failed, so the expiry dates stay \
-                     and the next audit lists them again. Try again, or remove them on the \
-                     Permissions tab: until then \"Grant admin consent\" can restore them.",
-                    names.join(", ")
-                ));
-                expiry_stays.extend(undeclared);
             }
+            Err(err) => Err(err),
+        };
+        if let Err(err) = written {
+            tracing::warn!(
+                code = err.ui_code(),
+                "expired grants: manifest update failed"
+            );
+            if result.error.is_none() {
+                result.error = Some(UiError::from(err));
+            }
+            result.warnings.push(format!(
+                "Removing {} from the app's API permissions failed, so the expiry dates stay \
+                 and the next audit lists them again. Try again, or remove them on the \
+                 Permissions tab: until then \"Grant admin consent\" can restore them.",
+                names_of(&undeclared)
+            ));
+            expiry_stays.extend(undeclared);
         }
+    }
+    if result.error.is_none() {
+        result.error = exchange_session_dead;
     }
 
     // Clear the expiries that are done with: re-granted, still given by
@@ -864,9 +919,13 @@ mod tests {
                 principal_kind,
                 confirmed,
                 now,
-                Err(UiError::validation("no_exchange", "Exchange not available")),
+                no_exchange(),
             )
             .await
+        }
+
+        fn no_exchange() -> Result<Arc<ExchangeClient>, UiError> {
+            Err(UiError::validation("no_exchange", "Exchange not available"))
         }
 
         /// [`revoke_expired`] on the app registration, for [`ROLE`] alone.
@@ -1333,7 +1392,205 @@ mod tests {
             let r = fix_the_app(&state).await;
             assert_eq!(r.already_gone, vec!["Mail.Read".to_string()]);
             assert_eq!(r.warnings.len(), 1, "{r:?}");
-            assert_eq!(r.error.map(|e| e.code).as_deref(), Some("no_exchange"));
+            assert!(r.warnings[0].contains("Exchange not available"), "{r:?}");
+            assert!(r.error.is_none(), "not a failure of the revoke: {r:?}");
+        }
+
+        /// The Fix for a gone `Mail.Read` ([`ROLE`]) and a held
+        /// `CallRecords.Read.All` ([`OTHER_ROLE`]), with Exchange answering
+        /// `exo` and the revoke answering `revoke`.
+        async fn fix_a_gone_mail_grant_beside_a_held_one(
+            server: &MockServer,
+            exo: UiError,
+            revoke: u16,
+        ) -> RevokeExpiredResult {
+            mount_sp_tags(
+                server,
+                &[tag(ROLE, "2026-11-01"), tag(OTHER_ROLE, "2026-11-01")],
+            )
+            .await;
+            mount_app(server).await;
+            mount_resource_naming(server, "Mail.Read").await;
+            mount_assignments(server, &[("a-2", OTHER_ROLE, "2026-01-01T00:00:00Z")]).await;
+            expect_delete(server, "a-2", revoke, 1).await;
+            super::super::revoke_expired(
+                &AppState::for_test(T, &server.uri()),
+                T,
+                OBJ,
+                AuditPrincipalKind::Application,
+                &[grant(ROLE), grant(OTHER_ROLE)],
+                now(),
+                Err(exo),
+            )
+            .await
+            .unwrap()
+        }
+
+        /// An unreadable Exchange leaves only its own permission as it was:
+        /// the warning names that one, not the one this run did remove.
+        #[tokio::test]
+        async fn an_unreadable_exchange_names_only_what_it_left() {
+            let server = MockServer::start().await;
+            Mock::given(method("PATCH"))
+                .and(path(format!("/v1.0/applications/{OBJ}")))
+                .and(body_json(serde_json::json!({
+                    "requiredResourceAccess": [{
+                        "resourceAppId": RES,
+                        "resourceAccess": [{ "id": ROLE, "type": "Role" }]
+                    }]
+                })))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+            expect_sp_tags(&server, &[tag(ROLE, "2026-11-01")], 1).await;
+
+            let r = fix_a_gone_mail_grant_beside_a_held_one(
+                &server,
+                UiError::validation("consent_required", "AADSTS65001"),
+                204,
+            )
+            .await;
+            assert_eq!(r.revoked, vec!["CallRecords.Read.All".to_string()]);
+            assert_eq!(r.warnings.len(), 1, "{r:?}");
+            let w = &r.warnings[0];
+            assert!(w.contains("Mail.Read") && !w.contains("CallRecords"), "{w}");
+            assert!(
+                w.contains("banner on the app's Permissions tab"),
+                "the consent this needs is offered there: {w}"
+            );
+            assert!(
+                r.error.is_none(),
+                "a consent error here would offer the Graph write consent: {r:?}"
+            );
+        }
+
+        /// Only a dead session is worth reporting from Exchange, and never
+        /// over the Graph failure that is the Fix's own.
+        #[tokio::test]
+        async fn a_dead_exchange_session_never_hides_a_graph_failure() {
+            let dead = || UiError::validation("refresh_missing", "gone");
+            for (revoke, code) in [(403, "forbidden"), (204, "refresh_missing")] {
+                let server = MockServer::start().await;
+                Mock::given(method("PATCH"))
+                    .respond_with(ResponseTemplate::new(204))
+                    .mount(&server)
+                    .await;
+                let r = fix_a_gone_mail_grant_beside_a_held_one(&server, dead(), revoke).await;
+                assert_eq!(r.error.map(|e| e.code).as_deref(), Some(code));
+            }
+        }
+
+        /// A mailbox resource whose permission has no readable name can't be
+        /// asked about in Exchange: the declaration and the expiry both stay.
+        #[tokio::test]
+        async fn a_nameless_permission_on_a_mailbox_resource_is_left_as_it_is() {
+            let unresolved = serde_json::json!([]);
+            let nameless = serde_json::json!([{
+                "id": RES_SP, "appId": RES, "displayName": "Microsoft Graph", "appRoles": []
+            }]);
+            for sps in [unresolved, nameless] {
+                let server = MockServer::start().await;
+                mount_sp_tags(&server, &[tag(ROLE, "2026-11-01")]).await;
+                mount_app(&server).await;
+                Mock::given(method("GET"))
+                    .and(path("/v1.0/servicePrincipals"))
+                    .and(query_param("$filter", format!("appId eq '{RES}'")))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({ "value": sps })),
+                    )
+                    .mount(&server)
+                    .await;
+                mount_assignments(&server, &[]).await;
+                no_manifest_write(&server).await;
+                no_sp_tag_write(&server).await;
+                let state = AppState::for_test(T, &server.uri());
+
+                let r = fix_the_app(&state).await;
+                assert_eq!(r.warnings.len(), 1, "{r:?}");
+                assert!(r.warnings[0].contains(ROLE), "{r:?}");
+            }
+        }
+
+        /// The manifest PATCH writes the whole collection back, so it starts
+        /// from a fresh read: a permission declared while the Fix ran stays.
+        #[tokio::test]
+        async fn a_permission_declared_while_the_fix_ran_survives() {
+            let server = MockServer::start().await;
+            mount_sp_tags(&server, &[tag(ROLE, "2026-11-01")]).await;
+            let app = |roles: &[&str]| {
+                let access: Vec<serde_json::Value> = roles
+                    .iter()
+                    .map(|r| serde_json::json!({ "id": r, "type": "Role" }))
+                    .collect();
+                serde_json::json!({
+                    "id": OBJ, "appId": APP, "displayName": "Call Analytics",
+                    "requiredResourceAccess": [{ "resourceAppId": RES, "resourceAccess": access }]
+                })
+            };
+            Mock::given(method("GET"))
+                .and(path(format!("/v1.0/applications/{OBJ}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(app(&[ROLE])))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/v1.0/applications/{OBJ}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(app(&[ROLE, OTHER_ROLE])))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            // Only its service principal lookup is still unanswered.
+            mount_app(&server).await;
+            mount_resource(&server).await;
+            mount_assignments(&server, &[("a-1", ROLE, "2026-01-01T00:00:00Z")]).await;
+            expect_delete(&server, "a-1", 204, 1).await;
+            expect_manifest_without_role(&server, 204).await;
+            expect_sp_tags(&server, &[], 1).await;
+            let state = AppState::for_test(T, &server.uri());
+
+            let r = fix_the_app(&state).await;
+            assert!(r.warnings.is_empty(), "{r:?}");
+        }
+
+        /// An app that can't be re-read is not written from the old copy: the
+        /// expiry stays, as for a failed write.
+        #[tokio::test]
+        async fn an_unreadable_manifest_keeps_the_expiry_and_warns() {
+            let server = MockServer::start().await;
+            mount_sp_tags(&server, &[tag(ROLE, "2026-11-01")]).await;
+            Mock::given(method("GET"))
+                .and(path(format!("/v1.0/applications/{OBJ}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": OBJ, "appId": APP, "displayName": "Call Analytics",
+                    "requiredResourceAccess": [{
+                        "resourceAppId": RES,
+                        "resourceAccess": [{ "id": ROLE, "type": "Role" }]
+                    }]
+                })))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/v1.0/applications/{OBJ}")))
+                .respond_with(ResponseTemplate::new(403))
+                .expect(1)
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            mount_app(&server).await;
+            mount_resource(&server).await;
+            mount_assignments(&server, &[("a-1", ROLE, "2026-01-01T00:00:00Z")]).await;
+            expect_delete(&server, "a-1", 204, 1).await;
+            no_manifest_write(&server).await;
+            no_sp_tag_write(&server).await;
+            let state = AppState::for_test(T, &server.uri());
+
+            let r = fix_the_app(&state).await;
+            assert_eq!(r.revoked, vec!["Chat.Read.All".to_string()]);
+            assert_eq!(r.warnings.len(), 1, "{r:?}");
+            assert_eq!(r.error.map(|e| e.code).as_deref(), Some("forbidden"));
         }
 
         /// A resource that doesn't resolve (a cached "not found") while its
