@@ -17,6 +17,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - A downgrade interrupted partway no longer loses the expiry date of a permission it granted or left in place.
 - An expired permission revoked by hand now stays flagged until it's also removed from API permissions.
 - Downgrading or cleaning up permissions no longer undoes an API permission change someone else made meanwhile.
+- The security audit now says so when a sign-in outage kept it from checking for risky service principals.
 
 ### Security
 

@@ -6,8 +6,8 @@ use jiff::SignedDuration;
 use super::prefetch::{
     GraphUsage, UsagePrefetch, ca_pre_acquire_outcome, conditional_access_outcome,
     graph_usage_from_tables, held_directory_roles, prefetch_admin_consent_grants,
-    prefetch_directory_roles, prefetch_office365_role_grants, risky_service_principals_outcome,
-    sign_in_activity_outcome, sign_in_pre_acquire_outcome,
+    prefetch_directory_roles, prefetch_office365_role_grants, risky_pre_acquire_outcome,
+    risky_service_principals_outcome, sign_in_activity_outcome, sign_in_pre_acquire_outcome,
 };
 use super::run::await_usage;
 use super::score::{
@@ -1049,8 +1049,9 @@ async fn an_unentitled_sign_in_report_is_unavailable_not_a_gap() {
 /// The pre-acquire half: a token endpoint that never gave Entra's verdict —
 /// unreachable (`AuthError::Http` → `network`), still busy after its retries
 /// (`ServiceUnavailable`) or answered by a proxy (`UnexpectedResponder`) — is
-/// the transient gap; a missing consent is the grant button, not a gap; an
-/// unclassified `/token` refusal stays unavailable.
+/// the transient gap for every check that needs its own token; a missing
+/// consent is the grant button, not a gap; an unclassified `/token` refusal
+/// stays unavailable.
 #[test]
 fn a_failed_pre_acquire_is_a_gap_only_when_entra_never_answered() {
     use azapptoolkit_auth::AuthError;
@@ -1070,12 +1071,34 @@ fn a_failed_pre_acquire_is_a_gap_only_when_entra_never_answered() {
         let (available, consent_required, _, gap) = sign_in_pre_acquire_outcome(&ui);
         assert!(!available && !consent_required, "{}", ui.code);
         assert_eq!(gap, Some(AuditCoverageGap::SignInActivity), "{}", ui.code);
+
+        // The compromised-principal check used to read every one of these as
+        // "not available in this tenant", so the run cached itself as complete.
+        let (available, risky, gap) = risky_pre_acquire_outcome(&ui);
+        assert!(!available && risky.is_empty(), "{}", ui.code);
+        assert_eq!(
+            gap,
+            Some(AuditCoverageGap::RiskyServicePrincipals),
+            "{}",
+            ui.code
+        );
+
+        let (available, _, gap) = ca_pre_acquire_outcome(&ui);
+        assert!(!available, "{}", ui.code);
+        assert_eq!(
+            gap,
+            Some(AuditCoverageGap::ConditionalAccess),
+            "{}",
+            ui.code
+        );
     }
-    assert!(!run_is_cacheable(
-        false,
-        false,
-        &[AuditCoverageGap::SignInActivity]
-    ));
+    for gap in [
+        AuditCoverageGap::SignInActivity,
+        AuditCoverageGap::RiskyServicePrincipals,
+        AuditCoverageGap::ConditionalAccess,
+    ] {
+        assert!(!run_is_cacheable(false, false, &[gap]), "{gap:?}");
+    }
 
     let (_, consent_required, _, gap) =
         sign_in_pre_acquire_outcome(&UiError::new("consent_required", "AADSTS65001", false));
@@ -1086,6 +1109,15 @@ fn a_failed_pre_acquire_is_a_gap_only_when_entra_never_answered() {
         sign_in_pre_acquire_outcome(&UiError::new("token_exchange", "HTTP 400", true));
     assert!(!consent_required);
     assert_eq!(gap, None);
+
+    // Entra's own refusals say the tenant can't use the check today:
+    // unavailable, never a permanent degraded banner.
+    for code in ["consent_required", "token_exchange", "interaction_required"] {
+        let ui = UiError::new(code, "refused", false);
+        let (available, _, gap) = risky_pre_acquire_outcome(&ui);
+        assert!(!available, "{code}");
+        assert_eq!(gap, None, "{code}");
+    }
 }
 
 #[tokio::test]

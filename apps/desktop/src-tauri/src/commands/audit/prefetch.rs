@@ -408,10 +408,8 @@ pub(crate) async fn prefetch_sign_in_activity(
     }
 }
 
-/// The token half of [`prefetch_sign_in_activity`]: a failed `AuditLog.Read.All`
-/// pre-acquire. A missing consent sets `consent_required` (the "Grant consent"
-/// button). The transient gap is a token endpoint that never gave Entra's
-/// verdict, so says nothing about the tenant's entitlement:
+/// `gap` when a token pre-acquire failed because the token endpoint never gave
+/// Entra's verdict, which says nothing about the tenant's entitlement:
 ///
 /// * `network` (`AuthError::Http`) — unreachable;
 /// * `service_unavailable` (`AuthError::ServiceUnavailable`) — a 429/5xx the
@@ -420,14 +418,25 @@ pub(crate) async fn prefetch_sign_in_activity(
 ///   firewall or portal answered in Entra's place (a block page is the
 ///   network's doing, not the tenant's licensing).
 ///
-/// Anything else — `token_exchange` (an unrecognised non-2xx, 4xx included),
-/// a keyring failure — stays *unavailable* rather than calling a permanent
-/// refusal transient.
-pub(crate) fn sign_in_pre_acquire_outcome(ui: &UiError) -> SignInPrefetch {
-    let transient = matches!(
+/// Anything else — a missing consent, `token_exchange` (an unrecognised
+/// non-2xx, 4xx included), a keyring failure — is `None`: the feature is
+/// *unavailable*, rather than a permanent refusal called transient.
+///
+/// The one home of this split: every pre-acquire whose loss switches a check
+/// off passes its failure through here (pinned by
+/// `repo_invariants/cache.rs::every_audit_pre_acquire_failure_is_classified`).
+fn pre_acquire_gap(ui: &UiError, gap: AuditCoverageGap) -> Option<AuditCoverageGap> {
+    matches!(
         ui.code.as_str(),
         "network" | "service_unavailable" | "unexpected_responder"
-    );
+    )
+    .then_some(gap)
+}
+
+/// The token half of [`prefetch_sign_in_activity`]: a failed `AuditLog.Read.All`
+/// pre-acquire. A missing consent sets `consent_required` (the "Grant consent"
+/// button); the gap is [`pre_acquire_gap`]'s.
+pub(crate) fn sign_in_pre_acquire_outcome(ui: &UiError) -> SignInPrefetch {
     tracing::info!(
         code = %ui.code,
         "AuditLog.Read.All token unavailable; skipping unused-app detection"
@@ -436,7 +445,7 @@ pub(crate) fn sign_in_pre_acquire_outcome(ui: &UiError) -> SignInPrefetch {
         false,
         ui.is_consent_required(),
         Arc::new(HashMap::new()),
-        transient.then_some(AuditCoverageGap::SignInActivity),
+        pre_acquire_gap(ui, AuditCoverageGap::SignInActivity),
     )
 }
 
@@ -643,14 +652,9 @@ pub(crate) async fn prefetch_conditional_access(
     }
 }
 
-/// The token half of [`prefetch_conditional_access`]: the same transient
-/// codes as [`sign_in_pre_acquire_outcome`] are the gap (the token endpoint
-/// never gave Entra's verdict); anything else is unavailable.
+/// The token half of [`prefetch_conditional_access`], split by
+/// [`pre_acquire_gap`].
 pub(crate) fn ca_pre_acquire_outcome(ui: &UiError) -> CaPrefetch {
-    let transient = matches!(
-        ui.code.as_str(),
-        "network" | "service_unavailable" | "unexpected_responder"
-    );
     tracing::info!(
         code = %ui.code,
         "Policy.Read.All token unavailable; network locks unknown this run"
@@ -658,7 +662,7 @@ pub(crate) fn ca_pre_acquire_outcome(ui: &UiError) -> CaPrefetch {
     (
         false,
         Arc::new(Vec::new()),
-        transient.then_some(AuditCoverageGap::ConditionalAccess),
+        pre_acquire_gap(ui, AuditCoverageGap::ConditionalAccess),
     )
 }
 
@@ -708,7 +712,8 @@ pub(crate) type RiskyPrefetch = (
 /// endpoint 403s `Authentication_RequestFromNonPremiumTenantOrB2CTenant` for
 /// unlicensed tenants) reads as *unavailable*, no gap, so most tenants do not
 /// get a permanent "degraded" banner that would train operators to ignore it.
-/// A genuine failed read on an entitled tenant IS a coverage gap: the
+/// A genuine failed read on an entitled tenant IS a coverage gap, and so is a
+/// token endpoint that never answered ([`risky_pre_acquire_outcome`]): the
 /// risky-SP check silently stopped working there, so the run must not be
 /// cached or shown as an all-clear.
 ///
@@ -723,15 +728,28 @@ pub(crate) async fn prefetch_risky_service_principals(
     tenant_id: &str,
 ) -> RiskyPrefetch {
     // Pre-acquire the scoped token so a missing consent/license surfaces
-    // before the read. Failure means the tenant cannot use the feature today
-    // — unavailable, not a gap (see the doc comment).
-    let Ok(()) = state.ensure_risky_service_principal_token(tenant_id).await else {
-        tracing::info!(
-            "audit: risky-service-principal report unavailable; skipping risky-SP check"
-        );
-        return (false, Arc::new(HashMap::new()), None);
-    };
-    risky_service_principals_outcome(client.list_risky_service_principals().await)
+    // before the read.
+    match state.ensure_risky_service_principal_token(tenant_id).await {
+        Ok(()) => risky_service_principals_outcome(client.list_risky_service_principals().await),
+        Err(err) => risky_pre_acquire_outcome(&UiError::from(err)),
+    }
+}
+
+/// The token half of [`prefetch_risky_service_principals`], split by
+/// [`pre_acquire_gap`]: a tenant that can't use the feature today is
+/// unavailable, a sign-in service that didn't answer is the gap. Every failure
+/// used to read as unavailable, so a network blip switched the
+/// compromised-principal check off and the run was cached as complete.
+pub(crate) fn risky_pre_acquire_outcome(ui: &UiError) -> RiskyPrefetch {
+    tracing::info!(
+        code = %ui.code,
+        "IdentityRiskyServicePrincipal.Read.All token unavailable; skipping risky-SP check"
+    );
+    (
+        false,
+        Arc::new(HashMap::new()),
+        pre_acquire_gap(ui, AuditCoverageGap::RiskyServicePrincipals),
+    )
 }
 
 /// The report read's half of [`prefetch_risky_service_principals`], once the

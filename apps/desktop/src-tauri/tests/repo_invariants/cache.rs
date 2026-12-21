@@ -2529,6 +2529,81 @@ fn the_audit_run_is_cached_only_behind_run_is_cacheable() {
     );
 }
 
+/// Every token the audit pre-acquires has its failure classified by
+/// `pre_acquire_gap`, so a sign-in service that never answered is a coverage
+/// gap and the run stays out of the cache.
+///
+/// The risky-service-principal check mapped EVERY token failure to "not
+/// available in this tenant" while its siblings each carried their own copy of
+/// the split: a network blip switched the compromised-principal check off and
+/// the run cached itself as a clean, complete scan. Derived from the
+/// `state.ensure_…` calls in `commands/audit/`, so a new pre-acquire is caught
+/// without a list. `EXEMPT` names the two whose loss is documented as never a
+/// gap, each still required to exist.
+#[test]
+fn every_audit_pre_acquire_failure_is_classified() {
+    use super::sources::{calls, command_modules, functions_in};
+    const CLASSIFIER: &str = "pre_acquire_gap";
+    // Both only add advice and never degrade a run by design: see "Unavailable
+    // disables, never degrades" in docs/architecture/audit-findings-and-remediation.md
+    // and `UsagePrefetch`'s doc.
+    const EXEMPT: [&str; 2] = ["prefetch_credential_activity", "prefetch_graph_usage"];
+
+    let mut acquiring: Vec<String> = Vec::new();
+    let mut offenders: Vec<String> = Vec::new();
+    let mut spelled: Vec<String> = Vec::new();
+    for (module, src) in command_modules() {
+        if !module.starts_with("commands/audit/") {
+            continue;
+        }
+        let fns = functions_in(&src);
+        // One helper level: the classifier itself, or a function that calls it.
+        let classifies = |body: &str| {
+            calls(body, CLASSIFIER)
+                || fns
+                    .iter()
+                    .any(|f| calls(&f.body, CLASSIFIER) && calls(body, &f.name))
+        };
+        for f in &fns {
+            // The codes are spelled in the classifier alone; a second copy is
+            // how the three checks drifted apart.
+            if f.body.contains("\"unexpected_responder\"") {
+                spelled.push(f.name.clone());
+            }
+            if !flatten_out_whitespace(&f.body).0.contains("state.ensure_") {
+                continue;
+            }
+            acquiring.push(f.name.clone());
+            if !EXEMPT.contains(&f.name.as_str()) && !classifies(&f.body) {
+                offenders.push(format!("{module}::{}", f.name));
+            }
+        }
+    }
+    for exempt in EXEMPT {
+        assert!(
+            acquiring.iter().any(|f| f == exempt),
+            "`{exempt}` no longer pre-acquires a token; drop it from EXEMPT"
+        );
+    }
+    assert!(
+        acquiring.len() > EXEMPT.len(),
+        "found only the exempt pre-acquires in commands/audit/ — the walk or the matcher is \
+         broken, and this rule is checking nothing"
+    );
+    assert!(
+        offenders.is_empty(),
+        "these audit reads pre-acquire a token and drop why it failed:\n  {}\n\
+         Pass the error through `{CLASSIFIER}` and return its gap, or an unreachable sign-in \
+         service reads as \"not available in this tenant\" and the run is cached as complete.",
+        offenders.join("\n  ")
+    );
+    assert_eq!(
+        spelled,
+        [CLASSIFIER],
+        "the codes that mean \"the token endpoint never answered\" belong in `{CLASSIFIER}` only"
+    );
+}
+
 /// Whether the flattened code at `at` sits DIRECTLY in the block of an
 /// `if run_is_cacheable(…)`: walk back to the nearest unmatched `{`, and the
 /// statement text before it must be that `if`. Rejects a negated condition, an

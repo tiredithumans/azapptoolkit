@@ -309,7 +309,8 @@ pub enum AuditCoverageGap {
     /// "never looked".
     ServicePrincipalIndex,
     /// The Identity Protection risky-service-principal report could not be
-    /// read even though the tenant looked entitled to it (a genuine request
+    /// read even though the tenant looked entitled to it, or its token could
+    /// not be had because the sign-in service never answered (a genuine request
     /// failure — an un-consented or unlicensed tenant reports the feature as
     /// *unavailable* instead, which is not a gap).
     ///

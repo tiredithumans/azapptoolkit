@@ -654,7 +654,11 @@ compromise flag must be re-read by every run, and the payload is one row per fla
   no coverage gap, no degraded banner, following the sign-in-report precedent that most tenants
   are not entitled. A genuine failed read on an entitled tenant (one its retries did not clear) IS
   `AuditCoverageGap::RiskyServicePrincipals`: a failed risky read means the security check
-  silently stopped working, so the run is degraded — never cached, never shown as an all-clear.
+  silently stopped working, so the run is degraded — never cached, never shown as an all-clear. So is
+  a token pre-acquire the sign-in service never answered (`risky_pre_acquire_outcome`), which used to
+  read as "unavailable" like every other token failure. `prefetch::pre_acquire_gap` is the one
+  classifier of a failed pre-acquire, shared with the sign-in report and Conditional Access, and
+  `repo_invariants/cache.rs` holds every audit pre-acquire to it.
   While unavailable, `ScoreCtx::risk_for` answers `None` even for a principal present in the map;
   Rule 22 never fires on an unchecked assumption. The sign-in report follows the same split
   (`prefetch_sign_in_activity` → `sign_in_activity_outcome`): no consent / license / role is
