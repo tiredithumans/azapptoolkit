@@ -22,6 +22,7 @@ use std::collections::HashSet;
 use azapptoolkit_core::audit::PostureCounts;
 use leptos::prelude::*;
 
+use crate::bindings::audit::risky_principals_unmatched;
 use crate::components::export_menu::ExportMenu;
 use crate::components::ui::{
     Button, ButtonAppearance, Callout, FormError, ProgressBar, SectionHeader, Spinner, TabBar,
@@ -320,6 +321,18 @@ fn PostureStrip() -> impl IntoView {
                             </Callout>
                         }
                     })
+            }}
+            // Principals Identity Protection flags that no row can show. Not a
+            // coverage gap (the run is complete and cached), but nothing below
+            // mentions them, so the strip does, above both panes and whatever
+            // else the run found. The same sentence the export carries.
+            {move || {
+                ctrl.result
+                    .with(|r| {
+                        r.as_ref()
+                            .and_then(|r| risky_principals_unmatched(r.unmatched_risky_principals))
+                    })
+                    .map(|line| view! { <Callout tone="warn">{line}</Callout> })
             }}
             // AuditLog.Read.All consent prompt — the sign-in activity report
             // (behind the Unused finding) needs it. Offered when the last run

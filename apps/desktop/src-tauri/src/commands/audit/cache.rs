@@ -71,6 +71,7 @@ impl CachedAuditRun {
         mailbox_scoping_resolved: bool,
         credential_policy_available: bool,
         credential_policy_max_days: Option<i64>,
+        unmatched_risky_principals: usize,
     ) -> Self {
         let sign_in_report_available = items.iter().any(|i| i.sign_in_report_available);
         let result = AuditRunResult {
@@ -86,6 +87,7 @@ impl CachedAuditRun {
             degraded: Vec::new(),
             completed_at: Some(completed_at.clone()),
             mailbox_scoping_resolved,
+            unmatched_risky_principals,
         };
         Self {
             completed_at,
@@ -99,6 +101,17 @@ impl CachedAuditRun {
     /// The scored items, borrowed from the shared result.
     pub(crate) fn items(&self) -> &[AuditItem] {
         &self.result.items
+    }
+
+    /// What Home shows of this run ([`get_cached_audit_summary`]).
+    pub(crate) fn summary(&self) -> CachedAuditSummary {
+        CachedAuditSummary::from_items(
+            self.items(),
+            Some(self.completed_at.clone()),
+            self.credential_policy_available,
+            self.credential_policy_max_days,
+            self.result.unmatched_risky_principals,
+        )
     }
 }
 
@@ -188,10 +201,5 @@ pub async fn get_cached_audit_summary(
     else {
         return Ok(None);
     };
-    Ok(Some(CachedAuditSummary::from_items(
-        run.items(),
-        Some(run.completed_at.clone()),
-        run.credential_policy_available,
-        run.credential_policy_max_days,
-    )))
+    Ok(Some(run.summary()))
 }

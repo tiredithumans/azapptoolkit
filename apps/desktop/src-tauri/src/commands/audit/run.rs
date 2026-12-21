@@ -288,17 +288,18 @@ pub async fn run_audit(
         now,
     );
     let total = apps.len() + sp_candidates.len();
-    // A flagged principal no row can show. Logged, not a coverage gap: with the
-    // whole index read it is a principal deleted since Identity Protection
-    // flagged it, or one created after the index was cached, and a gap would
-    // mark every run of that tenant incomplete. An incomplete index already is
-    // one (`ServicePrincipalIndex`).
-    let unmatched_risky = risky.unmatched(&sp_index, apps.iter().map(|a| a.app_id.as_str()));
-    if unmatched_risky > 0 {
+    // Flagged principals no row can show. On the result rather than only in the
+    // log: the index can be an hour old, so one of them may be an app consented
+    // and flagged since. Not a coverage gap: a principal deleted while flagged
+    // would mark every run of that tenant incomplete. An incomplete index
+    // already is one (`ServicePrincipalIndex`).
+    let unmatched_risky_principals =
+        risky.unmatched(&sp_index, apps.iter().map(|a| a.app_id.as_str()));
+    if unmatched_risky_principals > 0 {
         tracing::warn!(
-            unmatched_risky,
+            unmatched_risky_principals,
             sp_index_complete = !degraded.contains(&AuditCoverageGap::ServicePrincipalIndex),
-            "audit: Identity Protection flags principals that match nothing in this run"
+            "audit: Identity Protection flags principals this run has no row for"
         );
     }
 
@@ -567,6 +568,7 @@ pub async fn run_audit(
                 mailbox_scoping_resolved,
                 app_policy_available,
                 credential_policy_max_days,
+                unmatched_risky_principals,
             )),
         );
     }
@@ -589,6 +591,7 @@ pub async fn run_audit(
         degraded,
         completed_at: Some(completed_at),
         mailbox_scoping_resolved,
+        unmatched_risky_principals,
     })
 }
 

@@ -656,10 +656,18 @@ principal.
   hence the second key, which also keeps an app registration's flag when the SP index failed or was
   capped. Of several rows for one principal the worse wins: `confirmedCompromised` over `atRisk`,
   then the higher level (`hidden` or absent last).
-- **Rows that match nothing** are counted in the log, never named, and are not a coverage gap: with
-  the whole index read, that is a principal deleted since it was flagged or created after the index
-  was cached, and a gap would mark every run of the tenant incomplete. A failed or capped index is
-  its own gap. A `riskState` this build doesn't know is logged the same way and not flagged.
+- **Rows that match nothing** are counted, never named (`AuditRunResult.unmatched_risky_principals`,
+  from `RiskyPrincipals::unmatched`). With the whole index read, such a row is a principal deleted
+  since it was flagged, one created after the index was cached (up to an hour ago), or one whose
+  `id` is not the object id and that carries no `appId`. A `riskState` this build doesn't know adds
+  to the same count and is not flagged; the log tells the causes apart. It is **not** a coverage
+  gap: a deleted principal can stay in the report, and a gap would mark every run of that tenant
+  incomplete. A failed or capped index is its own gap. Like `mailbox_scoping_resolved`, the count
+  rides the cached run, the export coverage and every export format, and `is_complete()` ignores it.
+  Unlike that flag it hides a finding, so above 0 the run is never an all-clear
+  (`AuditExportCoverage::is_all_clear`): the posture strip says so above both panes, the Findings
+  pane drops its green callout, and Home's card drops "the tenant looks healthy". All of them use the
+  one sentence `dto::audit::risky_principals_unmatched`.
 - **Auth:** an on-demand `ScopedTokenAdapter` token for `IdentityRiskyServicePrincipal.Read.All`
   (CAE), capability `identity_protection_risk`. Audit surfaces carry no Grant-consent button, so
   consent arrives only through the readiness checklist's silent probe of every `scope_feature`.

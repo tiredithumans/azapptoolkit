@@ -103,10 +103,40 @@ pub struct AuditRunResult {
     /// it was presented then.
     #[serde(default = "default_true")]
     pub mailbox_scoping_resolved: bool,
+    /// How many principals Identity Protection reports that this run could not
+    /// put on a row: they match none of the service principals and app
+    /// registrations it read, or carry a risk state this version doesn't know.
+    ///
+    /// Not a [`Self::degraded`] gap: a principal deleted while flagged can stay
+    /// in the report, and a gap would then mark every run of that tenant
+    /// incomplete for good. But it is a flag with no finding to show for it, so
+    /// above 0 it is said on the strip, on Home and in every export, and no
+    /// surface may call the run an all-clear ([`risky_principals_unmatched`]).
+    /// Defaults to 0 for a run recorded before the field existed.
+    #[serde(default)]
+    pub unmatched_risky_principals: usize,
 }
 
 fn default_true() -> bool {
     true
+}
+
+/// The one sentence for [`AuditRunResult::unmatched_risky_principals`], shared
+/// by the posture strip, Home and the export so they can't drift apart. `None`
+/// when there is nothing to say.
+pub fn risky_principals_unmatched(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some(
+            "Identity Protection flags 1 principal this audit couldn't match. Check it in the \
+             Entra admin center."
+                .to_string(),
+        ),
+        n => Some(format!(
+            "Identity Protection flags {n} principals this audit couldn't match. Check them in \
+             the Entra admin center."
+        )),
+    }
 }
 
 /// The one sentence the export's coverage notes and the workbench's org-wide
@@ -142,10 +172,16 @@ pub struct AuditExportCoverage {
     /// completeness gap — [`Self::is_complete`] deliberately ignores it.
     #[serde(default = "default_true")]
     pub mailbox_scoping_resolved: bool,
+    /// From [`AuditRunResult::unmatched_risky_principals`]; a caveat like the
+    /// one above, ignored by [`Self::is_complete`]. A complete run with a count
+    /// here is still not an all-clear: ask [`Self::is_all_clear`].
+    #[serde(default)]
+    pub unmatched_risky_principals: usize,
 }
 
-/// A clean run's coverage: nothing cancelled, truncated or degraded, and
-/// mailbox scoping resolved — so `Default` still means "no caveats".
+/// A clean run's coverage: nothing cancelled, truncated or degraded, mailbox
+/// scoping resolved and no risky principal left unmatched — so `Default` still
+/// means "no caveats".
 impl Default for AuditExportCoverage {
     fn default() -> Self {
         Self {
@@ -156,6 +192,7 @@ impl Default for AuditExportCoverage {
             sign_in_report_available: false,
             completed_at: None,
             mailbox_scoping_resolved: true,
+            unmatched_risky_principals: 0,
         }
     }
 }
@@ -188,6 +225,11 @@ pub struct CachedAuditSummary {
     /// default-policy secret cap in days, when one is enforced.
     #[serde(default)]
     pub credential_policy_max_days: Option<i64>,
+    /// Mirrors [`AuditRunResult::unmatched_risky_principals`]: the counts above
+    /// can't show these principals, so the card must not call the tenant
+    /// healthy on them alone.
+    #[serde(default)]
+    pub unmatched_risky_principals: usize,
 }
 
 impl CachedAuditSummary {
@@ -196,6 +238,7 @@ impl CachedAuditSummary {
         completed_at: Option<String>,
         credential_policy_available: bool,
         credential_policy_max_days: Option<i64>,
+        unmatched_risky_principals: usize,
     ) -> Self {
         let worst = POSTURE_FINDING_KEYS
             .iter()
@@ -207,6 +250,7 @@ impl CachedAuditSummary {
             worst,
             credential_policy_available,
             credential_policy_max_days,
+            unmatched_risky_principals,
         }
     }
 
@@ -231,6 +275,7 @@ impl AuditRunResult {
             sign_in_report_available: self.sign_in_report_available,
             completed_at: self.completed_at.clone(),
             mailbox_scoping_resolved: self.mailbox_scoping_resolved,
+            unmatched_risky_principals: self.unmatched_risky_principals,
         }
     }
 }
@@ -243,6 +288,12 @@ impl AuditExportCoverage {
     /// "unexamined".
     pub fn is_complete(&self) -> bool {
         !self.cancelled && !self.truncated && self.degraded.is_empty()
+    }
+
+    /// `true` when a run with no findings may be shown as "nothing to fix": it
+    /// is complete, and no principal Identity Protection flags went unmatched.
+    pub fn is_all_clear(&self) -> bool {
+        self.is_complete() && self.unmatched_risky_principals == 0
     }
 }
 
@@ -479,6 +530,7 @@ mod tests {
             Some("2026-01-01T00:00:00Z".into()),
             true,
             Some(90),
+            2,
         );
         assert_eq!(s.completed_at.as_deref(), Some("2026-01-01T00:00:00Z"));
         assert_eq!(s.posture, posture_counts(&items));
@@ -558,6 +610,7 @@ mod tests {
             degraded: Vec::new(),
             completed_at: Some("2026-09-02T10:00:00+00:00".into()),
             mailbox_scoping_resolved: true,
+            unmatched_risky_principals: 0,
         }
     }
 
@@ -571,9 +624,11 @@ mod tests {
         r.truncated = true;
         r.degraded = vec![AuditCoverageGap::PerPrincipalScoring];
         r.mailbox_scoping_resolved = false;
+        r.unmatched_risky_principals = 3;
 
         let c = r.coverage();
         assert!(!c.mailbox_scoping_resolved);
+        assert_eq!(c.unmatched_risky_principals, 3);
         assert_eq!(c.total_apps, 12);
         assert!(c.cancelled);
         assert!(c.truncated);
@@ -604,6 +659,65 @@ mod tests {
         assert!(c.is_complete());
         // `Default` is a clean run's coverage.
         assert!(AuditExportCoverage::default().mailbox_scoping_resolved);
+        assert!(AuditExportCoverage::default().is_all_clear());
+    }
+
+    /// A flagged principal with no row is not a gap (the run stays complete and
+    /// cacheable), but a run holding one is never an all-clear. Nor is an
+    /// incomplete run, whatever the count says.
+    #[test]
+    fn an_unmatched_risky_principal_keeps_a_run_complete_but_not_all_clear() {
+        let mut c = run().coverage();
+        assert!(c.is_all_clear());
+        c.unmatched_risky_principals = 1;
+        assert!(c.is_complete());
+        assert!(!c.is_all_clear());
+
+        let mut partial = run().coverage();
+        partial.truncated = true;
+        assert!(!partial.is_all_clear());
+    }
+
+    #[test]
+    fn the_unmatched_risky_sentence_agrees_with_its_count() {
+        assert_eq!(risky_principals_unmatched(0), None);
+        assert_eq!(
+            risky_principals_unmatched(1).as_deref(),
+            Some(
+                "Identity Protection flags 1 principal this audit couldn't match. Check it in \
+                 the Entra admin center."
+            )
+        );
+        assert_eq!(
+            risky_principals_unmatched(12).as_deref(),
+            Some(
+                "Identity Protection flags 12 principals this audit couldn't match. Check them \
+                 in the Entra admin center."
+            )
+        );
+    }
+
+    /// Additive like `completed_at`: whatever was written before the count
+    /// existed still loads, and reads as nothing unmatched.
+    #[test]
+    fn records_from_before_the_unmatched_count_still_load() {
+        fn without_the_count<T: Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
+            let mut json = serde_json::to_value(value).unwrap();
+            json.as_object_mut()
+                .unwrap()
+                .remove("unmatched_risky_principals")
+                .expect("the count is on the wire");
+            serde_json::from_value(json).expect("a record without the count")
+        }
+        let mut r = run();
+        r.unmatched_risky_principals = 4;
+        assert_eq!(without_the_count(&r).unmatched_risky_principals, 0);
+        assert_eq!(
+            without_the_count(&r.coverage()).unmatched_risky_principals,
+            0
+        );
+        let summary = CachedAuditSummary::from_items(&[], None, false, None, 4);
+        assert_eq!(without_the_count(&summary).unmatched_risky_principals, 0);
     }
 
     /// `completed_at` is additive: a run cached (or exported) by a build from

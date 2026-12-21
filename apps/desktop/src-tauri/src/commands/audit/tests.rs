@@ -3,6 +3,7 @@
 use super::*;
 use jiff::SignedDuration;
 
+use super::export::cached_run_coverage;
 use super::prefetch::{
     GraphUsage, UsagePrefetch, ca_pre_acquire_outcome, conditional_access_outcome,
     graph_usage_from_tables, held_directory_roles, prefetch_admin_consent_grants,
@@ -34,7 +35,7 @@ use azapptoolkit_core::token::{BearerProvider, StaticTokenProvider, TokenError};
 use azapptoolkit_graph::GraphClient;
 
 use crate::dto::audit::{
-    AuditCoverageGap, AuditExportCoverage, CachedAuditSummary, MAILBOX_SCOPING_UNRESOLVED,
+    AuditCoverageGap, AuditExportCoverage, MAILBOX_SCOPING_UNRESOLVED, risky_principals_unmatched,
 };
 
 #[test]
@@ -173,6 +174,7 @@ fn the_cached_run_is_stored_typed_and_summarized_from_its_own_stamp() {
             true,
             true,
             Some(90),
+            3,
         )),
     );
     let run = cache
@@ -189,12 +191,7 @@ fn the_cached_run_is_stored_typed_and_summarized_from_its_own_stamp() {
             .is_none(),
         "an untyped read of the typed run entry must miss"
     );
-    let summary = CachedAuditSummary::from_items(
-        run.items(),
-        Some(run.completed_at.clone()),
-        run.credential_policy_available,
-        run.credential_policy_max_days,
-    );
+    let summary = run.summary();
     assert_eq!(
         summary.completed_at.as_deref(),
         Some("2026-01-01T00:00:00Z")
@@ -203,6 +200,11 @@ fn the_cached_run_is_stored_typed_and_summarized_from_its_own_stamp() {
     // The policy state survives the round trip into the Home summary.
     assert_eq!(summary.credential_policy_max_days, Some(90));
     assert!(summary.credential_policy_available);
+    // A run with flagged principals it couldn't match is cached, so every read
+    // of the entry has to repeat them: the workbench, Home and the export.
+    assert_eq!(run.result.unmatched_risky_principals, 3);
+    assert_eq!(summary.unmatched_risky_principals, 3);
+    assert_eq!(cached_run_coverage(&run).unmatched_risky_principals, 3);
 }
 
 fn sp(id: &str, app_id: &str, sp_type: Option<&str>) -> ServicePrincipal {
@@ -638,6 +640,7 @@ fn complete(total: usize) -> AuditExportCoverage {
         sign_in_report_available: true,
         completed_at: Some("2026-09-02T09:00:00+00:00".to_string()),
         mailbox_scoping_resolved: true,
+        unmatched_risky_principals: 0,
     }
 }
 
@@ -810,6 +813,33 @@ fn an_unresolved_mailbox_scoping_run_says_so_in_every_export() {
     // …and a resolved run carries none of it.
     let clean = audit_to_json(&items, &complete(1)).expect("serialize");
     assert!(!clean.contains(MAILBOX_SCOPING_UNRESOLVED));
+}
+
+/// A flagged principal the run couldn't match has no row in the file, so the
+/// file has to say it exists. The run itself is complete and cacheable.
+#[test]
+fn an_unmatched_risky_principal_is_said_in_every_export() {
+    let items = vec![sample("App A")];
+    let coverage = AuditExportCoverage {
+        unmatched_risky_principals: 2,
+        ..complete(1)
+    };
+    assert!(coverage.is_complete());
+    let line = risky_principals_unmatched(2).unwrap();
+
+    let csv = export_audit_csv(items.clone(), &coverage);
+    assert!(csv.contains(&format!("# {line}")), "{csv}");
+
+    let html = audit_to_html(&items, &coverage);
+    assert!(html.contains(&html_escape(&line)), "{html}");
+
+    let json = audit_to_json(&items, &coverage).expect("serialize");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["unmatched_risky_principals"], serde_json::json!(2));
+    assert_eq!(v["coverage_notes"], serde_json::json!([line]));
+
+    let clean = export_audit_csv(items, &complete(1));
+    assert!(!clean.contains("Identity Protection"), "{clean}");
 }
 
 /// The positive case must stay boring: a complete run's export carries the
@@ -1480,8 +1510,8 @@ fn the_worse_of_two_risky_rows_wins() {
     }
 }
 
-/// A flagged principal the run holds no row for is counted, so it can be
-/// logged instead of vanishing.
+/// A flagged principal the run holds no row for is counted, so the run can say
+/// so instead of losing it.
 #[test]
 fn risky_rows_that_match_nothing_are_counted() {
     let risky = flagged(vec![
@@ -1502,6 +1532,43 @@ fn risky_rows_that_match_nothing_are_counted() {
     assert_eq!(risky.unmatched(&index, ["app-3"].into_iter()), 2);
     assert_eq!(risky.unmatched(&[], std::iter::empty()), 5);
     assert_eq!(flagged(vec![]).unmatched(&index, std::iter::empty()), 0);
+}
+
+/// The other cause: a `riskState` this version doesn't know is neither a flag
+/// nor proof of safety. It counts even when it is all the report holds and its
+/// principal is one the run read, while the four settled states never do.
+#[test]
+fn a_risk_state_this_version_does_not_know_counts_as_unmatched() {
+    let index = [sp("sp-1", "app-1", Some("Application"))];
+    let count = |rows| flagged(rows).unmatched(&index, std::iter::empty());
+    let mut no_state = risky_row("sp-1", "app-1", "atRisk", "high");
+    no_state["riskState"] = serde_json::Value::Null;
+
+    assert_eq!(
+        count(vec![risky_row(
+            "sp-1",
+            "app-1",
+            "unknownFutureValue",
+            "high"
+        )]),
+        1
+    );
+    assert_eq!(count(vec![no_state.clone()]), 1);
+    for settled in ["none", "confirmedSafe", "remediated", "dismissed"] {
+        assert_eq!(
+            count(vec![risky_row("gone", "gone-app", settled, "none")]),
+            0,
+            "{settled}"
+        );
+    }
+    // Beside a matched flag, and added to one that matches nothing.
+    let matched = risky_row("sp-1", "app-1", "atRisk", "high");
+    assert_eq!(count(vec![matched, no_state.clone()]), 1);
+    let gone = risky_row("gone", "gone-app", "atRisk", "high");
+    assert_eq!(count(vec![gone, no_state]), 2);
+    // An unknown state is never shown as a flag.
+    let unknown = flagged(vec![risky_row("sp-1", "app-1", "somethingNew", "high")]);
+    assert_eq!(unknown.flag_for(Some("sp-1"), "app-1"), None);
 }
 
 /// The SP index can fail or stop at its cap. An app registration's `appId` is

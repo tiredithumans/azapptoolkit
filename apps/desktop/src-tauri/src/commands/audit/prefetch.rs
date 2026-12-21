@@ -760,31 +760,16 @@ pub(crate) fn risky_service_principals_outcome(
 ) -> RiskyPrefetch {
     match read {
         Ok(rows) => {
-            // A state this build doesn't know is not proof of safety, and not a
-            // flag either: say so in the log rather than drop it unseen.
-            let unknown_state = rows
-                .iter()
-                .filter(|r| {
-                    !matches!(
-                        r.risk_state.as_deref(),
-                        Some(
-                            "none"
-                                | "confirmedSafe"
-                                | "remediated"
-                                | "dismissed"
-                                | "atRisk"
-                                | "confirmedCompromised"
-                        )
-                    )
-                })
-                .count();
-            if unknown_state > 0 {
+            let risky = RiskyPrincipals::new(rows);
+            // The run reports these with the unmatched ones; only the log says
+            // which of the two causes it was.
+            if risky.unknown_state > 0 {
                 tracing::warn!(
-                    unknown_state,
+                    unknown_state = risky.unknown_state,
                     "audit: risky-service-principal rows carry a risk state this version doesn't know; not flagged"
                 );
             }
-            (true, Arc::new(RiskyPrincipals::new(rows)), None)
+            (true, Arc::new(risky), None)
         }
         Err(err) if matches!(&err, GraphError::Forbidden(body) if looks_like_missing_license(body)) =>
         {

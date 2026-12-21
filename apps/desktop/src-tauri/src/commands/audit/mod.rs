@@ -209,6 +209,9 @@ pub(crate) struct RiskyPrincipals {
     rows: Vec<RiskyPrincipal>,
     by_id: HashMap<String, usize>,
     by_app_id: HashMap<String, usize>,
+    /// Rows whose `riskState` this version doesn't know. Not flagged, and not
+    /// proof of safety: they count as unmatched.
+    pub(crate) unknown_state: usize,
 }
 
 /// One flagged row. Ids are lower-cased, empty when the report omits them.
@@ -236,21 +239,27 @@ impl RiskyPrincipal {
 
 impl RiskyPrincipals {
     /// Keeps the two risky states. `none`, `confirmedSafe`, `remediated` and
-    /// `dismissed` are not findings.
+    /// `dismissed` are not findings; any other state is only counted.
     pub(crate) fn new(report: Vec<RiskyServicePrincipal>) -> Self {
         let key = |id: Option<String>| id.unwrap_or_default().to_ascii_lowercase();
+        let mut unknown_state = 0;
         let mut rows: Vec<RiskyPrincipal> = report
             .into_iter()
             .filter_map(|r| {
-                let state = r
-                    .risk_state
-                    .filter(|s| matches!(s.as_str(), "confirmedCompromised" | "atRisk"))?;
-                Some(RiskyPrincipal {
-                    id: key(r.id),
-                    app_id: key(r.app_id),
-                    state,
-                    level: r.risk_level.unwrap_or_else(|| "unknown".to_string()),
-                })
+                let state = r.risk_state.unwrap_or_default();
+                match state.as_str() {
+                    "confirmedCompromised" | "atRisk" => Some(RiskyPrincipal {
+                        id: key(r.id),
+                        app_id: key(r.app_id),
+                        state,
+                        level: r.risk_level.unwrap_or_else(|| "unknown".to_string()),
+                    }),
+                    "none" | "confirmedSafe" | "remediated" | "dismissed" => None,
+                    _ => {
+                        unknown_state += 1;
+                        None
+                    }
+                }
             })
             .collect();
         rows.sort_by_key(|r| std::cmp::Reverse(r.severity()));
@@ -269,6 +278,7 @@ impl RiskyPrincipals {
             rows,
             by_id,
             by_app_id,
+            unknown_state,
         }
     }
 
@@ -289,15 +299,16 @@ impl RiskyPrincipals {
         Some((&row.state, &row.level))
     }
 
-    /// How many flagged rows match none of the run's service principals or app
-    /// registrations, so no audit row can show them.
+    /// How many reported principals no audit row can show: the flagged ones
+    /// that match none of the run's service principals or app registrations,
+    /// and those in a state this version doesn't know.
     pub(crate) fn unmatched<'a>(
         &self,
         sps: &'a [ServicePrincipal],
         app_ids: impl Iterator<Item = &'a str>,
     ) -> usize {
         if self.rows.is_empty() {
-            return 0;
+            return self.unknown_state;
         }
         let ids: HashSet<String> = sps.iter().map(|sp| sp.id.to_ascii_lowercase()).collect();
         let app_ids: HashSet<String> = sps
@@ -307,10 +318,12 @@ impl RiskyPrincipals {
             .filter(|id| !id.is_empty())
             .map(str::to_ascii_lowercase)
             .collect();
-        self.rows
+        let no_row = self
+            .rows
             .iter()
             .filter(|r| !ids.contains(&r.id) && !app_ids.contains(&r.app_id))
-            .count()
+            .count();
+        no_row + self.unknown_state
     }
 }
 

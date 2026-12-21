@@ -57,6 +57,7 @@ fn cached_run() -> AuditRunResult {
         degraded: Vec::new(),
         completed_at: None,
         mailbox_scoping_resolved: true,
+        unmatched_risky_principals: 0,
     }
 }
 
