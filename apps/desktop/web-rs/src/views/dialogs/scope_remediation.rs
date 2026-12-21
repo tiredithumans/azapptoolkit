@@ -547,9 +547,10 @@ pub fn ScopeSharePointButton(
 
 /// Rule 26's Fix: limit a tenant-wide directory write to an admin unit. Picks
 /// (or creates) the unit, shows what the role also allows and what the app
-/// can no longer do, then runs the same core as the wizard. Anything kept, or
-/// anything held that voids the limit, stays in the modal and keeps the row's
-/// Fix.
+/// can no longer do, then runs the same core as the wizard. A write that was
+/// kept stays in the modal and keeps the row's Fix. Anything held that voids
+/// the limit stays in the modal too, but the write itself was removed, so that
+/// permission leaves the Fix.
 #[component]
 pub fn ScopeDirectoryWriteButton(
     target: ScopeFixTarget,
