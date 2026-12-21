@@ -15,6 +15,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - Downgrading a permission no longer puts its expiry date on a narrower permission the app already had.
 - Running "Revoke expired grants" again now finishes removing them from API permissions if the first try couldn't.
 - A downgrade interrupted partway no longer loses the expiry date of a permission it granted or left in place.
+- An expired permission revoked by hand now stays flagged until it's also removed from API permissions.
 
 ### Security
 

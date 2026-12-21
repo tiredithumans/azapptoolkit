@@ -547,7 +547,10 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   which patches the SP index row; the expiry writers also drop the cached audit run (a HideApp
   toggle doesn't).
 - **An expiry ends with its grant.** Every revoke path prunes the expiries the SP no longer holds a
-  grant for (`prune_unheld_expiries`, best-effort), and a downgrade moves the expiry onto the
+  grant for (`prune_unheld_expiries`, best-effort, run after any manifest write). One past its date
+  stays while the app registration still declares the permission: it is what has the audit list it
+  and the Fix undeclare it. Only such an expiry costs a read of the app, and an unreadable app keeps
+  it; removing the declaration on the Permissions tab prunes it. A downgrade moves the expiry onto the
   narrower grant it made (`carry_expiry`) — pinned by
   `every_app_role_revoke_prunes_unheld_expiries`. A narrower grant already held keeps its own date or
   none. One made here is dated even when a later step failed, as a retry finds it already held; a

@@ -507,11 +507,6 @@ pub(crate) async fn remediate_remove_redundant_permissions_core(
         }
     }
 
-    // An expiry set on a revoked grant must not pass to a later one.
-    if grants_revoked && let Some(sp_id) = &sp_id {
-        crate::commands::grant_expiry::prune_unheld_expiries(state, tenant_id, sp_id).await;
-    }
-
     // One trailing manifest patch for every narrower permission whose grant is
     // gone (just revoked, or never granted).
     let mut next = app.required_resource_access.clone();
@@ -544,6 +539,12 @@ pub(crate) async fn remediate_remove_redundant_permissions_core(
                 }
             }
         }
+    }
+
+    // An expiry set on a revoked grant must not pass to a later one. After the
+    // manifest write: the prune keeps a passed expiry while it is declared.
+    if grants_revoked && let Some(sp_id) = &sp_id {
+        crate::commands::grant_expiry::prune_unheld_expiries(state, tenant_id, sp_id).await;
     }
 
     // Same deliberate exception as remove-expired-credentials: a partial success
@@ -868,6 +869,120 @@ mod tests {
                 .all(|r| r.method.as_str() != "DELETE" && r.method.as_str() != "PATCH"),
             "a vetoed plan must mutate nothing"
         );
+    }
+
+    /// The prune keeps a passed expiry while its permission is declared, so
+    /// this Fix, which undeclares it, prunes only after the manifest write.
+    #[tokio::test]
+    async fn the_redundant_fix_prunes_expiries_after_its_manifest_write() {
+        const BROAD: &str = "7ab1d382-f21e-4acd-a863-ba3e13f7da61";
+        const NARROW: &str = "df021288-bdef-4463-88db-98f22de89214";
+        let server = MockServer::start().await;
+        let access = |ids: &[&str]| {
+            let access: Vec<serde_json::Value> = ids
+                .iter()
+                .map(|id| serde_json::json!({"id": id, "type": "Role"}))
+                .collect();
+            serde_json::json!({
+                "id": OBJECT, "appId": "app-1", "displayName": "App One",
+                "requiredResourceAccess": [{"resourceAppId": GRAPH, "resourceAccess": access}]
+            })
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("/v1.0/applications/{OBJECT}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(access(&[BROAD, NARROW])))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let get_app = format!("/v1.0/applications/{OBJECT}");
+        mock_get(&server, &get_app, None, access(&[BROAD])).await;
+        mock_get(
+            &server,
+            "/v1.0/servicePrincipals",
+            Some(&format!("appId eq '{GRAPH}'")),
+            serde_json::json!({"value": [{
+                "id": "sp-graph", "appId": GRAPH, "displayName": "Microsoft Graph",
+                "appRoles": [
+                    {"id": BROAD, "allowedMemberTypes": ["Application"],
+                     "displayName": "Read directory data", "value": "Directory.Read.All"},
+                    {"id": NARROW, "allowedMemberTypes": ["Application"],
+                     "displayName": "Read all users", "value": "User.Read.All"}
+                ]
+            }]}),
+        )
+        .await;
+        mock_get(
+            &server,
+            "/v1.0/servicePrincipals",
+            Some("appId eq 'app-1'"),
+            serde_json::json!({"value": [{"id": "sp-app", "appId": "app-1"}]}),
+        )
+        .await;
+        let row = |id: &str, role: &str| {
+            serde_json::json!({"id": id, "principalId": "sp-app", "resourceId": "sp-graph",
+                               "appRoleId": role})
+        };
+        let grants = "/v1.0/servicePrincipals/sp-app/appRoleAssignments";
+        Mock::given(method("GET"))
+            .and(path(grants))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"value": [row("a-broad", BROAD), row("a-narrow", NARROW)]}),
+            ))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        mock_get(
+            &server,
+            grants,
+            None,
+            serde_json::json!({"value": [row("a-broad", BROAD)]}),
+        )
+        .await;
+        mock_get(
+            &server,
+            "/v1.0/applications",
+            Some("appId eq 'app-1'"),
+            serde_json::json!({"value": [{"id": OBJECT, "appId": "app-1"}]}),
+        )
+        .await;
+        // Long past, because the Fix prunes at the real clock.
+        let tag = format!("azapptoolkit:grantExpiry:v1|{GRAPH}|{NARROW}|2020-01-01");
+        mock_get(
+            &server,
+            "/v1.0/servicePrincipals/sp-app",
+            None,
+            serde_json::json!({"id": "sp-app", "appId": "app-1", "tags": [tag]}),
+        )
+        .await;
+        for (verb, at) in [
+            ("DELETE", format!("{grants}/a-narrow")),
+            ("PATCH", get_app.clone()),
+            ("PATCH", "/v1.0/servicePrincipals/sp-app".to_string()),
+        ] {
+            Mock::given(method(verb))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+
+        let state = AppState::for_test(TENANT, &server.uri());
+        let outcome = remediate_remove_redundant_permissions_core(&state, TENANT, OBJECT)
+            .await
+            .expect("every step is mocked");
+        assert_eq!(outcome.removed, vec!["User.Read.All".to_string()]);
+
+        let requests = server.received_requests().await.unwrap_or_default();
+        let at = |verb: &str, path: &str| {
+            requests
+                .iter()
+                .position(|r| r.method.as_str() == verb && r.url.path() == path)
+                .unwrap_or_else(|| panic!("no {verb} {path}"))
+        };
+        let manifest = at("PATCH", &get_app);
+        assert!(manifest < at("GET", "/v1.0/applications"));
+        assert!(manifest < at("PATCH", "/v1.0/servicePrincipals/sp-app"));
     }
 
     // ---------------- expired-credentials handler ----------------

@@ -21,7 +21,7 @@ use azapptoolkit_core::models::{AppRoleAssignment, RequiredResourceAccess};
 use azapptoolkit_core::scoping::{MICROSOFT_GRAPH_APP_ID, OFFICE365_EXCHANGE_ONLINE_APP_ID};
 use azapptoolkit_exchange::ExchangeClient;
 use azapptoolkit_exchange::targets::ScopableMailPermission;
-use azapptoolkit_graph::GraphError;
+use azapptoolkit_graph::{GraphClient, GraphError};
 
 use crate::commands::applications::{invalidate_app_detail_state, record_sp_tags};
 use crate::commands::exchange::{exchange_client, resolve_mail_scopes};
@@ -188,7 +188,44 @@ pub(crate) async fn write_expiries(
 /// Best-effort, after a revoke landed: drops the expiry tags on
 /// `sp_object_id` whose app role it no longer holds, so a later grant of the
 /// same permission doesn't inherit a date set for the revoked one.
+///
+/// One stays: an expiry past its date whose permission the app registration
+/// still declares. It is what has the audit list the permission and the Fix
+/// take it out of the manifest; without it "Grant admin consent" would bring
+/// the grant back with no date.
 pub(crate) async fn prune_unheld_expiries(state: &AppState, tenant_id: &str, sp_object_id: &str) {
+    prune_unheld_expiries_at(state, tenant_id, sp_object_id, Timestamp::now()).await;
+}
+
+/// The permissions the app registration behind `sp_object_id` declares; none
+/// when it has no registration here (a vendor app, a managed identity).
+async fn declared_by_sp(
+    client: &GraphClient,
+    sp_object_id: &str,
+) -> Result<Vec<RequiredResourceAccess>, GraphError> {
+    let Some(sp) = client
+        .get_service_principal_by_object_id(sp_object_id)
+        .await?
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(app) = client.find_application_by_app_id(&sp.app_id).await? else {
+        return Ok(Vec::new());
+    };
+    // Read again by id: only that read asks Graph for the manifest by name.
+    Ok(client
+        .get_application(&app.id)
+        .await?
+        .required_resource_access)
+}
+
+/// [`prune_unheld_expiries`]'s core, at `now`.
+async fn prune_unheld_expiries_at(
+    state: &AppState,
+    tenant_id: &str,
+    sp_object_id: &str,
+    now: Timestamp,
+) {
     let client = state.graph_for(tenant_id);
     let gate = state.single_flight(&sp_tags_gate_key(tenant_id, sp_object_id));
     let _held = gate.lock().await;
@@ -215,8 +252,21 @@ pub(crate) async fn prune_unheld_expiries(state: &AppState, tenant_id: &str, sp_
     };
     // Role ids are GUIDs, so matching on the role alone is exact in practice
     // (assignments name the resource by its SP object id, tags by its appId).
+    let mut unheld: Vec<GrantExpiry> = expiries;
+    unheld.retain(|e| !held.contains(&e.app_role_id));
+    let passed = |e: &GrantExpiry| expiry_has_passed(e.expires_on, now);
+    if unheld.iter().any(passed) {
+        match declared_by_sp(&client, sp_object_id).await {
+            Ok(declared) => unheld.retain(|e| !(passed(e) && declares(&declared, e))),
+            Err(err) => {
+                // Not known to be undeclared, so every passed one stays.
+                tracing::warn!(code = err.ui_code(), "expiry prune: app unreadable");
+                unheld.retain(|e| !passed(e));
+            }
+        }
+    }
     let mut next = tags.clone();
-    for e in expiries.iter().filter(|e| !held.contains(&e.app_role_id)) {
+    for e in &unheld {
         if let Some(n) = with_expiry(&next, &e.resource_app_id, &e.app_role_id, None) {
             next = n;
         }
@@ -888,7 +938,9 @@ mod tests {
 
     mod graph {
         use super::*;
-        use wiremock::matchers::{body_json, body_string_contains, method, path, query_param};
+        use wiremock::matchers::{
+            body_json, body_string_contains, method, path, query_param, query_param_contains,
+        };
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         const T: &str = "tenant-1";
@@ -2087,7 +2139,155 @@ mod tests {
             expect_sp_tags(&server, &["HideApp".into(), kept], 1).await;
             let state = AppState::for_test(T, &server.uri());
 
-            prune_unheld_expiries(&state, T, SP).await;
+            prune_unheld_expiries_at(&state, T, SP, now()).await;
+        }
+
+        /// [`SP`] read by id, and the app registration behind it found by
+        /// `appId`: [`mount_app`]'s when `registered`, else none.
+        async fn mount_sp_and_its_app(server: &MockServer, registered: bool) {
+            Mock::given(method("GET"))
+                .and(path(format!("/v1.0/servicePrincipals/{SP}")))
+                .and(query_param_contains("$select", "appId"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": SP, "appId": APP, "displayName": "Call Analytics"
+                })))
+                .mount(server)
+                .await;
+            let found = if registered {
+                serde_json::json!([{ "id": OBJ, "appId": APP, "displayName": "Call Analytics" }])
+            } else {
+                serde_json::json!([])
+            };
+            Mock::given(method("GET"))
+                .and(path("/v1.0/applications"))
+                .and(query_param("$filter", format!("appId eq '{APP}'")))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": found })),
+                )
+                .mount(server)
+                .await;
+        }
+
+        /// X47: any other revoke on the principal prunes, and must not take
+        /// the expiry the Fix kept because its manifest write failed.
+        #[tokio::test]
+        async fn a_prune_keeps_a_passed_expiry_still_declared() {
+            let server = MockServer::start().await;
+            let passed = tag(ROLE, "2026-11-01");
+            mount_sp_tags(&server, &[passed.clone(), tag(OTHER_ROLE, "2026-12-25")]).await;
+            mount_assignments(&server, &[]).await;
+            mount_app(&server).await;
+            mount_sp_and_its_app(&server, true).await;
+            // The other one is declared too, but not past its date.
+            expect_sp_tags(&server, &[passed], 1).await;
+            let state = AppState::for_test(T, &server.uri());
+
+            prune_unheld_expiries_at(&state, T, SP, now()).await;
+        }
+
+        /// A grant revoked by hand and declared nowhere makes no noise.
+        #[tokio::test]
+        async fn a_prune_drops_a_passed_expiry_declared_nowhere() {
+            let server = MockServer::start().await;
+            mount_sp_tags(&server, &[tag(ROLE, "2026-11-01")]).await;
+            mount_assignments(&server, &[]).await;
+            mount_sp_and_its_app(&server, false).await;
+            expect_sp_tags(&server, &[], 1).await;
+            let state = AppState::for_test(T, &server.uri());
+
+            prune_unheld_expiries_at(&state, T, SP, now()).await;
+        }
+
+        /// An app that can't be read may still declare it: the expiry stays.
+        #[tokio::test]
+        async fn a_prune_that_cannot_read_the_app_keeps_a_passed_expiry() {
+            let server = MockServer::start().await;
+            mount_sp_tags(&server, &[tag(ROLE, "2026-11-01")]).await;
+            mount_assignments(&server, &[]).await;
+            mount_sp_and_its_app(&server, true).await;
+            Mock::given(method("GET"))
+                .and(path(format!("/v1.0/applications/{OBJ}")))
+                .respond_with(ResponseTemplate::new(403))
+                .expect(1)
+                .mount(&server)
+                .await;
+            no_sp_tag_write(&server).await;
+            let state = AppState::for_test(T, &server.uri());
+
+            prune_unheld_expiries_at(&state, T, SP, now()).await;
+        }
+
+        /// Only a passed, unheld expiry is worth reading the app for.
+        #[tokio::test]
+        async fn a_prune_reads_the_app_only_for_a_passed_expiry() {
+            let server = MockServer::start().await;
+            mount_sp_tags(
+                &server,
+                &[tag(ROLE, "2026-12-25"), tag(OTHER_ROLE, "2026-11-01")],
+            )
+            .await;
+            mount_assignments(&server, &[("a-2", OTHER_ROLE, "2026-01-01T00:00:00Z")]).await;
+            expect_sp_tags(&server, &[tag(OTHER_ROLE, "2026-11-01")], 1).await;
+            let state = AppState::for_test(T, &server.uri());
+
+            prune_unheld_expiries_at(&state, T, SP, now()).await;
+            let read = server.received_requests().await.unwrap();
+            assert!(
+                read.iter().all(|r| !r.url.path().contains("applications")),
+                "{read:?}"
+            );
+        }
+
+        /// Taking the declaration out by hand ends the expiry kept for it.
+        #[tokio::test]
+        async fn removing_the_declaration_ends_its_passed_expiry() {
+            let server = MockServer::start().await;
+            // Long past, because the command prunes at the real clock.
+            mount_sp_tags(&server, &[tag(ROLE, "2020-01-01")]).await;
+            mount_assignments(&server, &[]).await;
+            Mock::given(method("GET"))
+                .and(path(format!("/v1.0/applications/{OBJ}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": OBJ, "appId": APP, "displayName": "Call Analytics",
+                    "requiredResourceAccess": [{
+                        "resourceAppId": RES,
+                        "resourceAccess": [
+                            { "id": ROLE, "type": "Role" },
+                            { "id": OTHER_ROLE, "type": "Role" }
+                        ]
+                    }]
+                })))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/v1.0/applications/{OBJ}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": OBJ, "appId": APP, "displayName": "Call Analytics",
+                    "requiredResourceAccess": [{
+                        "resourceAppId": RES,
+                        "resourceAccess": [{ "id": OTHER_ROLE, "type": "Role" }]
+                    }]
+                })))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            mount_app(&server).await;
+            mount_sp_and_its_app(&server, true).await;
+            expect_manifest_without_role(&server, 204).await;
+            expect_sp_tags(&server, &[], 1).await;
+            let state = AppState::for_test(T, &server.uri());
+
+            crate::commands::permissions::remove_declared_permission_core(
+                &state,
+                T,
+                OBJ,
+                RES,
+                ROLE,
+                crate::dto::permissions::PermissionKind::Application,
+            )
+            .await
+            .unwrap();
         }
 
         /// Minor 6 (re-graded): a tag write patches the SP index row but keeps

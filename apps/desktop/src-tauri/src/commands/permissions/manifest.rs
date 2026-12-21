@@ -25,17 +25,38 @@ pub async fn remove_declared_permission(
     permission_id: String,
     kind: PermissionKind,
 ) -> Result<(), UiError> {
+    remove_declared_permission_core(
+        &state,
+        &tenant_id,
+        &object_id,
+        &resource_app_id,
+        &permission_id,
+        kind,
+    )
+    .await
+}
+
+/// The body of [`remove_declared_permission`], over `&AppState` so it can be
+/// driven against a mock Graph.
+pub(crate) async fn remove_declared_permission_core(
+    state: &AppState,
+    tenant_id: &str,
+    object_id: &str,
+    resource_app_id: &str,
+    permission_id: &str,
+    kind: PermissionKind,
+) -> Result<(), UiError> {
     // `None` for Unknown — a raw-GUID row whose declared type we couldn't
     // classify, so match on the permission id alone.
     let entry_type = entry_type_for(kind).ok();
 
-    let client = state.graph_for(&tenant_id);
-    let app = client.get_application(&object_id).await?;
+    let client = state.graph_for(tenant_id);
+    let app = client.get_application(object_id).await?;
 
     let mut next = app.required_resource_access.clone();
     // Nothing matched — already gone. Succeed without a write so a double-click
     // (or a stale snapshot) doesn't clobber the manifest.
-    if !remove_declared_access(&mut next, &resource_app_id, &permission_id, entry_type) {
+    if !remove_declared_access(&mut next, resource_app_id, permission_id, entry_type) {
         return Ok(());
     }
 
@@ -43,8 +64,15 @@ pub async fn remove_declared_permission(
         required_resource_access: Some(next),
         ..Default::default()
     };
-    client.update_application(&object_id, &patch).await?;
-    invalidate_app_detail_state(&state.cache, &tenant_id);
+    client.update_application(object_id, &patch).await?;
+    invalidate_app_detail_state(&state.cache, tenant_id);
+    // A passed expiry outlives its grant only while the permission is declared,
+    // so this ends it. Best-effort, like every prune; delegated ones carry none.
+    if entry_type != Some("Scope")
+        && let Ok(Some(sp)) = client.get_service_principal_by_app_id(&app.app_id).await
+    {
+        crate::commands::grant_expiry::prune_unheld_expiries(state, tenant_id, &sp.id).await;
+    }
     Ok(())
 }
 
