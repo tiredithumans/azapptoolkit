@@ -989,7 +989,10 @@ async fn ready_adopted_service_principal(
 /// Whether Pass 1 makes sure `app` has a service principal: the backup says it
 /// had one, in its own entry or by listing its enterprise app as disabled —
 /// Pass 3's consent would create a missing one enabled.
-fn needs_service_principal(app: &AppRegistrationBackup, source_disabled: &SourceDisabled) -> bool {
+pub(super) fn needs_service_principal(
+    app: &AppRegistrationBackup,
+    source_disabled: &SourceDisabled,
+) -> bool {
     app.has_service_principal || source_disabled.contains(&app.source_app_id)
 }
 

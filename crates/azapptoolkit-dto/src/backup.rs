@@ -370,8 +370,8 @@ pub struct RestorePlan {
     #[serde(default)]
     pub enterprise_apps_to_reapply: usize,
     /// Enterprise apps that become a runbook item instead — foreign/gallery
-    /// apps, or no paired app registration with a service principal in this
-    /// backup.
+    /// apps, or no app registration in this backup that the restore gives a
+    /// service principal.
     #[serde(default)]
     pub enterprise_apps_manual: usize,
     /// Pass 5: managed identities whose Graph app-roles are re-bound, matched

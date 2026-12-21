@@ -19,10 +19,12 @@ use crate::dto::backup::{
     RestoreApproval, RestorePlan, TenantBackup,
 };
 
+use super::adoption::needs_service_principal;
 use super::manifest::{
     MAX_REPORT_VALUE_CHARS, excerpt, excerpt_to, manifest_problems, schema_too_new,
 };
 use super::principals::owner_label;
+use super::sign_in::SourceDisabled;
 use super::wire::{checked_uris, expired_at_backup, restorable_fic_subject};
 
 /// Pure dry-run analysis (no I/O): the counts plus the cloud/schema/tenant
@@ -50,12 +52,13 @@ pub(super) fn build_restore_plan(
         .count();
     // Pass 4 forecast, mirroring `restore_enterprise_app`: an enterprise app is
     // replayed only when it is not foreign and its app registration is in this
-    // backup with a service principal (Pass 1 creates the SP only then);
-    // everything else becomes a runbook item.
+    // backup and gets a service principal from Pass 1; everything else becomes
+    // a runbook item.
+    let source_disabled = SourceDisabled::from_backup(backup);
     let with_sp: HashSet<&str> = backup
         .app_registrations
         .iter()
-        .filter(|a| a.has_service_principal)
+        .filter(|a| needs_service_principal(a, &source_disabled))
         .map(|a| a.source_app_id.as_str())
         .collect();
     let enterprise_apps_to_reapply = backup

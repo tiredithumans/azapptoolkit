@@ -230,15 +230,22 @@ fn build_restore_plan_forecasts_passes_4_and_5_and_blocks_a_newer_schema() {
     };
     const PAIRED: &str = "11111111-1111-1111-1111-111111111111";
     const NO_SP: &str = "22222222-2222-2222-2222-222222222222";
+    const DISABLED: &str = "55555555-5555-5555-5555-555555555555";
     let mut backup = TenantBackup {
         schema_version: BACKUP_SCHEMA_VERSION,
         created_at: jiff::Timestamp::from_second(1_000_000).ok().unwrap(),
         source_tenant_id: "src-tenant".into(),
         cloud: CloudEnvironment::Commercial,
-        app_registrations: vec![app(PAIRED, true), app(NO_SP, false)],
+        app_registrations: vec![app(PAIRED, true), app(NO_SP, false), app(DISABLED, false)],
         enterprise_apps: vec![
             // Replayed: paired, not foreign, its app reg carries an SP.
             ent(PAIRED, false),
+            // Replayed too: Pass 1 creates an SP for an app listed as
+            // disabled, whatever its app reg says.
+            EnterpriseAppBackup {
+                account_enabled: Some(false),
+                ..ent(DISABLED, false)
+            },
             // Runbook items: foreign/gallery, no app reg in the backup,
             // and an app reg Pass 1 creates without an SP.
             ent(PAIRED, true),
@@ -262,7 +269,7 @@ fn build_restore_plan_forecasts_passes_4_and_5_and_blocks_a_newer_schema() {
         "dest-tenant".to_string(),
         CloudEnvironment::Commercial,
     );
-    assert_eq!(plan.enterprise_apps_to_reapply, 1);
+    assert_eq!(plan.enterprise_apps_to_reapply, 2);
     assert_eq!(plan.enterprise_apps_manual, 3);
     assert_eq!(plan.managed_identities_to_rebind, 2);
     assert_eq!(plan.skipped_in_backup, 1);
@@ -4905,6 +4912,83 @@ async fn a_source_disabled_app_is_disabled_before_it_gets_any_access() {
         // `accountEnabled` is on the service-principal index, so the write
         // needs the list tier, which `created_any` drops.
         assert!(effects.created_any, "{how}");
+    }
+}
+
+/// An app the backup lists as disabled gets a service principal from Pass 1
+/// even when its own entry records none: without one there is nothing to
+/// disable, and a later step would create it enabled. The plan counts it so.
+#[tokio::test]
+async fn a_source_disabled_app_with_no_recorded_service_principal_gets_one_disabled() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for how in ["created", "adopted"] {
+        let server = MockServer::start().await;
+        let tag = if how == "created" {
+            mount_create(&server).await;
+            "a"
+        } else {
+            mount_tagged_hit(&server, serde_json::json!([{ "id": "operator-oid" }])).await;
+            "1"
+        };
+        // The app has no service principal here until the run POSTs one.
+        let sp = serde_json::json!({
+            "id": format!("sp-{tag}"),
+            "appId": format!("app-{tag}"),
+            "displayName": "App A"
+        });
+        let exists = Arc::new(AtomicBool::new(false));
+        let (seen, found) = (exists.clone(), sp.clone());
+        Mock::given(method("GET"))
+            .and(path("/servicePrincipals"))
+            .and(query_param("$filter", format!("appId eq 'app-{tag}'")))
+            .respond_with(move |_: &Request| {
+                let value = if seen.load(Ordering::SeqCst) {
+                    vec![found.clone()]
+                } else {
+                    Vec::new()
+                };
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": value }))
+            })
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/servicePrincipals"))
+            .respond_with(move |_: &Request| {
+                exists.store(true, Ordering::SeqCst);
+                ResponseTemplate::new(201).set_body_json(sp.clone())
+            })
+            .mount(&server)
+            .await;
+        mount_access_targets(&server).await;
+        mount_fallback(&server).await;
+        let client = graph_with_groups(&server);
+        let mut backup = apps_with_access(&[(SRC_A, "App A", false)]);
+        backup.app_registrations[0].has_service_principal = false;
+        let plan = build_restore_plan(&backup, "dst-tenant".into(), CloudEnvironment::Commercial);
+
+        let (report, _) = restore(&client, &backup, never_cancelled(), &[SRC_A]).await;
+
+        assert_eq!(
+            requests(&server, "POST", "/servicePrincipals").await.len(),
+            1,
+            "{how}"
+        );
+        let disabled = disabled_at(&server, &format!("sp-{tag}")).await;
+        assert_eq!(disabled.len(), 1, "{how}: {report:?}");
+        let access = access_writes(&server, tag).await;
+        assert!(
+            access.len() == 5 && access.iter().all(|(at, _)| *at > disabled[0]),
+            "{how}: disabled at {}, but {access:?}",
+            disabled[0]
+        );
+        assert!(sign_in_items(&report, "App A").is_empty(), "{report:?}");
+        assert_eq!(
+            (plan.enterprise_apps_to_reapply, plan.enterprise_apps_manual),
+            (report.enterprise_apps.len(), 0),
+            "{how}: the plan counts what Pass 4 did"
+        );
     }
 }
 

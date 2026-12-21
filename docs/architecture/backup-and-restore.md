@@ -277,8 +277,10 @@ consent never reaches a reply URL the plan did not show.
 `restore_tenant` replays the manifest in five passes so inter-app dependencies
 resolve:
 
-1. **Create shells** — `create_application_core_with` per app (+ paired SP),
-   or adoption of the app an earlier run created (below); build the
+1. **Create shells** — `create_application_core_with` per app (+ paired SP,
+   when the app's entry records one or the backup lists it as disabled:
+   `needs_service_principal`, which the plan's Pass 4 counts ask too), or
+   adoption of the app an earlier run created (below); build the
    `source_app_id → new_app_id` remap. An app the source had sign-in disabled
    for is disabled here, as soon as its service principal exists (below).
 2. **Wire references** — declared permissions (`remap_required_resource_access`:
@@ -315,7 +317,9 @@ resolve:
 **An app the source had disabled is disabled before it gets anything.** A
 service principal is created enabled, so an app whose enterprise app the backup
 records as `accountEnabled: false` can sign in here until something disables it.
-Pass 1 sends that PATCH right after the service principal is created or, for an
+Pass 1 makes sure such an app has a service principal even when its own entry
+records none, since a later step (Pass 3's consent) would create a missing one
+enabled. It sends that PATCH right after the service principal is created or, for an
 adopted app, found (a pending adoption: once it is taken), with no cancel check
 in between, waiting out a "not found" as replication lag. It was once Pass 4's
 first step, so a cancel or a dead session after Pass 2 left the app enabled with
