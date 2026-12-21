@@ -441,6 +441,7 @@ async fn a_wizard_secret_that_lands_after_the_wizard_closed_says_what_to_remove(
     ts::reset();
     ts::mock_pending("create_oidc_sso_application");
     let m = create_oidc_app().await;
+    let lists = m.session.apps_reload.get_untracked();
     m.session.tenant_ui.sso_wizard_open.set(false);
     ts::wait_until("the wizard closed", || !ts::body_contains("Step 3 of 3")).await;
 
@@ -451,4 +452,9 @@ async fn a_wizard_secret_that_lands_after_the_wizard_closed_says_what_to_remove(
     })
     .await;
     assert!(!ts::body_contains(VALUE), "the value must not be shown");
+    assert_ne!(
+        m.session.apps_reload.get_untracked(),
+        lists,
+        "the app exists, so the lists refetch to show it"
+    );
 }

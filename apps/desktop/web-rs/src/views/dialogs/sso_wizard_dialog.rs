@@ -244,11 +244,17 @@ pub fn SsoWizardDialog(
                 move |summary| {
                     oidc.show(summary);
                     step.set(3);
-                    on_created.try_run(());
                 },
                 oidc.fail_into(error),
                 move |tenant_id| async move {
-                    sso::create_oidc_sso_application(&tenant_id, &input).await
+                    let reply = sso::create_oidc_sso_application(&tenant_id, &input).await;
+                    // Here, not in the success handler, which a closed wizard
+                    // drops: the app exists either way, and the lists that
+                    // should show it outlive the wizard.
+                    if reply.is_ok() && session.is_active_tenant(&tenant_id) {
+                        on_created.try_run(());
+                    }
+                    reply
                 },
             );
         }
