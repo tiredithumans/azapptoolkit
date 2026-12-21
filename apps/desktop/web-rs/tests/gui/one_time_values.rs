@@ -6,7 +6,8 @@
 //! - a detail reload already in flight when the operator presses Create keeps
 //!   the tab, whether it lands during the call or during the reveal;
 //! - closing the item asks first, in words that fit a secret;
-//! - a page change keeps the SSO wizard up while it holds one;
+//! - a page change keeps the SSO wizard up while it holds one, and no other
+//!   dialog for a value held elsewhere;
 //! - a reply that lands after its view closed anyway says which credential to
 //!   remove, and never says the value.
 //!
@@ -313,6 +314,54 @@ async fn a_page_change_keeps_the_wizard_up_while_it_shows_the_secret() {
     ts::click_button_labelled_in(".modal", "Done");
     ts::wait_until("the wizard closed", || !ts::body_contains(VALUE)).await;
     ts::wait_until("the hold released", || !m.session.holds_one_time_value()).await;
+}
+
+/// Whether a dialog called `title` is on screen.
+fn dialog_open(title: &str) -> bool {
+    ts::query_all(".modal h3")
+        .iter()
+        .any(|h| h.text_content().as_deref() == Some(title))
+}
+
+const PLAIN_DIALOG: &str = "New app registration";
+
+/// A dialog left open on another page has nothing to lose, so a secret created
+/// in a pane must not bring it back on top of the page.
+#[wasm_bindgen_test]
+async fn a_secret_in_a_pane_does_not_bring_back_a_dialog_left_on_another_page() {
+    let m = open_credentials().await;
+    m.session.set_view(ActiveView::Apps);
+    m.session.open_create_app();
+    ts::wait_until("the create dialog", || dialog_open(PLAIN_DIALOG)).await;
+    m.session.set_view(ActiveView::Security);
+    ts::wait_until("it gone with its page", || !dialog_open(PLAIN_DIALOG)).await;
+
+    m.session
+        .open_item(OpenItemKind::AppReg, "obj-1", "Contoso CRM");
+    ts::mock_ok("add_password", &new_secret());
+    create_secret().await;
+    ts::wait_until("the reveal", || ts::body_contains(VALUE)).await;
+    assert!(
+        !dialog_open(PLAIN_DIALOG),
+        "an unrelated dialog came back over the secret"
+    );
+}
+
+/// The other order: with a secret held in a pane, leaving the page of a plain
+/// dialog still takes the dialog away.
+#[wasm_bindgen_test]
+async fn a_secret_in_a_pane_does_not_make_a_dialog_follow_a_page_change() {
+    let m = open_credentials().await;
+    ts::mock_ok("add_password", &new_secret());
+    create_secret().await;
+    ts::wait_until("the hold", || m.session.holds_one_time_value()).await;
+    m.session.set_view(ActiveView::Apps);
+    m.session.open_create_app();
+    ts::wait_until("the create dialog", || dialog_open(PLAIN_DIALOG)).await;
+
+    m.session.set_view(ActiveView::Security);
+    ts::wait_until("it gone with its page", || !dialog_open(PLAIN_DIALOG)).await;
+    assert!(m.session.holds_one_time_value(), "the pane still holds it");
 }
 
 /// The wizard's own late reply: closed while the app was being created.

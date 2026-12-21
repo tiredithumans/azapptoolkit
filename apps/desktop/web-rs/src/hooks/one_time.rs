@@ -10,7 +10,7 @@
 //! - a detail pane reload keeps the tab, whoever asked for it
 //!   (`pane_tabs::PaneTabs::land`), and closing the item asks first;
 //! - a dialog the shell mounts under one page stays up when that page is left
-//!   (`views::shell`), and the update dialog warns before a restart;
+//!   ([`HostHolds`]), and the update dialog warns before a restart;
 //! - a reply that lands after its view is gone anyway, on the same tenant,
 //!   raises a toast naming the app and the credential to remove
 //!   (`CommandState::land` rightly says nothing about any other success). After
@@ -21,6 +21,8 @@
 //! fails on a binding that returns such a value and is called outside
 //! [`OneTimeValue::mint`].
 
+use std::collections::HashSet;
+
 use azapptoolkit_core::models::PasswordCredential;
 use azapptoolkit_dto::UiError;
 use azapptoolkit_dto::applications::GeneratedCertificateResult;
@@ -29,6 +31,12 @@ use leptos::prelude::*;
 
 use crate::hooks::use_command::{CommandState, use_command};
 use crate::state::{Session, Unsaved, use_session};
+
+/// The holds inside one dialog the shell mounts, provided by
+/// `views::shell::tool_dialog`. That dialog stays up on its own holds alone: a
+/// secret on screen in a pane is no reason to keep an unrelated dialog.
+#[derive(Debug, Clone, Copy)]
+pub struct HostHolds(pub RwSignal<HashSet<u64>>);
 
 /// A reply that can carry a value Entra returns only once.
 pub trait ReturnedOnce {
@@ -215,18 +223,24 @@ fn handle<T: Send + Sync + 'static>() -> OneTimeValue<T> {
 pub fn use_one_time_value<T: ReturnedOnce + Clone + Send + Sync + 'static>() -> OneTimeValue<T> {
     let this = handle();
     super::report_unsaved(Unsaved::OneTimeValue, move || this.is_held());
-    // And for the whole app, since a dialog the shell mounts is in no item.
+    // And for the whole app, since a dialog the shell mounts is in no item, and
+    // for that dialog, if this is in one.
     let id = super::next_marker();
-    let holds = this.session.tenant_ui.one_time_holds;
+    let sets = [
+        Some(this.session.tenant_ui.one_time_holds),
+        use_context::<HostHolds>().map(|HostHolds(own)| own),
+    ];
     let report = move |held: bool| {
-        if holds.try_with_untracked(|h| h.contains(&id)) == Some(!held) {
-            holds.update(|h| {
-                if held {
-                    h.insert(id);
-                } else {
-                    h.remove(&id);
-                }
-            });
+        for holds in sets.into_iter().flatten() {
+            if holds.try_with_untracked(|h| h.contains(&id)) == Some(!held) {
+                holds.update(|h| {
+                    if held {
+                        h.insert(id);
+                    } else {
+                        h.remove(&id);
+                    }
+                });
+            }
         }
     };
     Effect::new(move |_| report(this.is_held()));

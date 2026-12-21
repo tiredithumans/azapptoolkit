@@ -2,6 +2,7 @@
 //! slot. The shell is mounted once per authenticated session so navigation
 //! state (active view, tool-dialog flags) stays alive across view switches.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use leptos::ev;
@@ -18,6 +19,7 @@ use crate::components::shortcuts_help::ShortcutsHelp;
 use crate::components::toast::{ToastHost, ToastKind};
 use crate::components::ui::Spinner;
 use crate::components::update_splash::UpdateSplash;
+use crate::hooks::one_time::HostHolds;
 use crate::hooks::use_escape::use_escape;
 use crate::hooks::use_menu_keynav::use_menu_keynav;
 use crate::hooks::use_shortcuts::use_shortcuts;
@@ -664,11 +666,13 @@ pub fn AppShell(children: Children) -> impl IntoView {
 /// flag that opens it, and the element itself — so those are the only things
 /// left at the call site.
 ///
-/// Leaving the view unmounts the dialog, except while it holds a one-time value
-/// (the SSO wizard's client secret, on screen or being created): a toast's
-/// "View" sits above the dialog and navigates, and would take the only copy with
-/// it. Such a dialog then stays up until it is closed, so a create that fails
-/// after the page was left still shows why.
+/// Leaving the view unmounts the dialog, except while the dialog itself holds a
+/// one-time value (the SSO wizard's client secret, on screen or being created): a
+/// toast's "View" sits above the dialog and navigates, and would take the only
+/// copy with it. Such a dialog then stays up until it is closed, so a create that
+/// fails after the page was left still shows why. It goes by its own
+/// [`HostHolds`], not `Session::holds_one_time_value`: a secret held in a pane
+/// would otherwise keep, or bring back, a dialog that has nothing to lose.
 fn tool_dialog<V>(
     mount_on: ActiveView,
     flag: RwSignal<bool>,
@@ -677,12 +681,12 @@ fn tool_dialog<V>(
 where
     V: IntoView + 'static,
 {
-    let session = use_session();
-    let view = session.view;
+    let view = use_session().view;
+    let own = RwSignal::new(HashSet::new());
     let kept = Memo::new(move |was: Option<&bool>| {
         flag.get()
             && (was.copied().unwrap_or(false)
-                || (view.get() != mount_on && session.holds_one_time_value()))
+                || (view.get() != mount_on && own.with(|h| !h.is_empty())))
     });
     view! {
         <Show when=move || view.get() == mount_on || kept.get()>
@@ -690,6 +694,7 @@ where
                 if !flag.get() {
                     return ().into_any();
                 }
+                provide_context(HostHolds(own));
                 render(Signal::derive(move || flag.get()), Callback::new(move |()| flag.set(false)))
                     .into_any()
             }}

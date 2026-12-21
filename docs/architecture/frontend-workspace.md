@@ -489,10 +489,14 @@ the view from the start of the call until the operator dismisses the value:
   ask about it (`PaneTabs::any_edits`). Closing the item asks "Close and lose this secret?" in
   place of "Discard unsaved changes?", and the dock cap evicts a pane with mere edits before one
   that holds a value.
-- **In a shell dialog** (the SSO wizard's client secret) the hold is in
-  `TenantScopedUi::one_time_holds`, which every hold joins. `shell::tool_dialog` mounts a dialog
-  only under its own page, and a toast's "View" sits above the dialog and changes page, so a dialog
-  left while a value is held stays up until it is closed. The update dialog warns on the same set.
+- **In a shell dialog** (the SSO wizard's client secret) the hold also joins that dialog's own
+  `HostHolds`, a context `shell::tool_dialog` provides. The shell mounts a dialog only under its
+  own page, and a toast's "View" sits above the dialog and changes page, so a dialog left while it
+  holds a value itself stays up until it is closed. It must go by its own set: judged by every hold
+  in the app, a secret created in a pane would put an unrelated dialog, left open on another page,
+  on top of it.
+- **For the whole app** every hold joins `TenantScopedUi::one_time_holds`, which the update dialog
+  warns on.
 - **A reply that lands after its view is gone anyway**, on the same tenant, raises a sticky toast
   naming the app and the credential to remove. Its words (`Minted`) are fixed before the call from
   what the operator typed, so the value cannot reach it. After a tenant switch or a sign-out
