@@ -89,6 +89,8 @@ fn scan_item_for_tab(item: &AuditItem) -> &'static str {
         || has(issue::HIGH_RISK_APP_PERMS)
         || has(issue::HIGH_RISK_DELEGATED_PERMS)
         || has(issue::REDUNDANT_APP_PERMS)
+        // The Permissions tab lists the principal's directory roles.
+        || has(issue::PRIVILEGED_DIRECTORY_ROLES)
     {
         "permissions"
     } else if has(issue::NO_OWNERS) || has(issue::SINGLE_OWNER) {
@@ -941,6 +943,10 @@ mod tests {
         );
         assert_eq!(
             tab(format!("{} x", issue::REDUNDANT_APP_PERMS)),
+            "permissions"
+        );
+        assert_eq!(
+            tab(format!("{} x", issue::PRIVILEGED_DIRECTORY_ROLES)),
             "permissions"
         );
         assert_eq!(tab(format!("{} x", issue::NO_OWNERS)), "owners");

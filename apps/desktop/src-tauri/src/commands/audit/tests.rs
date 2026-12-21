@@ -6,9 +6,10 @@ use jiff::SignedDuration;
 use super::export::cached_run_coverage;
 use super::prefetch::{
     GraphUsage, UsagePrefetch, ca_pre_acquire_outcome, conditional_access_outcome,
-    graph_usage_from_tables, held_directory_roles, prefetch_admin_consent_grants,
-    prefetch_directory_roles, prefetch_office365_role_grants, risky_pre_acquire_outcome,
-    risky_service_principals_outcome, sign_in_activity_outcome, sign_in_pre_acquire_outcome,
+    directory_roles_refused, graph_usage_from_tables, held_directory_roles,
+    prefetch_admin_consent_grants, prefetch_directory_roles, prefetch_office365_role_grants,
+    risky_pre_acquire_outcome, risky_service_principals_outcome, sign_in_activity_outcome,
+    sign_in_pre_acquire_outcome,
 };
 use super::run::await_usage;
 use super::score::{
@@ -35,7 +36,8 @@ use azapptoolkit_core::token::{BearerProvider, StaticTokenProvider, TokenError};
 use azapptoolkit_graph::GraphClient;
 
 use crate::dto::audit::{
-    AuditCoverageGap, AuditExportCoverage, MAILBOX_SCOPING_UNRESOLVED, risky_principals_unmatched,
+    AuditCoverageGap, AuditExportCoverage, DIRECTORY_ROLES_UNREAD, MAILBOX_SCOPING_UNRESOLVED,
+    risky_principals_unmatched,
 };
 
 #[test]
@@ -171,6 +173,7 @@ fn the_cached_run_is_stored_typed_and_summarized_from_its_own_stamp() {
             "t1".into(),
             "2026-01-01T00:00:00Z".into(),
             vec![sample("A"), sample("B")],
+            false,
             true,
             true,
             Some(90),
@@ -205,6 +208,11 @@ fn the_cached_run_is_stored_typed_and_summarized_from_its_own_stamp() {
     assert_eq!(run.result.unmatched_risky_principals, 3);
     assert_eq!(summary.unmatched_risky_principals, 3);
     assert_eq!(cached_run_coverage(&run).unmatched_risky_principals, 3);
+    // So does "the run never looked for admin roles": Home must not call the
+    // tenant healthy on it.
+    assert!(run.result.directory_roles_unavailable);
+    assert!(summary.directory_roles_unavailable);
+    assert!(!run.result.mailbox_scoping_resolved);
 }
 
 fn sp(id: &str, app_id: &str, sp_type: Option<&str>) -> ServicePrincipal {
@@ -641,6 +649,7 @@ fn complete(total: usize) -> AuditExportCoverage {
         completed_at: Some("2026-09-02T09:00:00+00:00".to_string()),
         mailbox_scoping_resolved: true,
         unmatched_risky_principals: 0,
+        directory_roles_unavailable: false,
     }
 }
 
@@ -840,6 +849,32 @@ fn an_unmatched_risky_principal_is_said_in_every_export() {
 
     let clean = export_audit_csv(items, &complete(1));
     assert!(!clean.contains("Identity Protection"), "{clean}");
+}
+
+/// A refused role read is no gap, but no export may call that run complete:
+/// a Global Administrator would read clean in it.
+#[test]
+fn a_run_that_could_not_read_admin_roles_says_so_in_every_export() {
+    let items = vec![sample("App A")];
+    let coverage = AuditExportCoverage {
+        directory_roles_unavailable: true,
+        ..complete(1)
+    };
+    let csv = export_audit_csv(items.clone(), &coverage);
+    assert!(
+        csv.contains(&format!("# {DIRECTORY_ROLES_UNREAD}")),
+        "{csv}"
+    );
+    assert!(!csv.contains("# Coverage: complete"), "{csv}");
+    let html = audit_to_html(&items, &coverage);
+    assert!(html.contains(&html_escape(DIRECTORY_ROLES_UNREAD)));
+    let json = audit_to_json(&items, &coverage).expect("serialize");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["complete"], serde_json::json!(false));
+    assert_eq!(v["directory_roles_unavailable"], serde_json::json!(true));
+    // A run that read them carries none of it.
+    let clean = audit_to_json(&items, &complete(1)).expect("serialize");
+    assert!(!clean.contains(DIRECTORY_ROLES_UNREAD));
 }
 
 /// The positive case must stay boring: a complete run's export carries the
@@ -3018,6 +3053,90 @@ async fn an_unreadable_directory_roles_read_is_unknown_not_empty() {
     let (roles, gap) = prefetch_directory_roles(&client).await;
     assert!(roles.is_none());
     assert_eq!(gap, None, "a 403 is unavailable, not a gap");
+    // So the run flags it itself; a gap or a read that worked needs no flag.
+    assert!(directory_roles_refused(roles.as_ref(), gap));
+    assert!(!directory_roles_refused(
+        roles.as_ref(),
+        Some(AuditCoverageGap::DirectoryRoles)
+    ));
+    assert!(!directory_roles_refused(Some(&()), None));
+}
+
+/// Rule 27's reason to exist: a service principal that is a Global
+/// Administrator and holds no permission was not in the audit at all. The body
+/// is Microsoft's documented response for "List unifiedRoleAssignments"
+/// (`rbacapplication-list-roleassignments`, first example, its principals made
+/// service principals); 62e90394-… is Global Administrator's template id on the
+/// Entra "permissions-reference" page.
+#[tokio::test]
+async fn a_global_administrator_with_no_grant_is_admitted_and_critical() {
+    use wiremock::matchers::{method, path};
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(method("GET"))
+        .and(path("/v1.0/roleManagement/directory/roleAssignments"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#roleManagement/directory/roleAssignments(principal())",
+                "value": [
+                    {
+                        "id": "lAPpYvVpN0KRkAEhdxReEMmO4KwRqtpKkUWt3wOYIz4-1",
+                        "principalId": "ace08ec9-aa11-4ada-9145-addf0398233e",
+                        "resourceScope": "/",
+                        "directoryScopeId": "/",
+                        "roleDefinitionId": "62e90394-69f5-4237-9190-012177145e10"
+                    },
+                    {
+                        "id": "lAPpYvVpN0KRkAEhdxReEC6Xh29-LklLmYDrOIi9z-E-1",
+                        "principalId": "6f87972e-2e7e-4b49-9980-eb3888bdcfe1",
+                        "resourceScope": "/",
+                        "directoryScopeId": "/administrativeUnits/5d107bba-d8e2-4e13-b6ae-884be90e5d1a",
+                        "roleDefinitionId": "fe930be7-5e62-47db-91af-98c3a49a38b1"
+                    }
+                ]
+            })),
+        )
+        .mount(&server)
+        .await;
+    let client = crate::commands::test_support::mock_graph(&server);
+    let (roles, gap) = prefetch_directory_roles(&client).await;
+    assert_eq!(gap, None);
+
+    let index = vec![
+        sp(
+            "ace08ec9-aa11-4ada-9145-addf0398233e",
+            "admin-app",
+            Some("Application"),
+        ),
+        // Its role reaches one admin unit only: Rule 26's, no way in here.
+        sp(
+            "6f87972e-2e7e-4b49-9980-eb3888bdcfe1",
+            "unit-app",
+            Some("Application"),
+        ),
+        sp("sp-none", "gallery-app", Some("Application")),
+    ];
+    let now = jiff::Timestamp::now();
+    let admission = SpAdmission {
+        directory_roles: roles.clone(),
+        ..Default::default()
+    };
+    let candidates = sp_audit_candidates(&index, &HashSet::new(), &admission, now);
+    let ids: Vec<&str> = candidates.iter().map(|s| s.app_id.as_str()).collect();
+    assert_eq!(ids, ["admin-app"]);
+
+    let mut ctx = server_less_ctx();
+    ctx.directory_roles = roles;
+    let item = score_sp_only(&candidates[0], &ctx, &HashMap::new(), now);
+    assert_eq!(item.risk_level, RiskLevel::Critical);
+    assert_eq!(
+        item.issues,
+        [format!(
+            "{} Global Administrator (tier-0)",
+            issue::PRIVILEGED_DIRECTORY_ROLES
+        )]
+    );
+    // Unreadable roles admit nobody and claim nothing.
+    assert!(sp_audit_candidates(&index, &HashSet::new(), &SpAdmission::default(), now).is_empty());
 }
 
 /// A transient roles read is a coverage gap: without it an app's unit-scoped

@@ -22,11 +22,11 @@ use crate::state::AppState;
 use super::cache::{CachedAuditRun, audit_cache_key, run_is_cacheable};
 use super::prefetch::UsagePrefetch;
 use super::prefetch::{
-    audit_exchange_client, prefetch_admin_consent_grants, prefetch_app_management_policy,
-    prefetch_conditional_access, prefetch_credential_activity, prefetch_directory_roles,
-    prefetch_graph_app_roles, prefetch_graph_usage, prefetch_legacy_access_policies,
-    prefetch_office365_role_grants, prefetch_risky_service_principals, prefetch_sign_in_activity,
-    prefetch_sp_index,
+    audit_exchange_client, directory_roles_refused, prefetch_admin_consent_grants,
+    prefetch_app_management_policy, prefetch_conditional_access, prefetch_credential_activity,
+    prefetch_directory_roles, prefetch_graph_app_roles, prefetch_graph_usage,
+    prefetch_legacy_access_policies, prefetch_office365_role_grants,
+    prefetch_risky_service_principals, prefetch_sign_in_activity, prefetch_sp_index,
 };
 use super::score::{
     SpAdmission, apply_grant_expiries_with, apply_graph_usage, combine_granted_roles,
@@ -216,8 +216,9 @@ pub async fn run_audit(
         // unknown without a gap; only a transient failure is one.
         prefetch_conditional_access(&state, &client, &tenant_id),
         // ONE tenant-wide read of the direct directory role assignments → Rule
-        // 26's admin-unit limits. Unreadable leaves them unknown; only a
-        // transient failure is a gap.
+        // 26's admin-unit limits and Rule 27's tenant-wide admin roles (which
+        // also admit a grantless SP to phase 2). Unreadable leaves them
+        // unknown; only a transient failure is a gap.
         prefetch_directory_roles(&client),
     );
 
@@ -235,6 +236,7 @@ pub async fn run_audit(
     let (legacy_policies, legacy_read_failed) = legacy_policies;
     let (ca_available, ca_policies, ca_gap) = conditional_access;
     let (directory_roles, roles_gap) = directory_roles;
+    let directory_roles_unavailable = directory_roles_refused(directory_roles.as_ref(), roles_gap);
     // Third way a run can be partial, alongside `cancelled` and `truncated`:
     // the scan reached every app, but with part of the analysis switched off
     // because a tenant-wide read failed. Collected here so the result can say
@@ -284,6 +286,7 @@ pub async fn run_audit(
             granted_roles: granted_roles_by_sp.clone(),
             delegated_scopes: delegated_scopes_by_client.clone(),
             risky: risky.clone(),
+            directory_roles: directory_roles.clone(),
         },
         now,
     );
@@ -541,6 +544,7 @@ pub async fn run_audit(
         cancelled,
         degraded = ?degraded,
         mailbox_scoping_resolved,
+        directory_roles_unavailable,
         cached = run_is_cacheable(cancelled, truncated, &degraded),
         elapsed_secs = started.elapsed().as_secs(),
         "audit complete",
@@ -566,6 +570,7 @@ pub async fn run_audit(
                 completed_at.clone(),
                 items.clone(),
                 mailbox_scoping_resolved,
+                directory_roles_unavailable,
                 app_policy_available,
                 credential_policy_max_days,
                 unmatched_risky_principals,
@@ -592,6 +597,7 @@ pub async fn run_audit(
         completed_at: Some(completed_at),
         mailbox_scoping_resolved,
         unmatched_risky_principals,
+        directory_roles_unavailable,
     })
 }
 

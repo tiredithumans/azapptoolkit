@@ -781,6 +781,7 @@ fn emitted_issue_markers_are_stable() {
     // zeroing a facet. One app triggers the perm / org-wide / ownerless
     // markers at once.
     use crate::models::DirectoryObject;
+    use crate::scoping::admin_unit::GLOBAL_ADMIN_ROLE_TEMPLATE_ID;
     let mut app = base_app();
     app.owners = Some(Vec::new()); // ownerless → NO_OWNERS
     let perms = AppPermissions {
@@ -794,6 +795,7 @@ fn emitted_issue_markers_are_stable() {
             ResourcePermission::graph("CallRecords.Read.All"), // UNSCOPABLE_PRIVILEGED
         ],
         scope_values: vec!["Directory.AccessAsUser.All".into()], // HIGH_RISK_DELEGATED_PERMS
+        directory_roles: Some(vec![tenant_role(GLOBAL_ADMIN_ROLE_TEMPLATE_ID)]), // PRIVILEGED_DIRECTORY_ROLES
         ..Default::default()
     };
     let issues = score_application(&app, Some(true), &perms, now()).issues;
@@ -808,6 +810,7 @@ fn emitted_issue_markers_are_stable() {
         issue::NO_OWNERS,
         issue::REDUNDANT_APP_PERMS,
         issue::UNSCOPABLE_PRIVILEGED,
+        issue::PRIVILEGED_DIRECTORY_ROLES,
     ] {
         assert!(
             emits(marker),
@@ -3362,4 +3365,117 @@ fn a_unit_groups_admin_beside_a_tenant_user_admin_is_not_healthy() {
         "{:?}",
         item.issues
     );
+}
+
+// ---- Rule 27: tenant-wide privileged directory roles (net-new) -------------
+
+/// A principal holding only `roles`, scored as both kinds of row.
+fn scored_with_roles(roles: Option<Vec<HeldDirectoryRole>>) -> [AuditItem; 2] {
+    let perms = AppPermissions {
+        directory_roles: roles,
+        ..Default::default()
+    };
+    [
+        score_service_principal(&base_sp(), &perms, now()),
+        score_application(&base_app(), None, &perms, now()),
+    ]
+}
+
+fn role_line(item: &AuditItem) -> Option<&String> {
+    item.issues
+        .iter()
+        .find(|x| x.starts_with(issue::PRIVILEGED_DIRECTORY_ROLES))
+}
+
+/// The finding this rule exists for: a Global Administrator with no
+/// application permission scored zero and was not even listed.
+#[test]
+fn each_privileged_role_scores_its_tier_on_both_row_kinds() {
+    let [sp_base, app_base] = scored_with_roles(Some(Vec::new())).map(|i| i.risk_score);
+    for role in PRIVILEGED_DIRECTORY_ROLES {
+        let points = match role.tier {
+            PrivilegedRoleTier::TierZero => 25,
+            PrivilegedRoleTier::Write => 10,
+            PrivilegedRoleTier::ReadOnly => 5,
+        };
+        // Graph's ids are compared without case.
+        let held = Some(vec![tenant_role(&role.template_id.to_ascii_uppercase())]);
+        let [sp, app] = scored_with_roles(held);
+        assert_eq!(sp.risk_score, sp_base + points, "{}", role.name);
+        assert_eq!(app.risk_score, app_base + points, "{}", role.name);
+        for item in [&sp, &app] {
+            let line = role_line(item).unwrap_or_else(|| panic!("no finding for {}", role.name));
+            assert!(line.contains(role.name), "{line}");
+            assert!(item.remediations.is_empty(), "{}: advice only", role.name);
+        }
+        if role.tier == PrivilegedRoleTier::TierZero {
+            assert_eq!(sp.risk_level, RiskLevel::Critical, "{}", role.name);
+        }
+    }
+}
+
+/// The roles an operator would call "tier 0" must stay there: each matches a
+/// permission `TIER0_APP_PERMISSIONS` already ranks Critical.
+#[test]
+fn the_tier_zero_roles_are_pinned() {
+    let tier0: Vec<&str> = PRIVILEGED_DIRECTORY_ROLES
+        .iter()
+        .filter(|r| r.tier == PrivilegedRoleTier::TierZero)
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(
+        tier0,
+        [
+            "Global Administrator",
+            "Privileged Role Administrator",
+            "Privileged Authentication Administrator",
+            "Application Administrator",
+            "Cloud Application Administrator",
+            "Domain Name Administrator",
+            "Hybrid Identity Administrator",
+            "Conditional Access Administrator",
+            "Security Administrator",
+            "Partner Tier1 Support",
+            "Partner Tier2 Support",
+        ]
+    );
+}
+
+/// Points add up per role, and a role listed twice counts once.
+#[test]
+fn privileged_roles_add_up_and_are_named_by_tier() {
+    use crate::scoping::admin_unit::GLOBAL_ADMIN_ROLE_TEMPLATE_ID;
+    const GLOBAL_READER: &str = "f2ef992c-3afb-46b9-b7cf-a126ee74c451";
+    let [item, _] = scored_with_roles(Some(vec![
+        tenant_role(GLOBAL_READER),
+        tenant_role(USER_ADMIN_ROLE),
+        tenant_role(GLOBAL_ADMIN_ROLE_TEMPLATE_ID),
+        tenant_role(GLOBAL_ADMIN_ROLE_TEMPLATE_ID),
+    ]));
+    assert_eq!(item.risk_score, 25 + 10 + 5);
+    assert_eq!(
+        role_line(&item).map(String::as_str),
+        Some(
+            "Tenant-wide admin roles: Global Administrator (tier-0), User Administrator, \
+             Global Reader (read-only)"
+        )
+    );
+}
+
+/// A unit-scoped role is Rule 26's, a role outside the table can't be judged,
+/// and an unreadable list is unknown: none of them is this finding.
+#[test]
+fn only_a_known_tenant_wide_role_is_a_finding() {
+    for roles in [
+        None,
+        Some(Vec::new()),
+        Some(vec![unit_role(USER_ADMIN_ROLE, "Finance")]),
+        // Directory Readers, then a custom role.
+        Some(vec![tenant_role("88d8e3e3-8f55-4a1e-953a-9b9898b8876b")]),
+        Some(vec![tenant_role("00000000-aaaa-bbbb-cccc-000000000000")]),
+    ] {
+        for item in scored_with_roles(roles.clone()) {
+            assert!(role_line(&item).is_none(), "{roles:?}: {:?}", item.issues);
+        }
+    }
 }

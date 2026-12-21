@@ -87,6 +87,10 @@ pub fn finding_issue_marker(finding: &str) -> Option<fn(&str) -> bool> {
         // healthy admin-unit limits.
         "orgwide_directory_write" => |x| x.starts_with(issue::ORG_WIDE_DIRECTORY_WRITE),
         "scoped_directory_write" => |x| x.starts_with(issue::SCOPED_DIRECTORY_WRITE),
+        // Rule 27 — privileged directory roles held tenant-wide. Its own
+        // finding, not folded into `high_risk_perms`: a role is assigned and
+        // removed elsewhere, and its holder may hold no permission at all.
+        "privileged_directory_roles" => |x| x.starts_with(issue::PRIVILEGED_DIRECTORY_ROLES),
         "scoped_sites" => |x| x.starts_with(issue::SCOPED_SHAREPOINT),
         // Rule 21 — Microsoft's own disable flag. Its own group (not folded
         // into the credential or exposure findings): the flag is about the
@@ -306,6 +310,13 @@ mod tests {
                 ),
                 "scoped_directory_write",
             ),
+            (
+                format!(
+                    "{} Global Administrator (tier-0)",
+                    issue::PRIVILEGED_DIRECTORY_ROLES
+                ),
+                "privileged_directory_roles",
+            ),
         ];
         let marker_findings = [
             "high_risk_perms",
@@ -329,6 +340,7 @@ mod tests {
             "expired_grants",
             "orgwide_directory_write",
             "scoped_directory_write",
+            "privileged_directory_roles",
         ];
         for (text, expect) in &cases {
             let item = with_issue(text.clone());

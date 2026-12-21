@@ -92,9 +92,9 @@ pub(crate) fn FindingsPane() -> impl IntoView {
                                 // cancelled (re-run as-is), truncated (the tenant
                                 // holds more apps than one run scores, so re-running
                                 // changes nothing) and degraded (a tenant-wide read
-                                // failed, so whole categories of finding may be
-                                // missing). `coverage()` is the backend's own cache
-                                // guard, so "complete" here means what it means there.
+                                // failed or was refused, so whole categories of
+                                // finding may be missing). `coverage()` decides, so
+                                // "complete" here means what it means in the export.
                                 // A complete run can still hold a flagged principal
                                 // it couldn't match, which is no all-clear either.
                                 let coverage = ctrl.result.with(|r| {

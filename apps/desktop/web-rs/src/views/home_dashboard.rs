@@ -9,6 +9,7 @@
 
 use leptos::prelude::*;
 
+use crate::bindings::audit::DIRECTORY_ROLES_UNREAD;
 use crate::bindings::consent::TenantConsentPostureDto;
 use crate::bindings::{
     applications, audit, consent, credentials, enterprise_application, managed_identity,
@@ -549,8 +550,15 @@ pub fn HomeDashboard() -> impl IntoView {
                                         }
                                         {unmatched
                                             .map(|line| view! { <Callout tone="warn">{line}</Callout> })}
+                                        // A run that never looked for admin
+                                        // roles can't call the tenant healthy.
+                                        {r
+                                            .directory_roles_unavailable
+                                            .then(|| {
+                                                view! { <p class="muted">{DIRECTORY_ROLES_UNREAD}</p> }
+                                            })}
                                         // Ranked "Top findings" list below.
-                                        {clean
+                                        {(clean && !r.directory_roles_unavailable)
                                             .then(|| {
                                                 view! {
                                                     <p class="muted">
@@ -627,7 +635,8 @@ fn card_skeleton() -> impl IntoView {
 /// dropped from the ranked list. The two unconfinable-reach groups are listed:
 /// an app that reaches every mailbox or site must not leave the card reading
 /// "the tenant looks healthy" — and neither may the org-wide Files finding,
-/// which describes the same kind of blind tenant-wide reach. The counts
+/// which describes the same kind of blind tenant-wide reach, nor an app that
+/// is a tenant-wide admin. The counts
 /// themselves come from the summary's `PostureCounts`, the one shared source,
 /// so the card and the Security workbench can't disagree.
 fn card_lists(key: &str) -> bool {
@@ -641,6 +650,7 @@ fn card_lists(key: &str) -> bool {
             | "orgwide_sharepoint"
             | "orgwide_files"
             | "high_risk_perms"
+            | "privileged_directory_roles"
             | "ownership"
             | "unused"
     )

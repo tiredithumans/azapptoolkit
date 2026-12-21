@@ -115,6 +115,17 @@ pub struct AuditRunResult {
     /// Defaults to 0 for a run recorded before the field existed.
     #[serde(default)]
     pub unmatched_risky_principals: usize,
+    /// `true` when Microsoft Graph refused this run's read of the directory
+    /// role assignments, so Rule 27 checked nobody: an application that is a
+    /// Global Administrator may read clean, or be missing.
+    ///
+    /// Not a [`Self::degraded`] gap (Rule 26's call: the operator's account
+    /// can't read them, so a re-run changes nothing and the run stays
+    /// cacheable), but unlike [`Self::mailbox_scoping_resolved`] it hides a
+    /// finding. So [`AuditExportCoverage::is_complete`] counts it, and every
+    /// surface says it ([`DIRECTORY_ROLES_UNREAD`]).
+    #[serde(default)]
+    pub directory_roles_unavailable: bool,
 }
 
 fn default_true() -> bool {
@@ -143,6 +154,10 @@ pub fn risky_principals_unmatched(count: usize) -> Option<String> {
 /// mailbox Callout both use when [`AuditRunResult::mailbox_scoping_resolved`]
 /// is `false` — defined once so the file and the screen can't drift apart.
 pub const MAILBOX_SCOPING_UNRESOLVED: &str = "Mailbox scoping could not be resolved for this run — some applications listed with org-wide mailbox access may already be confined to specific mailboxes through Exchange RBAC or an application access policy. Sign in as an Exchange administrator and re-run to refine.";
+
+/// The one sentence the export, the workbench and the Home card use when
+/// [`AuditRunResult::directory_roles_unavailable`] is set.
+pub const DIRECTORY_ROLES_UNREAD: &str = "This run could not read the tenant's admin role assignments, so it did not check which applications hold an admin role. One that is a Global Administrator may look clean here. Sign in with an account that can read them, such as a Global Reader, and re-run.";
 
 /// One run's coverage caveats, minus its items — what an export needs in order
 /// to say what the scan did *not* cover.
@@ -177,6 +192,10 @@ pub struct AuditExportCoverage {
     /// here is still not an all-clear: ask [`Self::is_all_clear`].
     #[serde(default)]
     pub unmatched_risky_principals: usize,
+    /// From [`AuditRunResult::directory_roles_unavailable`]; it hides a
+    /// finding, so [`Self::is_complete`] counts it.
+    #[serde(default)]
+    pub directory_roles_unavailable: bool,
 }
 
 /// A clean run's coverage: nothing cancelled, truncated or degraded, mailbox
@@ -193,6 +212,7 @@ impl Default for AuditExportCoverage {
             completed_at: None,
             mailbox_scoping_resolved: true,
             unmatched_risky_principals: 0,
+            directory_roles_unavailable: false,
         }
     }
 }
@@ -230,6 +250,11 @@ pub struct CachedAuditSummary {
     /// healthy on them alone.
     #[serde(default)]
     pub unmatched_risky_principals: usize,
+    /// Mirrors [`AuditRunResult::directory_roles_unavailable`], set by the
+    /// backend after [`Self::from_items`]: the card must not call a tenant
+    /// healthy when the run never looked for admin roles.
+    #[serde(default)]
+    pub directory_roles_unavailable: bool,
 }
 
 impl CachedAuditSummary {
@@ -251,6 +276,7 @@ impl CachedAuditSummary {
             credential_policy_available,
             credential_policy_max_days,
             unmatched_risky_principals,
+            directory_roles_unavailable: false,
         }
     }
 
@@ -276,17 +302,25 @@ impl AuditRunResult {
             completed_at: self.completed_at.clone(),
             mailbox_scoping_resolved: self.mailbox_scoping_resolved,
             unmatched_risky_principals: self.unmatched_risky_principals,
+            directory_roles_unavailable: self.directory_roles_unavailable,
         }
     }
 }
 
 impl AuditExportCoverage {
     /// `true` when the run reached every principal with its whole analysis
-    /// intact — the only shape that may be presented as a complete scan. Same
-    /// conjunction as the runner's cache guard (`run_is_cacheable`), for the
-    /// same reason: those three flags are what separates "clean" from
-    /// "unexamined".
+    /// intact — the only shape that may be presented as a complete scan.
+    /// [`Self::is_cached`] plus the one unavailable read that hides a finding,
+    /// [`Self::directory_roles_unavailable`]: those are what separates "clean"
+    /// from "unexamined".
     pub fn is_complete(&self) -> bool {
+        self.is_cached() && !self.directory_roles_unavailable
+    }
+
+    /// Whether the backend kept this run: the same conjunction as the runner's
+    /// cache guard (`run_is_cacheable`). An uncached run is the one an export
+    /// has to send back with its items.
+    pub fn is_cached(&self) -> bool {
         !self.cancelled && !self.truncated && self.degraded.is_empty()
     }
 
@@ -403,9 +437,11 @@ pub enum AuditCoverageGap {
     /// a role that reads policies, is "unavailable" instead — never this gap.
     ConditionalAccess,
     /// The directory role assignments could not be read just now (throttled,
-    /// failing or unreachable), so Rule 26 couldn't see which apps hold an
-    /// admin role limited to an admin unit: their limited line and its weight
-    /// are missing. A refusal (403) is "unavailable" instead, never this gap.
+    /// failing or unreachable), so Rule 27 couldn't see which apps hold a
+    /// tenant-wide admin role (one holding nothing else is not listed at all),
+    /// nor Rule 26 which are limited to an admin unit. A refusal (403) is
+    /// "unavailable" instead, never this gap: see
+    /// [`AuditRunResult::directory_roles_unavailable`].
     DirectoryRoles,
     /// A gap recorded by a newer build than the one reading it back.
     #[serde(other)]
@@ -476,7 +512,8 @@ impl AuditCoverageGap {
             AuditCoverageGap::DirectoryRoles => {
                 "The tenant's directory role assignments could not be read just now (Microsoft \
                  Graph was throttling, failing or unreachable), so this run could not see which \
-                 apps hold an admin role limited to an admin unit — re-run to include them."
+                 applications hold an admin role. One that is a Global Administrator may look \
+                 clean here or be missing. Re-run to include them."
             }
             AuditCoverageGap::Other => {
                 "Part of this run's tenant-wide analysis could not be completed."
@@ -611,6 +648,7 @@ mod tests {
             completed_at: Some("2026-09-02T10:00:00+00:00".into()),
             mailbox_scoping_resolved: true,
             unmatched_risky_principals: 0,
+            directory_roles_unavailable: false,
         }
     }
 
@@ -625,10 +663,12 @@ mod tests {
         r.degraded = vec![AuditCoverageGap::PerPrincipalScoring];
         r.mailbox_scoping_resolved = false;
         r.unmatched_risky_principals = 3;
+        r.directory_roles_unavailable = true;
 
         let c = r.coverage();
         assert!(!c.mailbox_scoping_resolved);
         assert_eq!(c.unmatched_risky_principals, 3);
+        assert!(c.directory_roles_unavailable);
         assert_eq!(c.total_apps, 12);
         assert!(c.cancelled);
         assert!(c.truncated);
@@ -637,7 +677,7 @@ mod tests {
         assert_eq!(c.completed_at.as_deref(), Some("2026-09-02T10:00:00+00:00"));
     }
 
-    /// Each of the three flags alone is enough to disqualify a run from reading
+    /// Each of these flags alone is enough to disqualify a run from reading
     /// as complete — the failure mode is one of them being dropped from the
     /// conjunction, which a single-case test would miss.
     #[test]
@@ -647,11 +687,18 @@ mod tests {
             (|c: &mut AuditExportCoverage| c.cancelled = true) as fn(&mut AuditExportCoverage),
             |c: &mut AuditExportCoverage| c.truncated = true,
             |c: &mut AuditExportCoverage| c.degraded = vec![AuditCoverageGap::EwsFullAccessGrants],
+            // Unavailable, not degraded, but a Global Administrator is hidden.
+            |c: &mut AuditExportCoverage| c.directory_roles_unavailable = true,
         ] {
             let mut c = run().coverage();
             mutate(&mut c);
             assert!(!c.is_complete(), "{c:?} must not read as a complete scan");
         }
+        // A refused role read leaves the run in the cache: re-running with the
+        // same account changes nothing.
+        let mut c = run().coverage();
+        c.directory_roles_unavailable = true;
+        assert!(c.is_cached());
         // Unresolved mailbox scoping is a caveat, not a gap: the degrade
         // over-reports, so the run stays complete (and cacheable).
         let mut c = run().coverage();
@@ -728,7 +775,8 @@ mod tests {
         let json = r#"{"tenant_id":"t1","total_apps":0,"items":[],"cancelled":false}"#;
         let back: AuditRunResult = serde_json::from_str(json).expect("pre-field run");
         assert_eq!(back.completed_at, None);
-        // A run cached before the flag existed reads as it was shown then.
+        // A run cached before the flags existed reads as it was shown then.
         assert!(back.mailbox_scoping_resolved);
+        assert!(!back.directory_roles_unavailable);
     }
 }

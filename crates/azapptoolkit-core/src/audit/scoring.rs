@@ -612,6 +612,42 @@ fn rule_directory_write(perms: &AppPermissions) -> (RuleContribution, Vec<&Resou
     (c, orgwide)
 }
 
+/// Rule 27 (net-new, no PowerShell counterpart): privileged Microsoft Entra
+/// roles held across the whole tenant, weighted per role like the application
+/// permission of the same reach. An app that is a Global Administrator can hold
+/// no permission at all, so no other rule sees it. Unreadable roles
+/// (`directory_roles` = `None`) raise nothing here; the run says it could not
+/// look. A role limited to an admin unit is Rule 26's, and one that is not in
+/// [`PRIVILEGED_DIRECTORY_ROLES`] (a custom role included) is not scored.
+fn rule_privileged_directory_roles(perms: &AppPermissions) -> RuleContribution {
+    let mut c = RuleContribution::default();
+    let held = tenant_wide_privileged_roles(perms.directory_roles.as_deref().unwrap_or_default());
+    if held.is_empty() {
+        return c;
+    }
+    c.score = held.iter().map(|r| r.tier.points()).sum();
+    let named: Vec<String> = held
+        .iter()
+        .map(|r| match r.tier {
+            PrivilegedRoleTier::TierZero => format!("{} (tier-0)", r.name),
+            PrivilegedRoleTier::Write => r.name.to_string(),
+            PrivilegedRoleTier::ReadOnly => format!("{} (read-only)", r.name),
+        })
+        .collect();
+    c.issues.push(format!(
+        "{} {}",
+        issue::PRIVILEGED_DIRECTORY_ROLES,
+        named.join(", ")
+    ));
+    c.recommendations.push(
+        "Check why this application holds an admin role. Remove it in the Microsoft Entra admin \
+         center (Roles & admins) if it isn't needed; otherwise replace it with the narrowest \
+         application permission, or limit it to an administrative unit"
+            .to_string(),
+    );
+    c
+}
+
 /// Rule 13 (advisory, no score): high-risk delegated permissions — the legacy
 /// module weighted delegated only via Rule 3, so this surfaces specific scopes
 /// without altering the score. Two halves, gated differently:
@@ -1312,6 +1348,7 @@ pub fn score_application(
     acc.merge(unscopable_contrib);
     let (directory_contrib, directory_orgwide) = rule_directory_write(perms); // Rule 26
     acc.merge(directory_contrib);
+    acc.merge(rule_privileged_directory_roles(perms)); // Rule 27
 
     let has_app_permissions = !perms.app_role_grants.is_empty();
     let has_credentials = !all_creds.is_empty();
@@ -1449,6 +1486,7 @@ pub fn score_service_principal(
     acc.merge(unscopable_contrib);
     let (directory_contrib, directory_orgwide) = rule_directory_write(perms); // Rule 26
     acc.merge(directory_contrib);
+    acc.merge(rule_privileged_directory_roles(perms)); // Rule 27
 
     // Only the scope remediations (SP-only cores exist): expired credentials
     // are unknowable, redundancy removal edits the manifest, and SP owners

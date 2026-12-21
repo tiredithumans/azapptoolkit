@@ -124,6 +124,17 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
         tab: "permissions",
         section: GroupSection::Actionable,
     },
+    // Rule 27 — privileged Microsoft Entra roles held across the whole tenant.
+    // Its own group, not folded into `high_risk_perms`: a role is assigned and
+    // removed elsewhere, and its holder may hold no permission at all.
+    // Advisory: removing a role somebody assigned on purpose is admin-judged.
+    GroupSpec {
+        key: "privileged_directory_roles",
+        title: "Tenant-wide admin roles",
+        blurb: "Applications holding a privileged Microsoft Entra role, such as Global Administrator, across the whole tenant. A role works without any API permission, so it never shows on the app's permission list. Check why each app holds one, and remove it in the Microsoft Entra admin center if it isn't needed.",
+        tab: "permissions",
+        section: GroupSection::Actionable,
+    },
     // Rule 23 — roles granted to the app's service principal that its
     // manifest never requested. The grants are already weighted under
     // `high_risk_perms`; this group names where they hide. Advisory: revoking
@@ -686,6 +697,7 @@ mod tests {
             marker(issue::ORG_WIDE_SHAREPOINT),
             marker(issue::ORG_WIDE_FILES),
             marker(issue::SCOPED_SHAREPOINT),
+            marker(issue::PRIVILEGED_DIRECTORY_ROLES),
             marker(issue::NO_OWNERS),
             marker(issue::SINGLE_OWNER),
             AuditItem {
@@ -829,6 +841,7 @@ mod tests {
             issue::UNUSED_CREDENTIAL,
             issue::GRANTED_NOT_DECLARED,
             issue::UNSCOPABLE_PRIVILEGED,
+            issue::PRIVILEGED_DIRECTORY_ROLES,
         ] {
             let item = with_issue(format!("{marker}: x"), 0, RiskLevel::Low);
             assert!(
@@ -901,8 +914,10 @@ mod tests {
             "unconfinable_orgwide",
             "unused_credential",
             "granted_undeclared",
+            "privileged_directory_roles",
         ] {
             assert!(group_remediation_kinds(key).is_empty(), "advisory {key}");
+            assert!(group_bulk_actions(key).is_empty(), "advisory {key}");
         }
         // Healthy positives are the end state a fix moves apps toward.
         for spec in GROUP_CATALOG

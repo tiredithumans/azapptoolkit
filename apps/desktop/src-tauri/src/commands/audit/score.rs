@@ -8,9 +8,10 @@ use std::sync::atomic::Ordering;
 
 use azapptoolkit_core::audit::{
     AppPermissions, AuditItem, CredentialActivity, CredentialLifetime, GrantExpiry, GrantUsage,
-    RemediationKind, ResourcePermission, SpAuditInput, apply_service_principal_risk, expiries_in,
-    expiry_has_passed, families_for_permission, grant_usage, is_expired, is_risky_delegated_scope,
-    score_application, score_service_principal, secret_lifetime_advisory, unused_app_advisory,
+    HeldDirectoryRole, RemediationKind, ResourcePermission, SpAuditInput,
+    apply_service_principal_risk, expiries_in, expiry_has_passed, families_for_permission,
+    grant_usage, is_expired, is_risky_delegated_scope, score_application, score_service_principal,
+    secret_lifetime_advisory, tenant_wide_privileged_roles, unused_app_advisory,
     unused_credential_advisory,
 };
 use azapptoolkit_core::conditional_access::{
@@ -472,6 +473,9 @@ pub(crate) struct SpAdmission {
     /// Principals Identity Protection flags as risky, matched by object id or
     /// `appId`.
     pub(crate) risky: Arc<RiskyPrincipals>,
+    /// Directory roles held, by lower-cased object id; `None` = unreadable,
+    /// which admits nobody (the run says it could not look).
+    pub(crate) directory_roles: Option<Arc<HashMap<String, Vec<HeldDirectoryRole>>>>,
 }
 
 /// The SP-only scoring candidates: service principals whose `appId` has no
@@ -479,7 +483,8 @@ pub(crate) struct SpAdmission {
 /// orphaned SPs — paired SPs are already scored via the app-registration
 /// phase) AND that hold at least one application-permission grant, OR a
 /// high-risk delegated scope consented for every user, OR are flagged risky by
-/// Identity Protection, OR carry a grant-expiry tag that has passed or can't be
+/// Identity Protection, OR hold a privileged directory role across the whole
+/// tenant, OR carry a grant-expiry tag that has passed or can't be
 /// read. That requirement is the noise filter: it drops the hundreds of
 /// grantless first-party Microsoft SPs every tenant carries. Disabled SPs stay
 /// in (Rule 4 flags them).
@@ -506,6 +511,10 @@ pub(crate) struct SpAdmission {
 /// on a resource no matrix reads), and "Identity Protection says it is
 /// compromised" is precisely the case where "no grants ⇒ skip it" is the wrong
 /// inference.
+///
+/// So is a directory role: a service principal that is a Global Administrator
+/// needs no grant at all to control the tenant. It admits on
+/// [`tenant_wide_privileged_roles`], the classifier Rule 27 scores with.
 pub(crate) fn sp_audit_candidates(
     sp_index: &[ServicePrincipal],
     local_app_ids: &HashSet<String>,
@@ -525,6 +534,11 @@ pub(crate) fn sp_audit_candidates(
                     .get(&sp.id)
                     .is_some_and(|scopes| scopes.iter().any(|s| is_risky_delegated_scope(s)))
                 || admission.risky.flag_for(Some(&sp.id), &sp.app_id).is_some()
+                || admission
+                    .directory_roles
+                    .as_ref()
+                    .and_then(|by_sp| by_sp.get(&sp.id.to_ascii_lowercase()))
+                    .is_some_and(|held| !tenant_wide_privileged_roles(held).is_empty())
                 // Rule 25 fires on the tag alone: a vendor whose only
                 // expiring grant is on an API the matrices don't cover still
                 // gets a row.
@@ -638,7 +652,7 @@ pub(crate) async fn score_one(
         merge_granted_roles(&mut perms, granted, &unresolved_resources);
     }
 
-    // Rule 26: the SP's directory roles (an app with no SP holds none).
+    // Rules 26 and 27: the SP's directory roles (an app with no SP holds none).
     perms.directory_roles = ctx.directory_roles.as_ref().map(|by_sp| {
         sp.as_ref()
             .and_then(|sp| by_sp.get(&sp.id.to_ascii_lowercase()))

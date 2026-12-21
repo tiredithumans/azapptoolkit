@@ -745,7 +745,10 @@ pub fn audit_run_result() -> AuditRunResult {
     let mut foreign_sp = audit_item(
         "Fourth Coffee Connector",
         RiskLevel::High,
-        &[format!("{} Mail.Read", issue::ORG_WIDE_MAILBOX)],
+        &[
+            format!("{} Mail.Read", issue::ORG_WIDE_MAILBOX),
+            format!("{} User Administrator", issue::PRIVILEGED_DIRECTORY_ROLES),
+        ],
     );
     foreign_sp.principal_kind = AuditPrincipalKind::ServicePrincipal;
     foreign_sp.remediations = vec![RemediationAction {
@@ -884,6 +887,7 @@ pub fn audit_run_result() -> AuditRunResult {
         // Fully covered, like the rest of the demo run.
         mailbox_scoping_resolved: true,
         unmatched_risky_principals: 0,
+        directory_roles_unavailable: false,
     }
 }
 

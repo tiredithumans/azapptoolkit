@@ -11,7 +11,7 @@ use leptos::prelude::*;
 use wasm_bindgen_test::*;
 
 use azapptoolkit_dto::applications::AppRegistrationCounts;
-use azapptoolkit_dto::audit::CachedAuditSummary;
+use azapptoolkit_dto::audit::{CachedAuditSummary, DIRECTORY_ROLES_UNREAD};
 use azapptoolkit_dto::credentials::CredentialHealthCounts;
 use azapptoolkit_dto::enterprise_application::EnterpriseAppCounts;
 use azapptoolkit_dto::managed_identity::ManagedIdentityCounts;
@@ -144,6 +144,25 @@ async fn posture_card_never_calls_a_tenant_healthy_over_an_unmatched_risky_princ
     let _m = ts::mount_view(|| view! { <HomeDashboard /> });
     ts::wait_for(|| ts::body_contains(HEALTHY)).await;
     assert!(!ts::body_contains("Identity Protection flags"));
+}
+
+/// A run with no findings that never looked for admin roles must say so, not
+/// "the tenant looks healthy". The mirror: once they were read, it may.
+#[wasm_bindgen_test]
+async fn posture_card_never_calls_a_tenant_healthy_without_the_role_read() {
+    for unread in [true, false] {
+        ts::reset();
+        mock_inventory();
+        let summary = CachedAuditSummary {
+            directory_roles_unavailable: unread,
+            ..CachedAuditSummary::from_items(&[], None, false, None, 0)
+        };
+        ts::mock_ok("get_cached_audit_summary", &Some(summary));
+        let _m = ts::mount_view(|| view! { <HomeDashboard /> });
+        ts::wait_for(|| ts::body_contains("Open security audit")).await;
+        assert_eq!(ts::body_contains(DIRECTORY_ROLES_UNREAD), unread);
+        assert_eq!(ts::body_contains("the tenant looks healthy"), !unread);
+    }
 }
 
 #[wasm_bindgen_test]

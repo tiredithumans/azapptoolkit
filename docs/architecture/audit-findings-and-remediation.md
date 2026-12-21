@@ -32,6 +32,7 @@ tests cite — the legacy PowerShell module is not vendored here (see `audit/mod
 | 24 | `rule_unscopable_privileged` (+ the runner's `apply_network_locks` post-pass) | advisory (the grants are weighted by Rules 1/2) | `UNSCOPABLE_PRIVILEGED` (structured `unscopable_grants`) | `unscopable_privileged` | — (removing a permission is admin-judged) | net-new; see [No built-in scoping](#no-built-in-scoping-rule-24) |
 | 25 | the runner's `apply_grant_expiries_with` post-pass (names from `resolve_expiry_names`) | advisory | `GRANT_EXPIRED` (structured `expired_grants`) | `expired_grants` | `RevokeExpiredGrants` → `remediate_revoke_expired_grants` | net-new; see [Expiring grants](#expiring-grants-b3) |
 | 26 | `rule_directory_write` (+ the runner's `prefetch_directory_roles`) | advisory for the org-wide line; the limited line scores `PTS_SCOPED_HIGH_RISK_DIRECTORY` (3) per role | `ORG_WIDE_DIRECTORY_WRITE` / `SCOPED_DIRECTORY_WRITE` | `orgwide_directory_write` / `scoped_directory_write` (healthy) | `ScopeDirectoryWrite` → `scope_directory_write` | net-new; see [Admin-unit scoping](#admin-unit-scoping-c1) |
+| 27 | `rule_privileged_directory_roles` (roles from `prefetch_directory_roles`) | per role held tenant-wide: +25 tier 0, +10 other write role, +5 read-only (`PRIVILEGED_DIRECTORY_ROLES`) | `PRIVILEGED_DIRECTORY_ROLES` | `privileged_directory_roles` | — (removing a role is admin-judged) | net-new; see [Tenant-wide admin roles](#tenant-wide-admin-roles-rule-27) |
 | 14 | `rule_app_hygiene` | advisory | `NO_OWNERS`, `SINGLE_OWNER` | `ownership` | `AddOwner` | not cited |
 | 15–17 | same | advisory | `INSTANCE_LOCK_DISABLED`, `PUBLIC_CLIENT_CREDENTIALS`, `PREFER_CERT_OVER_SECRET` | — | — | net-new (tests' "Tier-2 advisory rules") |
 | 18 | `rule_redundant_permissions` | advisory (the narrower grant keeps its Rule 1/2 weight) | `REDUNDANT_APP_PERMS` | `redundant_perms` | `RemoveRedundantPermissions` | not cited |
@@ -70,7 +71,7 @@ scoring but never labelled undeclared (its declarations were what failed — the
 carries `PermissionResolution`).
 
 SP-only rows run
-Rules 1–4, 11–13 and 21–22 and 24 plus the risky-SP and sign-in post-passes (not the credential-usage
+Rules 1–4, 11–13, 21–22, 24 and 26–27 plus the risky-SP and sign-in post-passes (not the credential-usage
 one: a service principal carries no local credentials to judge; see
 [SP-only principals](#sp-only-principals-in-the-audit-no-local-application)).
 
@@ -639,6 +640,31 @@ only the unit's members. Microsoft lets a service principal hold these roles, ve
   + `AdministrativeUnit.ReadWrite.All`); capability `admin_unit_roles` (Privileged Role
   Administrator).
 
+## Tenant-wide admin roles (Rule 27)
+
+A service principal can be a Global Administrator and hold no application permission at all, so no
+permission rule sees it. Rule 27 scores the roles `prefetch_directory_roles` already reads for
+Rule 26, on both row kinds, and one of them admits an SP-only row by itself.
+
+- **One table:** `core::audit::PRIVILEGED_DIRECTORY_ROLES`, the 35 built-in roles Microsoft labels
+  privileged on
+  [Microsoft Entra built-in roles](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference)
+  (template id, name, tier). `tenant_wide_privileged_roles` is the one classifier; admission and
+  scoring both call it, so no role can admit a row that then says nothing.
+- **Tiers follow the permissions of the same reach.** Tier 0 = the role's documented actions include
+  what a `TIER0_APP_PERMISSIONS` entry grants; the reason for each is in the table's doc comment.
+  Points add up per role, as they do per permission.
+- **Not scored:** a role outside the table (custom roles included), a role limited to an admin unit
+  (Rule 26's) or to one object, and the two kinds the read never returns: roles inherited through a
+  role-assignable group and PIM-eligible ones.
+- **A refused read is unknown, never "no roles".** It stays "unavailable" rather than a gap (a
+  re-run with the same account changes nothing, so the run is cached), but it hides a finding, so
+  `AuditRunResult::directory_roles_unavailable` makes `AuditExportCoverage::is_complete` false and
+  the strip, the Home card and every export carry `DIRECTORY_ROLES_UNREAD`. The Home card then never
+  says "the tenant looks healthy". A transient failure is `AuditCoverageGap::DirectoryRoles`.
+- **Advice only.** Removing a role somebody assigned on purpose is admin-judged; Open lands on the
+  Permissions tab, whose Directory roles section lists them.
+
 ## The risky-service-principal signal (Rule 22)
 
 The run's tenant-wide Identity Protection read — ONE `GET /identityProtection/riskyServicePrincipals`
@@ -901,8 +927,9 @@ foreign-tenant (OIDC/multi-tenant) enterprise apps, managed identities, orphaned
   app role, yet reaches the mail of every user who signs in to it. That is the consent-grant
   audit's classifier and the one Rule 13 reads for an AllPrincipals scope, so an admitted row always
   names the scope that admitted it; `User.Read`, a Selected scope or a scope one user consented to
-  never admits. The fourth is a grant-expiry tag that has passed or can't be read (Rule 25). Each
-  path is a field of `SpAdmission` (tags come from the index row). Requiring one of them is the noise
+  never admits. The fourth is a grant-expiry tag that has passed or can't be read (Rule 25), the
+  fifth a privileged directory role held tenant-wide (Rule 27). Each path is a field of
+  `SpAdmission` (tags come from the index row). Requiring one of them is the noise
   filter (grantless first-party Microsoft SPs vanish); disabled SPs stay in (Rule 4). The risky
   admission path is deliberate: a compromised managed identity or foreign SP often holds no
   *enumerable* grant, and "no grants ⇒ skip it" is exactly the wrong inference when Identity

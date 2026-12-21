@@ -16,7 +16,7 @@ use azapptoolkit_core::audit::{
     AuditPrincipalKind, CredentialStatus, RemediationAction, RemediationKind, RiskLevel, issue,
 };
 use azapptoolkit_core::models::DirectoryObject;
-use azapptoolkit_dto::audit::{AuditCoverageGap, AuditRunResult};
+use azapptoolkit_dto::audit::{AuditCoverageGap, AuditRunResult, DIRECTORY_ROLES_UNREAD};
 use azapptoolkit_dto::bulk::{
     BulkAddOwnerResult, BulkDeleteFailure, BulkDeleteResult, BulkDisableOutcome,
     BulkDisableSignInResult, BulkOwnerOutcome,
@@ -119,6 +119,7 @@ fn cached_run() -> AuditRunResult {
         completed_at: None,
         mailbox_scoping_resolved: true,
         unmatched_risky_principals: 0,
+        directory_roles_unavailable: false,
     }
 }
 
@@ -369,6 +370,82 @@ async fn degraded_run_without_findings_is_not_an_all_clear() {
     ts::wait_for(|| ts::body_contains("No actionable findings among the checks that ran")).await;
     assert!(!ts::body_contains("nothing to fix right now"));
     assert!(strip_text().contains("could not run"));
+}
+
+/// A refused role read is not a gap (this account can't read them), but the
+/// scan then checked nobody for an admin role, so neither the strip nor the
+/// empty pane may read as an all-clear. The run is still in the backend's
+/// cache, so an export refers to it instead of sending the items back.
+#[wasm_bindgen_test]
+async fn a_run_that_could_not_read_admin_roles_is_not_an_all_clear() {
+    ts::reset();
+    ts::mock_ok(
+        "get_cached_audit",
+        &AuditRunResult {
+            directory_roles_unavailable: true,
+            items: vec![fixtures::audit_item("Clean App", RiskLevel::Low, &[])],
+            total_apps: 1,
+            ..cached_run()
+        },
+    );
+    ts::mock_ok("save_audit_to_file", &None::<String>);
+    let _m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("No actionable findings among the checks that ran")).await;
+    assert!(!ts::body_contains("nothing to fix right now"));
+    let strip = strip_text();
+    assert!(strip.contains(DIRECTORY_ROLES_UNREAD), "{strip}");
+    assert!(
+        !strip.contains("Part of this scan could not run"),
+        "{strip}"
+    );
+    ts::click(".export-menu > button");
+    ts::wait_for(|| ts::has_button_labelled("Export as CSV…")).await;
+    ts::click_button_labelled("Export as CSV…");
+    ts::wait_for(|| ts::call_count("save_audit_to_file") == 1).await;
+    let sent = ts::last_call("save_audit_to_file").unwrap().args;
+    assert!(sent["items"].is_null(), "{sent}");
+    assert_eq!(sent["coverage"]["directory_roles_unavailable"], true);
+}
+
+/// Rule 27: an app that is a Global Administrator leads the pane, as advice
+/// with no Fix, and its Open lands on the tab that lists the roles.
+#[wasm_bindgen_test]
+async fn a_tenant_wide_admin_role_is_an_advisory_finding() {
+    ts::reset();
+    let mut run = cached_run();
+    let mut admin = fixtures::audit_item(
+        "Shadow Admin",
+        RiskLevel::Critical,
+        &[format!(
+            "{} Global Administrator (tier-0)",
+            issue::PRIVILEGED_DIRECTORY_ROLES
+        )],
+    );
+    admin.principal_kind = AuditPrincipalKind::ServicePrincipal;
+    run.items.push(admin);
+    run.total_apps = run.items.len();
+    ts::mock_ok("get_cached_audit", &run);
+    let m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("Tenant-wide admin roles")).await;
+    m.session
+        .tenant_ui
+        .audit_expanded_group
+        .set(Some("privileged_directory_roles".to_string()));
+    ts::wait_for(|| ts::body_contains("Global Administrator (tier-0)")).await;
+    let group = ts::query(".finding-group__body")
+        .and_then(|el| el.text_content())
+        .unwrap_or_default();
+    assert!(group.contains("Shadow Admin"), "{group}");
+    assert!(!group.contains("Fix"), "advice only: {group}");
+    click_row_open("Shadow Admin");
+    assert_eq!(
+        m.session
+            .tenant_ui
+            .pending_enterprise_tab
+            .get_untracked()
+            .as_deref(),
+        Some("permissions")
+    );
 }
 
 /// A sign-in report that failed transiently is a coverage gap, not a consent

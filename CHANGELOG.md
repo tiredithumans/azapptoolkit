@@ -6,6 +6,10 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+### Added
+
+- The security audit now flags apps holding an admin role such as Global Administrator, and scores them for it.
+
 ### Changed
 
 - The security audit now lists other tenants' apps whose only broad access is delegated consent for every user.

@@ -37,11 +37,12 @@ pub struct PostureCounts {
     pub scoped_sites: usize,
     pub unowned: usize,
     pub no_local_app: usize,
+    pub privileged_directory_roles: usize,
 }
 
 /// The finding keys [`PostureCounts`] counts — each one a key
 /// [`PostureCounts::finding`] answers for.
-pub const POSTURE_FINDING_KEYS: [&str; 14] = [
+pub const POSTURE_FINDING_KEYS: [&str; 15] = [
     "expired",
     "unused",
     "high_risk_perms",
@@ -56,6 +57,7 @@ pub const POSTURE_FINDING_KEYS: [&str; 14] = [
     "scoped_sites",
     "ownership",
     "no_local_app",
+    "privileged_directory_roles",
 ];
 
 impl PostureCounts {
@@ -78,6 +80,7 @@ impl PostureCounts {
             "scoped_sites" => self.scoped_sites,
             "ownership" => self.unowned,
             "no_local_app" => self.no_local_app,
+            "privileged_directory_roles" => self.privileged_directory_roles,
             _ => return None,
         })
     }
@@ -106,6 +109,7 @@ pub fn posture_counts(items: &[AuditItem]) -> PostureCounts {
         // NO_OWNERS or SINGLE_OWNER — the one `ownership` group.
         unowned: count_finding(items, "ownership"),
         no_local_app: count_finding(items, "no_local_app"),
+        privileged_directory_roles: count_finding(items, "privileged_directory_roles"),
     }
 }
 
@@ -257,6 +261,7 @@ mod tests {
             principal_kind: AuditPrincipalKind::ManagedIdentity,
             ..blank()
         }));
+        items.extend((0..14).map(|_| marker(issue::PRIVILEGED_DIRECTORY_ROLES)));
         let c = posture_counts(&items);
         for key in POSTURE_FINDING_KEYS {
             let expected = items.iter().filter(|i| matches_finding(i, key)).count();

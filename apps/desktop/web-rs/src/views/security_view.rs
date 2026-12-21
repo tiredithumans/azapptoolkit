@@ -22,7 +22,7 @@ use std::collections::HashSet;
 use azapptoolkit_core::audit::PostureCounts;
 use leptos::prelude::*;
 
-use crate::bindings::audit::risky_principals_unmatched;
+use crate::bindings::audit::{DIRECTORY_ROLES_UNREAD, risky_principals_unmatched};
 use crate::components::export_menu::ExportMenu;
 use crate::components::ui::{
     Button, ButtonAppearance, Callout, FormError, ProgressBar, SectionHeader, Spinner, TabBar,
@@ -333,6 +333,14 @@ fn PostureStrip() -> impl IntoView {
                             .and_then(|r| risky_principals_unmatched(r.unmatched_risky_principals))
                     })
                     .map(|line| view! { <Callout tone="warn">{line}</Callout> })
+            }}
+            // Microsoft Graph refused the directory-role read, so nobody was
+            // checked for an admin role: no gap (a re-run with this account
+            // changes nothing), but a Global Administrator would look clean.
+            {move || {
+                ctrl.result
+                    .with(|r| r.as_ref().is_some_and(|r| r.directory_roles_unavailable))
+                    .then(|| view! { <Callout tone="warn">{DIRECTORY_ROLES_UNREAD}</Callout> })
             }}
             // AuditLog.Read.All consent prompt — the sign-in activity report
             // (behind the Unused finding) needs it. Offered when the last run

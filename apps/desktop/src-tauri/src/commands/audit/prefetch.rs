@@ -927,9 +927,10 @@ pub(crate) async fn prefetch_app_management_policy(
     )
 }
 
-/// Rule 26: each principal's direct, active directory roles, keyed by service
-/// principal object id. Tenant and admin-unit scope only: a role scoped to
-/// one object (an app, say) neither covers nor limits a directory write.
+/// Rules 26 and 27: each principal's direct, active directory roles, keyed by
+/// service principal object id. Tenant and admin-unit scope only: a role scoped
+/// to one object (an app, say) neither covers nor limits a directory write, and
+/// reaches only that object.
 /// Units are named from `unit_names`, else by id.
 pub(crate) fn held_directory_roles(
     assignments: &[azapptoolkit_core::models::DirectoryRoleAssignment],
@@ -965,13 +966,19 @@ pub(crate) type DirectoryRolesPrefetch = (
     Option<AuditCoverageGap>,
 );
 
+/// Whether the roles read was refused rather than failed: unknown roles with no
+/// gap to say so, which the run must then say itself.
+pub(crate) fn directory_roles_refused<T>(roles: Option<&T>, gap: Option<AuditCoverageGap>) -> bool {
+    roles.is_none() && gap.is_none()
+}
+
 /// One tenant-wide read of the direct directory role assignments, plus the
 /// admin units' names (sign-in `Directory.Read.All` token). Unreadable →
-/// unknown, never "no roles": no limit is inferred. A refusal (403, no role)
-/// is unavailable, no gap; a transient failure is
-/// [`AuditCoverageGap::DirectoryRoles`], since a limited app then loses its
-/// line and weight while the run looks complete. An unreadable unit list only
-/// loses the names.
+/// unknown, never "no roles": no limit is inferred, and no principal is called
+/// clear of admin roles. A refusal (403, no role) is unavailable, no gap (the
+/// runner sets `AuditRunResult::directory_roles_unavailable`, which every
+/// surface says); a transient failure is [`AuditCoverageGap::DirectoryRoles`].
+/// An unreadable unit list only loses the names.
 pub(crate) async fn prefetch_directory_roles(client: &GraphClient) -> DirectoryRolesPrefetch {
     let assignments = match client.list_directory_role_assignments().await {
         Ok(a) => a,
@@ -980,7 +987,7 @@ pub(crate) async fn prefetch_directory_roles(client: &GraphClient) -> DirectoryR
             tracing::info!(
                 code = err.ui_code(),
                 transient,
-                "directory role assignments unreadable; admin-unit limits unknown this run"
+                "directory role assignments unreadable; admin roles unknown this run"
             );
             return (None, transient.then_some(AuditCoverageGap::DirectoryRoles));
         }
