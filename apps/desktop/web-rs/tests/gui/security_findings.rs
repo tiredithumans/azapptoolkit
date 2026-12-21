@@ -1240,9 +1240,15 @@ async fn expired_grants_group_offers_revoke_with_a_named_confirm() {
             .as_deref(),
         Some("Chat Archiver: Chat.Read.All")
     );
+    // In the dialog itself: the finding's description behind it says this too.
+    let confirm = ts::query("[role='dialog']")
+        .and_then(|el| el.text_content())
+        .expect("the confirm is open");
     assert!(
-        ts::body_contains("unless Exchange still gives the app that mailbox access"),
-        "the confirm must not promise to undeclare what Exchange still gives"
+        confirm.contains(
+            "A mailbox permission that was already revoked stays there if Exchange still gives it"
+        ),
+        "the confirm must say which mailbox permissions stay declared: {confirm}"
     );
     ts::click_button_labelled("Revoke");
     ts::wait_for(|| ts::call_count("remediate_revoke_expired_grants") == 1).await;
