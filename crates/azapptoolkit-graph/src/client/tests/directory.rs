@@ -710,7 +710,9 @@ async fn risky_service_principals_parse_and_follow_paging() {
     Mock::given(method("GET"))
         .and(path("/identityProtection/riskyServicePrincipals"))
         .and(query_param_is_missing("page"))
-        .and(query_param("$top", "999"))
+        // The maximum Microsoft states for `riskyUsers` and `riskDetections`;
+        // it states none for this list, so asking for more risks a refusal.
+        .and(query_param("$top", "500"))
         .and(header("authorization", "Bearer r"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             // Microsoft's documented example row: the principal is named by

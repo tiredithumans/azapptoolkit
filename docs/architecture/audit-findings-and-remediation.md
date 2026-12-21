@@ -640,7 +640,8 @@ only the unit's members. Microsoft lets a service principal hold these roles, ve
 ## The risky-service-principal signal (Rule 22)
 
 The run's tenant-wide Identity Protection read — ONE `GET /identityProtection/riskyServicePrincipals`
-per audit, paged with `$top = MAX_PAGE_SIZE`, each page on `scoped_get_retried` like the two
+per audit, paged with `$top = 500` (the maximum Microsoft states for `riskyUsers` and
+`riskDetections`; it states none for this list), each page on `scoped_get_retried` like the two
 sign-in reports (a 429/5xx/network failure is replayed with `Retry-After` honored, a 403 or 404 is
 terminal, and a first-page 404 is an empty answer). It was the one-shot `scoped_get`, so a single
 throttled page cost the whole run its risky-SP check. Only
