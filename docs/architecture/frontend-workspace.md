@@ -462,10 +462,11 @@ dropped and mounts fresh when next opened, as before. Each tab's `on_changed` is
 tab holding unsaved edits it asks "Discard unsaved changes and refresh?" first, and its icon spins
 while the reload runs (the pane no longer blanks to show it). Every operator close — a dock chip's ×, "Close all", Cmd/Ctrl-W — goes through
 `Session::request_close_item` / `request_close_all_items`, which park a dirty close on
-`Session.pending_close` for the one "Discard unsaved changes?" dialog in `shell.rs`. `close_item`
-stays unconditional for callers whose edits are moot (the entity was deleted). The dock cap evicts
-the least recently focused item *without* unsaved edits. The update dialog warns before
-"Update & restart" when anything is unsaved.
+`Session.pending_close` for one of two dialogs in `shell.rs`: "Discard unsaved changes?", or "Close
+and lose this secret?" when the close would lose a one-time value (below). `close_item` stays
+unconditional for callers whose edits are moot (the entity was deleted). The dock cap evicts the
+least recently focused item *without* unsaved edits. The update dialog warns before "Update &
+restart" when anything is unsaved.
 
 Escape hides the workspace through `use_escape_outside_entry`: it stands down when the key was
 typed into a text field, when a `role="menu"` is open, or when a nearer handler prevented the
@@ -494,7 +495,9 @@ the view from the start of the call until the operator dismisses the value:
   own page, and a toast's "View" sits above the dialog and changes page, so a dialog left while it
   holds a value itself stays up until it is closed. It must go by its own set: judged by every hold
   in the app, a secret created in a pane would put an unrelated dialog, left open on another page,
-  on top of it.
+  on top of it. The wizard's "Open application" closes it, so with the secret on screen it asks the
+  same question as closing an item (`LoseSecretDialog`); Done is the operator saying the value is
+  saved.
 - **For the whole app** every hold joins `TenantScopedUi::one_time_holds`, which the update dialog
   warns on and Sign Out asks about: a pane parked in the dock behind another page still holds its
   value.

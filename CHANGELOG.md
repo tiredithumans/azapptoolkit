@@ -11,6 +11,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - The security audit now lists other tenants' apps whose only broad access is delegated consent for every user.
 - Closing an open app that shows a new client secret or private key now asks first, since it can't be shown again.
 - Signing out while a new client secret or private key is on screen, or still being created, now asks first.
+- Open application in the New application wizard now asks first while a new client secret is on screen.
 
 ### Fixed
 

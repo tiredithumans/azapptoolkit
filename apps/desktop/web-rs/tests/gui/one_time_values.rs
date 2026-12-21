@@ -387,6 +387,32 @@ async fn a_page_change_keeps_the_wizard_up_while_it_shows_the_secret() {
     ts::wait_until("the hold released", || !m.session.holds_one_time_value()).await;
 }
 
+/// "Open application" closes the wizard, so over an unsaved client secret it
+/// asks what closing an item asks. (With no secret to lose it goes straight
+/// there: `sso_wizard.rs`, a SAML app.)
+#[wasm_bindgen_test]
+async fn opening_the_created_app_over_its_secret_asks_first() {
+    ts::reset();
+    ts::mock_ok("create_oidc_sso_application", &oidc_summary());
+    let m = create_oidc_app().await;
+    ts::wait_until("the secret", || ts::body_contains(VALUE)).await;
+    let opened = || m.session.is_open(OpenItemKind::Enterprise, "sp-demo");
+
+    ts::click(".sso-wizard-open");
+    ts::wait_until("the question", || ts::body_contains(ASKS)).await;
+    assert!(opened().is_none(), "opened before the answer");
+    ts::click_button_labelled("Keep open");
+    ts::wait_until("the question gone", || !ts::body_contains(ASKS)).await;
+    assert!(ts::body_contains(VALUE), "keeping it open keeps the value");
+    assert!(opened().is_none());
+
+    ts::click(".sso-wizard-open");
+    ts::wait_until("the question again", || ts::body_contains(ASKS)).await;
+    ts::click_button_labelled("Close and lose it");
+    ts::wait_until("the app opened", || opened().is_some()).await;
+    ts::wait_until("the wizard closed", || !ts::body_contains(VALUE)).await;
+}
+
 /// Whether a dialog called `title` is on screen.
 fn dialog_open(title: &str) -> bool {
     ts::query_all(".modal h3")

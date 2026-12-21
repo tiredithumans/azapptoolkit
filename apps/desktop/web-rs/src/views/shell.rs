@@ -24,7 +24,7 @@ use crate::hooks::use_escape::use_escape;
 use crate::hooks::use_menu_keynav::use_menu_keynav;
 use crate::hooks::use_shortcuts::use_shortcuts;
 use crate::state::{ActiveView, PendingClose, Unsaved, use_session};
-use crate::views::dialogs::confirm_dialog::ConfirmDialog;
+use crate::views::dialogs::confirm_dialog::{ConfirmDialog, LoseSecretDialog};
 use crate::views::dialogs::{
     cache_diagnostics_dialog::CacheDiagnosticsDialog, create_app_dialog::CreateAppDialog,
     deleted_apps_dialog::DeletedAppsDialog, gallery_dialog::GalleryDialog,
@@ -647,13 +647,9 @@ pub fn AppShell(children: Children) -> impl IntoView {
                 on_confirm=Callback::new(move |()| session.confirm_pending_close())
                 on_close=Callback::new(move |()| session.pending_close.set(None))
             />
-            <ConfirmDialog
+            <LoseSecretDialog
                 open=closing_loses_value
-                title="Close and lose this secret?"
-                body="A secret or private key that can be shown only once is on screen here, or is still being created. Closing loses it for good, and the credential stays active on the app until you remove it."
                 subject=closing_subject
-                confirm_label="Close and lose it"
-                cancel_label="Keep open"
                 on_confirm=Callback::new(move |()| session.confirm_pending_close())
                 on_close=Callback::new(move |()| session.pending_close.set(None))
             />

@@ -29,6 +29,7 @@ use crate::components::ui::{
 };
 use crate::hooks::one_time::{Minted, use_one_time_value};
 use crate::state::use_session;
+use crate::views::dialogs::confirm_dialog::LoseSecretDialog;
 
 /// Splits a textarea (one URL per line) into a trimmed, non-empty Vec.
 fn lines_to_vec(text: &str) -> Vec<String> {
@@ -108,8 +109,9 @@ pub fn SsoWizardDialog(
     // it shows the client secret once ("can never be retrieved again"), and a
     // reflex Escape there threw it away — the hazard SecretReveal and
     // `close_on_escape=false` exist for. The explicit Done button remains.
-    let close_on_escape =
-        Signal::derive(move || !oidc.get().is_some_and(|s| s.client_secret.is_some()));
+    let shows_secret =
+        Signal::derive(move || oidc.get().is_some_and(|s| s.client_secret.is_some()));
+    let close_on_escape = Signal::derive(move || !shows_secret.get());
 
     // Seed the SAML notification emails from the tenant default. One-shot at
     // construction: the shell mounts this dialog only while it is open, so each
@@ -298,7 +300,10 @@ pub fn SsoWizardDialog(
     // setup continues. SAML lands on SSO (where a warned-about claims or email
     // step is retried); OIDC on Overview, since `configure_oidc` never sets
     // `preferredSingleSignOnMode` and the SSO tab would read "not configured".
-    let open_created = move |_| {
+    // It closes the wizard, so with the client secret on screen it asks first:
+    // unlike Done, it does not say the operator has the value.
+    let pending_open = RwSignal::new(false);
+    let open_created = move || {
         let target = saml_result
             .get_untracked()
             .map(|s| (s.service_principal_id, "sso"))
@@ -581,7 +586,13 @@ pub fn SsoWizardDialog(
                     <Button
                         class="sso-wizard-open"
                         appearance=Signal::derive(|| ButtonAppearance::Primary)
-                        on_click=Box::new(open_created)
+                        on_click=Box::new(move |_| {
+                            if shows_secret.get_untracked() {
+                                pending_open.set(true);
+                            } else {
+                                open_created();
+                            }
+                        })
                     >
                         "Open application"
                     </Button>
@@ -594,6 +605,15 @@ pub fn SsoWizardDialog(
                 </Show>
             </div>
         </ModalShell>
+        <LoseSecretDialog
+            open=pending_open
+            subject=Signal::derive(move || display_name.with(|n| n.trim().to_string()))
+            on_confirm=Callback::new(move |()| {
+                pending_open.set(false);
+                open_created();
+            })
+            on_close=Callback::new(move |()| pending_open.set(false))
+        />
     }
 }
 
