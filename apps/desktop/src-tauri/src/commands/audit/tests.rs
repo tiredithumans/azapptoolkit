@@ -11,7 +11,7 @@ use super::prefetch::{
 };
 use super::run::await_usage;
 use super::score::{
-    ExpiryNames, apply_grant_expiries_with, apply_graph_usage, apply_network_locks,
+    ExpiryNames, SpAdmission, apply_grant_expiries_with, apply_graph_usage, apply_network_locks,
     combine_granted_roles, derive_orgwide_mail_scopes, ews_full_access_holders,
     merge_granted_roles, score_one, score_sp_only, sp_audit_candidates,
 };
@@ -267,10 +267,10 @@ fn granted(graph: &[(&str, &[&str])]) -> HashMap<String, Vec<ResourcePermission>
     combine_granted_roles(&graph, &HashMap::new())
 }
 
-// The SP-only candidate filter: no local application AND (≥1 application
-// grant on any resource the run reads OR a risky flag from Identity
-// Protection). Managed identities and disabled SPs are candidates; paired and
-// grantless-unflagged SPs are not.
+// The SP-only candidate filter: no local application AND a reason to score
+// (here, ≥1 application grant on any resource the run reads). Managed
+// identities and disabled SPs are candidates; paired and grantless-unflagged
+// SPs are not.
 #[test]
 fn sp_audit_candidates_filters_paired_and_grantless() {
     let local_app_ids: HashSet<String> = ["paired-app".to_string()].into();
@@ -290,8 +290,10 @@ fn sp_audit_candidates_filters_paired_and_grantless() {
     let got: Vec<String> = sp_audit_candidates(
         &index,
         &local_app_ids,
-        &roles,
-        &HashMap::new(),
+        &SpAdmission {
+            granted_roles: Arc::new(roles),
+            ..Default::default()
+        },
         jiff::Timestamp::now(),
     )
     .into_iter()
@@ -326,7 +328,7 @@ fn sp_holding_only_office365_roles_is_a_candidate_and_is_scored() {
         ),
     ]
     .into();
-    let roles = combine_granted_roles(&HashMap::new(), &office);
+    let roles = Arc::new(combine_granted_roles(&HashMap::new(), &office));
     let index = vec![
         sp("sp-ews", "ews-app", Some("Application")),
         sp("sp-exo-admin", "exo-app", Some("ManagedIdentity")),
@@ -335,8 +337,10 @@ fn sp_holding_only_office365_roles_is_a_candidate_and_is_scored() {
     let candidates = sp_audit_candidates(
         &index,
         &HashSet::new(),
-        &roles,
-        &HashMap::new(),
+        &SpAdmission {
+            granted_roles: roles.clone(),
+            ..Default::default()
+        },
         jiff::Timestamp::now(),
     );
     assert_eq!(
@@ -345,22 +349,10 @@ fn sp_holding_only_office365_roles_is_a_candidate_and_is_scored() {
         "every Office 365 holder is a candidate"
     );
 
-    let server_less_ctx = |granted_roles_by_sp| {
-        let cache = Cache::new();
-        let token = StaticTokenProvider::new("tok");
-        let client = Arc::new(GraphClient::with_base_url(
-            "tenant-test",
-            token.clone(),
-            token,
-            cache.clone(),
-            "http://127.0.0.1:9".to_string(),
-        ));
-        ScoreCtx {
-            granted_roles_by_sp,
-            ..score_ctx(client, cache)
-        }
+    let ctx = ScoreCtx {
+        granted_roles_by_sp: roles,
+        ..server_less_ctx()
     };
-    let ctx = server_less_ctx(Arc::new(roles));
     let now = Timestamp::now();
     let by_id = |id: &str| {
         let sp = candidates.iter().find(|s| s.id == id).unwrap();
@@ -435,14 +427,116 @@ fn a_risky_grantless_sp_is_a_candidate_without_any_grant() {
     let got: Vec<String> = sp_audit_candidates(
         &index,
         &HashSet::new(),
-        &HashMap::new(),
-        &risky,
+        &SpAdmission {
+            risky: Arc::new(risky),
+            ..Default::default()
+        },
         jiff::Timestamp::now(),
     )
     .into_iter()
     .map(|s| s.id)
     .collect();
     assert_eq!(got, vec!["sp-risky-mi".to_string()]);
+}
+
+/// A foreign app whose only reach is delegated consent for every user holds no
+/// app role, so the grant matrices never admitted it: `Mail.ReadWrite` across
+/// the tenant was not in the audit at all. It is admitted on a high-risk scope
+/// alone, and its row names that scope, so the operator sees why it is listed.
+#[test]
+fn tenant_wide_high_risk_delegated_consent_admits_an_sp_and_the_row_names_it() {
+    let index = vec![
+        sp("sp-mail", "mail-app", Some("Application")),
+        // The scope every consented app holds, and the least-privilege
+        // Selected model: noise, not a reason to list the app.
+        sp("sp-basic", "basic-app", Some("Application")),
+        sp("sp-selected", "selected-app", Some("Application")),
+        sp("sp-no-consent", "gallery-app", Some("Application")),
+        // Scored by the app-registration phase, never twice.
+        sp("sp-paired", "paired-app", Some("Application")),
+    ];
+    let scopes = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+    let delegated = Arc::new(HashMap::from([
+        (
+            "sp-mail".to_string(),
+            scopes(&["openid", "User.Read", "Mail.ReadWrite"]),
+        ),
+        (
+            "sp-basic".to_string(),
+            scopes(&["openid", "profile", "User.Read"]),
+        ),
+        (
+            "sp-selected".to_string(),
+            scopes(&["User.Read", "Sites.Selected"]),
+        ),
+        ("sp-paired".to_string(), scopes(&["Mail.ReadWrite"])),
+    ]));
+    let now = jiff::Timestamp::now();
+    let candidates = sp_audit_candidates(
+        &index,
+        &HashSet::from(["paired-app".to_string()]),
+        &SpAdmission {
+            delegated_scopes: delegated.clone(),
+            ..Default::default()
+        },
+        now,
+    );
+    let ids: Vec<&str> = candidates.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["sp-mail"]);
+
+    let mut ctx = server_less_ctx();
+    ctx.admin_consent_clients = Arc::new(delegated.keys().cloned().collect());
+    let item = score_sp_only(&candidates[0], &ctx, &delegated, now);
+    assert!(
+        item.issues
+            .iter()
+            .any(|i| i == &format!("{} Mail.ReadWrite", issue::HIGH_RISK_DELEGATED_PERMS)),
+        "the row must name the scope that admitted it: {:?}",
+        item.issues
+    );
+    assert_eq!(item.principal_kind, AuditPrincipalKind::ServicePrincipal);
+}
+
+/// Admission and Rule 13 read one classifier, so no scope can admit a row that
+/// then says nothing. A sample from each half of `is_risky_delegated_scope`:
+/// the ported list, a broad prefix, a write-only prefix and an exact match.
+#[test]
+fn every_admitting_delegated_scope_is_named_on_its_row() {
+    let ctx = server_less_ctx();
+    let now = jiff::Timestamp::now();
+    let index = vec![sp("sp-1", "app-1", Some("Application"))];
+    for scope in [
+        "Directory.AccessAsUser.All",
+        "user_impersonation",
+        "Files.ReadWrite.All",
+        "Sites.FullControl.All",
+        "Policy.ReadWrite.ConditionalAccess",
+        "Calendars.ReadWrite",
+        "User.ReadWrite.All",
+    ] {
+        let delegated = Arc::new(HashMap::from([(
+            "sp-1".to_string(),
+            vec![scope.to_string()],
+        )]));
+        let candidates = sp_audit_candidates(
+            &index,
+            &HashSet::new(),
+            &SpAdmission {
+                delegated_scopes: delegated.clone(),
+                ..Default::default()
+            },
+            now,
+        );
+        assert_eq!(candidates.len(), 1, "{scope} admits the principal");
+        let item = score_sp_only(&candidates[0], &ctx, &delegated, now);
+        assert!(
+            item.issues
+                .iter()
+                .any(|i| i == &format!("{} {scope}", issue::HIGH_RISK_DELEGATED_PERMS)),
+            "{scope}: {:?}",
+            item.issues
+        );
+    }
 }
 
 #[test]
@@ -813,6 +907,21 @@ async fn mock_sp_lookup(server: &wiremock::MockServer, response: wiremock::Respo
         .respond_with(response)
         .mount(server)
         .await;
+}
+
+/// A [`ScoreCtx`] over a client that can reach nothing, for the SP-only phase:
+/// it scores from the run's prefetched maps alone.
+fn server_less_ctx() -> ScoreCtx {
+    let cache = Cache::new();
+    let token = StaticTokenProvider::new("tok");
+    let client = Arc::new(GraphClient::with_base_url(
+        "tenant-test",
+        token.clone(),
+        token,
+        cache.clone(),
+        "http://127.0.0.1:9".to_string(),
+    ));
+    score_ctx(client, cache)
 }
 
 fn graph_over(server: &wiremock::MockServer, token: Arc<dyn BearerProvider>) -> ScoreCtx {
@@ -2381,16 +2490,11 @@ fn sp_audit_candidates_admits_a_passed_expiry() {
             ..Default::default()
         },
     ];
-    let got: Vec<String> = sp_audit_candidates(
-        &index,
-        &HashSet::new(),
-        &HashMap::new(),
-        &HashMap::new(),
-        now,
-    )
-    .into_iter()
-    .map(|s| s.id)
-    .collect();
+    let got: Vec<String> =
+        sp_audit_candidates(&index, &HashSet::new(), &SpAdmission::default(), now)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
     assert_eq!(got, vec!["sp-past", "sp-typo"]);
 }
 

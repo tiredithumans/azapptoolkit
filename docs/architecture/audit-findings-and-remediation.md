@@ -869,24 +869,31 @@ foreign-tenant (OIDC/multi-tenant) enterprise apps, managed identities, orphaned
   scope or SharePoint Online `Sites.*` is scored (high-risk weight, plus `UNCONFINABLE_SHAREPOINT`
   for the SharePoint ones). A failed Exchange Online read is `AuditCoverageGap::EwsFullAccessGrants`,
   a failed SharePoint Online read `SharePointOnlineGrants`; a resource with no SP in the tenant is
-  an empty answer, not a gap. The grant/risk requirement is the noise filter (grantless first-party
-  Microsoft SPs vanish); disabled SPs stay in (Rule 4). The risky admission path is deliberate: a
-  compromised managed identity or foreign SP often holds no *enumerable* grant, and "no grants ⇒
-  skip it" is exactly the wrong inference when Identity Protection says the principal is
-  compromised. Known limitation: roles held only on resources other than these three (a
-  third-party or custom API) aren't in any matrix, so an *unflagged* SP holding only those isn't
-  scored.
+  an empty answer, not a gap. The third path is an **AllPrincipals delegated scope that
+  `is_risky_delegated_scope` flags**: a foreign app with only tenant-wide `Mail.ReadWrite` holds no
+  app role, yet reaches the mail of every user who signs in to it. That is the consent-grant
+  audit's classifier and the one Rule 13 reads for an AllPrincipals scope, so an admitted row always
+  names the scope that admitted it; `User.Read`, a Selected scope or a scope one user consented to
+  never admits. The fourth is a grant-expiry tag that has passed or can't be read (Rule 25). Each
+  path is a field of `SpAdmission` (tags come from the index row). Requiring one of them is the noise
+  filter (grantless first-party Microsoft SPs vanish); disabled SPs stay in (Rule 4). The risky
+  admission path is deliberate: a compromised managed identity or foreign SP often holds no
+  *enumerable* grant, and "no grants ⇒ skip it" is exactly the wrong inference when Identity
+  Protection says the principal is compromised. Known limitation: roles held only on resources
+  other than these three (a third-party or custom API) aren't in any matrix, so an *unflagged* SP
+  holding only those isn't scored.
 - **Zero extra per-item Graph traffic.** Phase 2 reuses the run's tenant-wide reads — the Graph
   `appRoleAssignedTo` matrix (now fetched regardless of Exchange availability; its mail-scopable
   subset still feeds `score_one`'s reconciliation) and the `oauth2PermissionGrants` read (which now
   also keeps AllPrincipals scope strings per client for Rule 13). A failed grants read is
   `AuditCoverageGap::DelegatedConsentGrants`: it drops every admin-consent flag (Rule 3) and the
-  SP rows' delegated scopes, so the run is degraded — never cached, never an all-clear. Phase 1 uses the same map: an app
-  row's broad-prefix delegated scopes (`Mail.`, `Files.`, `Sites.`, …) are reported by Rule 13 only
-  when they are in its SP's AllPrincipals set (`AppPermissions::admin_consented_scopes`), falling
-  back to the declared scopes when the grants read failed; the ported pair
-  (`Directory.AccessAsUser.All`, `user_impersonation`) is reported whenever requested. Scoring is
-  pure CPU — a plain sequential loop, no `dispatch_capped` fan-out.
+  SP rows' delegated scopes (an SP holding only those is not scored at all), so the run is degraded —
+  never cached, never an all-clear. Phase 1 uses the same map: an app row's broad-prefix delegated
+  scopes (`Mail.`, `Files.`, `Sites.`, …) are reported by Rule 13 only when they are in its SP's
+  AllPrincipals set (`AppPermissions::admin_consented_scopes`), falling back to the declared scopes
+  when the grants read failed; the ported pair (`Directory.AccessAsUser.All`, `user_impersonation`)
+  is reported whenever requested. Scoring is pure CPU — a plain sequential loop, no `dispatch_capped`
+  fan-out.
 - **Applicable rules only**: permission risk (1 & 2), admin consent (3), disabled SP (4),
   mailbox/SharePoint advisories (11, 12), high-risk delegated (13), plus the sign-in post-pass.
   Credential rules (5–9) and manifest rules (10, 14–18, downgrades) are deliberately absent —

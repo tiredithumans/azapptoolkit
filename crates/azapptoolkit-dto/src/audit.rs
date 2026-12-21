@@ -326,7 +326,8 @@ pub enum AuditCoverageGap {
     SharePointOnlineGrants,
     /// The tenant-wide `oauth2PermissionGrants` read. Without it no principal
     /// carries the admin-consent flag (Rule 3), SP-only rows lose their
-    /// delegated scopes, and Rule 13 falls back to declared scopes — the run
+    /// delegated scopes, a service principal holding only delegated consent is
+    /// not scored at all, and Rule 13 falls back to declared scopes — the run
     /// under-reports delegated risk while looking complete. It used to log at
     /// `info!` and return empty, so the run was cached as authoritative.
     DelegatedConsentGrants,
@@ -389,7 +390,8 @@ impl AuditCoverageGap {
             }
             AuditCoverageGap::DelegatedConsentGrants => {
                 "The tenant's delegated permission grants could not be read, so admin-consented \
-                 delegated permissions were not flagged and delegated risk may be under-reported."
+                 delegated permissions were not flagged, and service principals holding only \
+                 those were not scored."
             }
             AuditCoverageGap::PerPrincipalScoring => {
                 "Some applications could not be scored and are missing from these results, \

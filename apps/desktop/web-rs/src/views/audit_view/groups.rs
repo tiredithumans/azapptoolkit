@@ -224,7 +224,7 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
     GroupSpec {
         key: "no_local_app",
         title: "No local app registration",
-        blurb: "Foreign-tenant enterprise apps, managed identities, and orphaned service principals — scored from their granted roles. Credentials and manifest live in their home tenant; their scope fixes are offered in the mailbox and SharePoint findings, which list these principals too.",
+        blurb: "Foreign-tenant enterprise apps, managed identities, and orphaned service principals — scored from their granted permissions. Credentials and manifest live in their home tenant; their scope fixes are offered in the mailbox and SharePoint findings, which list these principals too.",
         tab: "overview",
         section: GroupSection::Actionable,
     },

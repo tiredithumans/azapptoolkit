@@ -6,6 +6,10 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+### Changed
+
+- The security audit now lists other tenants' apps whose only broad access is delegated consent for every user.
+
 ### Fixed
 
 - Verify identity now satisfies a Conditional Access policy set on a single action, instead of asking again each time.

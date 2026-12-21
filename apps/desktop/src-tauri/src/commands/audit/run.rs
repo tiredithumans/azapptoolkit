@@ -29,7 +29,7 @@ use super::prefetch::{
     prefetch_sp_index,
 };
 use super::score::{
-    apply_grant_expiries_with, apply_graph_usage, combine_granted_roles,
+    SpAdmission, apply_grant_expiries_with, apply_graph_usage, combine_granted_roles,
     derive_orgwide_mail_scopes, ews_full_access_holders, resolve_expiry_names, score_one,
     score_sp_only, sp_audit_candidates,
 };
@@ -270,9 +270,8 @@ pub async fn run_audit(
 
     // SP-only phase candidates: service principals whose appId has NO local
     // application object (foreign enterprise apps, managed identities, orphaned
-    // SPs) and that hold at least one application-permission grant on Graph,
-    // Exchange Online or SharePoint Online — OR are flagged risky by Identity
-    // Protection, so a risky grantless principal is still scored.
+    // SPs) and that this run's reads give a reason to score — see
+    // `sp_audit_candidates` for each admission path.
     let local_app_ids: HashSet<String> = apps.iter().map(|a| a.app_id.clone()).collect();
     // One clock for every expiry judgement in the run (Rule 25's admission,
     // the SP-only scoring and the post-pass), so a run that crosses UTC
@@ -281,8 +280,11 @@ pub async fn run_audit(
     let sp_candidates = sp_audit_candidates(
         &sp_index,
         &local_app_ids,
-        &granted_roles_by_sp,
-        &risky_by_sp,
+        &SpAdmission {
+            granted_roles: granted_roles_by_sp.clone(),
+            delegated_scopes: delegated_scopes_by_client.clone(),
+            risky: risky_by_sp.clone(),
+        },
         now,
     );
     let total = apps.len() + sp_candidates.len();
