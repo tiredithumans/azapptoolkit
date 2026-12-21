@@ -20,7 +20,7 @@ use crate::commands::applications::{invalidate_app_credentials, invalidate_app_l
 use crate::commands::exchange::{
     exchange_client, grant_exchange_mailbox_access, resolve_mail_scopes,
 };
-use crate::commands::permissions::remove_declared_access;
+use crate::commands::permissions::{remove_declared_access, update_declared_access};
 use crate::commands::sharepoint::convert_site_access_to_selected;
 use crate::dto::UiError;
 use crate::dto::exchange::ExchangeAccessResult;
@@ -509,25 +509,25 @@ pub(crate) async fn remediate_remove_redundant_permissions_core(
 
     // One trailing manifest patch for every narrower permission whose grant is
     // gone (just revoked, or never granted).
-    let mut next = app.required_resource_access.clone();
-    let mut any_declared_removed = false;
-    for removal in &declarations_to_drop {
-        any_declared_removed |= remove_declared_access(
-            &mut next,
-            &removal.resource_app_id,
-            &removal.permission_id,
-            Some("Role"),
-        );
-    }
-    let mut manifest_patched = false;
-    if any_declared_removed {
-        let patch = azapptoolkit_graph::client::AppPatch {
-            required_resource_access: Some(next),
-            ..Default::default()
-        };
-        match client.update_application(object_id, &patch).await {
+    let mut undeclared = false;
+    if !declarations_to_drop.is_empty() {
+        let written = update_declared_access(&client, object_id, |next| {
+            let mut changed = false;
+            for removal in &declarations_to_drop {
+                changed |= remove_declared_access(
+                    next,
+                    &removal.resource_app_id,
+                    &removal.permission_id,
+                    Some("Role"),
+                );
+            }
+            changed
+        })
+        .await;
+        match written {
+            // Also when someone else had just taken them out.
             Ok(_) => {
-                manifest_patched = true;
+                undeclared = true;
                 outcome.removed = declarations_to_drop
                     .iter()
                     .map(|r| r.value.clone())
@@ -550,7 +550,7 @@ pub(crate) async fn remediate_remove_redundant_permissions_core(
     // Same deliberate exception as remove-expired-credentials: a partial success
     // still mutated live state, so bust caches even on the error path (but never
     // when nothing changed).
-    if grants_revoked || manifest_patched {
+    if grants_revoked || undeclared {
         super::applications::invalidate_app_detail_state(&state.cache, tenant_id);
     }
     if let Some(e) = error {
@@ -871,31 +871,47 @@ mod tests {
         );
     }
 
-    /// The prune keeps a passed expiry while its permission is declared, so
-    /// this Fix, which undeclares it, prunes only after the manifest write.
-    #[tokio::test]
-    async fn the_redundant_fix_prunes_expiries_after_its_manifest_write() {
-        const BROAD: &str = "7ab1d382-f21e-4acd-a863-ba3e13f7da61";
-        const NARROW: &str = "df021288-bdef-4463-88db-98f22de89214";
+    const BROAD: &str = "7ab1d382-f21e-4acd-a863-ba3e13f7da61";
+    const NARROW: &str = "df021288-bdef-4463-88db-98f22de89214";
+
+    /// Runs the Fix on an app declaring `Directory.Read.All` ([`BROAD`], held)
+    /// and `User.Read.All` ([`NARROW`], held when `narrow_held`), the latter
+    /// tagged to expire on `expiry`. `declared_meanwhile` joins the manifest
+    /// after the Fix's first read of the app. The manifest and the tag must
+    /// each be written once, the manifest without [`NARROW`].
+    async fn fix_a_redundant_permission(
+        narrow_held: bool,
+        expiry: &str,
+        declared_meanwhile: Option<&str>,
+    ) -> Vec<wiremock::Request> {
         let server = MockServer::start().await;
         let access = |ids: &[&str]| {
             let access: Vec<serde_json::Value> = ids
                 .iter()
                 .map(|id| serde_json::json!({"id": id, "type": "Role"}))
                 .collect();
+            serde_json::json!([{"resourceAppId": GRAPH, "resourceAccess": access}])
+        };
+        let app = |ids: &[&str]| {
             serde_json::json!({
                 "id": OBJECT, "appId": "app-1", "displayName": "App One",
-                "requiredResourceAccess": [{"resourceAppId": GRAPH, "resourceAccess": access}]
+                "requiredResourceAccess": access(ids)
             })
         };
-        Mock::given(method("GET"))
-            .and(path(format!("/v1.0/applications/{OBJECT}")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(access(&[BROAD, NARROW])))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
+        let mut before_write = vec![BROAD, NARROW];
+        before_write.extend(declared_meanwhile);
+        let mut written = vec![BROAD];
+        written.extend(declared_meanwhile);
         let get_app = format!("/v1.0/applications/{OBJECT}");
-        mock_get(&server, &get_app, None, access(&[BROAD])).await;
+        for ids in [&[BROAD, NARROW][..], &before_write] {
+            Mock::given(method("GET"))
+                .and(path(get_app.as_str()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(app(ids)))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        mock_get(&server, &get_app, None, app(&written)).await;
         mock_get(
             &server,
             "/v1.0/servicePrincipals",
@@ -923,14 +939,16 @@ mod tests {
                                "appRoleId": role})
         };
         let grants = "/v1.0/servicePrincipals/sp-app/appRoleAssignments";
-        Mock::given(method("GET"))
-            .and(path(grants))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({"value": [row("a-broad", BROAD), row("a-narrow", NARROW)]}),
-            ))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
+        if narrow_held {
+            Mock::given(method("GET"))
+                .and(path(grants))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"value": [row("a-broad", BROAD), row("a-narrow", NARROW)]}),
+                ))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
         mock_get(
             &server,
             grants,
@@ -945,8 +963,7 @@ mod tests {
             serde_json::json!({"value": [{"id": OBJECT, "appId": "app-1"}]}),
         )
         .await;
-        // Long past, because the Fix prunes at the real clock.
-        let tag = format!("azapptoolkit:grantExpiry:v1|{GRAPH}|{NARROW}|2020-01-01");
+        let tag = format!("azapptoolkit:grantExpiry:v1|{GRAPH}|{NARROW}|{expiry}");
         mock_get(
             &server,
             "/v1.0/servicePrincipals/sp-app",
@@ -954,13 +971,25 @@ mod tests {
             serde_json::json!({"id": "sp-app", "appId": "app-1", "tags": [tag]}),
         )
         .await;
-        for (verb, at) in [
-            ("DELETE", format!("{grants}/a-narrow")),
-            ("PATCH", get_app.clone()),
-            ("PATCH", "/v1.0/servicePrincipals/sp-app".to_string()),
+        Mock::given(method("DELETE"))
+            .and(path(format!("{grants}/a-narrow")))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(u64::from(narrow_held))
+            .mount(&server)
+            .await;
+        for (at, body) in [
+            (
+                get_app.as_str(),
+                serde_json::json!({"requiredResourceAccess": access(&written)}),
+            ),
+            (
+                "/v1.0/servicePrincipals/sp-app",
+                serde_json::json!({"tags": []}),
+            ),
         ] {
-            Mock::given(method(verb))
+            Mock::given(method("PATCH"))
                 .and(path(at))
+                .and(wiremock::matchers::body_json(body))
                 .respond_with(ResponseTemplate::new(204))
                 .expect(1)
                 .mount(&server)
@@ -972,17 +1001,32 @@ mod tests {
             .await
             .expect("every step is mocked");
         assert_eq!(outcome.removed, vec!["User.Read.All".to_string()]);
+        server.received_requests().await.unwrap_or_default()
+    }
 
-        let requests = server.received_requests().await.unwrap_or_default();
+    /// The prune keeps a passed expiry while its permission is declared, so
+    /// this Fix, which undeclares it, prunes only after the manifest write.
+    #[tokio::test]
+    async fn the_redundant_fix_prunes_expiries_after_its_manifest_write() {
+        // Long past, because the Fix prunes at the real clock.
+        let requests = fix_a_redundant_permission(true, "2020-01-01", None).await;
         let at = |verb: &str, path: &str| {
             requests
                 .iter()
                 .position(|r| r.method.as_str() == verb && r.url.path() == path)
                 .unwrap_or_else(|| panic!("no {verb} {path}"))
         };
-        let manifest = at("PATCH", &get_app);
+        let manifest = at("PATCH", &format!("/v1.0/applications/{OBJECT}"));
         assert!(manifest < at("GET", "/v1.0/applications"));
         assert!(manifest < at("PATCH", "/v1.0/servicePrincipals/sp-app"));
+    }
+
+    /// The manifest PATCH writes the whole collection back, so it starts from
+    /// a fresh read: a permission declared while the Fix ran stays.
+    #[tokio::test]
+    async fn the_redundant_fix_keeps_a_permission_declared_while_it_ran() {
+        let meanwhile = "e1fe6dd8-ba31-4d61-89e7-88639da4683d";
+        fix_a_redundant_permission(true, "2020-01-01", Some(meanwhile)).await;
     }
 
     // ---------------- expired-credentials handler ----------------

@@ -1,5 +1,6 @@
 use tauri::State;
 
+use azapptoolkit_core::models::AppRoleAssignment;
 use azapptoolkit_graph::GraphError;
 
 use crate::commands::applications::invalidate_app_detail_state;
@@ -7,7 +8,7 @@ use crate::dto::UiError;
 use crate::dto::permissions::DowngradeOutcome;
 use crate::state::AppState;
 
-use super::manifest::swap_declared_role;
+use super::manifest::{swap_declared_role, update_declared_access};
 
 /// Replaces a broad application permission with a documented narrower
 /// alternative (the least-privilege "Downgrade…" action; pairs come from
@@ -140,16 +141,18 @@ pub(crate) async fn downgrade_application_permission_core(
     // `?`; once anything has landed, errors are collected so the cache bust
     // below still runs (partial success = real write).
     let sp = client.get_service_principal_by_app_id(&app.app_id).await?;
+    let holds = |assignments: &[AppRoleAssignment], role: &str| {
+        assignments
+            .iter()
+            .any(|a| a.resource_id == resource_sp.id && a.app_role_id == role)
+    };
     if let Some(sp) = &sp {
         let assignments = client.list_app_role_assignments(&sp.id).await?;
         let broad_assignment = assignments
             .iter()
             .find(|a| a.resource_id == resource_sp.id && a.app_role_id == broad_id);
         if let Some(broad_assignment) = broad_assignment {
-            let narrow_already = assignments
-                .iter()
-                .any(|a| a.resource_id == resource_sp.id && a.app_role_id == narrow_id);
-            if !narrow_already {
+            if !holds(&assignments, &narrow_id) {
                 if let Err(err) = client
                     .grant_app_role(&sp.id, &resource_sp.id, &narrow_id)
                     .await
@@ -161,11 +164,7 @@ pub(crate) async fn downgrade_application_permission_core(
                         && client
                             .list_app_role_assignments(&sp.id)
                             .await
-                            .is_ok_and(|now| {
-                                now.iter().any(|a| {
-                                    a.resource_id == resource_sp.id && a.app_role_id == narrow_id
-                                })
-                            });
+                            .is_ok_and(|now| holds(&now, &narrow_id));
                     if !landed {
                         return Err(err.into());
                     }
@@ -187,16 +186,13 @@ pub(crate) async fn downgrade_application_permission_core(
     // Declaration swap in one PATCH — skipped when the revoke failed, so the
     // manifest keeps matching the live grants (both still present).
     if error.is_none() {
-        let mut next = app.required_resource_access.clone();
-        if swap_declared_role(&mut next, resource_app_id, &broad_id, &narrow_id) {
-            let patch = azapptoolkit_graph::client::AppPatch {
-                required_resource_access: Some(next),
-                ..Default::default()
-            };
-            match client.update_application(object_id, &patch).await {
-                Ok(_) => outcome.declaration_swapped = true,
-                Err(e) => error = Some(e.into()),
-            }
+        match update_declared_access(client, object_id, |next| {
+            swap_declared_role(next, resource_app_id, &broad_id, &narrow_id)
+        })
+        .await
+        {
+            Ok(swapped) => outcome.declaration_swapped = swapped,
+            Err(e) => error = Some(e.into()),
         }
     }
 

@@ -25,7 +25,7 @@ use azapptoolkit_graph::{GraphClient, GraphError};
 
 use crate::commands::applications::{invalidate_app_detail_state, record_sp_tags};
 use crate::commands::exchange::{exchange_client, resolve_mail_scopes};
-use crate::commands::permissions::{RoleSwap, remove_declared_access};
+use crate::commands::permissions::{RoleSwap, remove_declared_access, update_declared_access};
 use crate::commands::session::prove_tenant_session;
 use crate::dto::UiError;
 use crate::dto::permissions::{GrantRef, RevokeExpiredResult};
@@ -713,32 +713,13 @@ pub(crate) async fn revoke_expired(
     let mut undeclared: Vec<GrantExpiry> =
         ended.iter().filter(|e| is_declared(e)).cloned().collect();
     if !undeclared.is_empty() {
-        // The PATCH writes the whole collection back, so it starts from the
-        // manifest as it is now: the revokes and Exchange took a while, and an
-        // edit made meanwhile must survive.
-        let written = match client.get_application(object_id).await {
-            Ok(fresh) => {
-                let mut next = fresh.required_resource_access;
-                undeclared.retain(|e| {
-                    remove_declared_access(
-                        &mut next,
-                        &e.resource_app_id,
-                        &e.app_role_id,
-                        Some("Role"),
-                    )
-                });
-                if undeclared.is_empty() {
-                    Ok(())
-                } else {
-                    let patch = azapptoolkit_graph::client::AppPatch {
-                        required_resource_access: Some(next),
-                        ..Default::default()
-                    };
-                    client.update_application(object_id, &patch).await
-                }
-            }
-            Err(err) => Err(err),
-        };
+        let written = update_declared_access(&client, object_id, |next| {
+            undeclared.retain(|e| {
+                remove_declared_access(next, &e.resource_app_id, &e.app_role_id, Some("Role"))
+            });
+            !undeclared.is_empty()
+        })
+        .await;
         if let Err(err) = written {
             tracing::warn!(
                 code = err.ui_code(),
@@ -1747,6 +1728,12 @@ mod tests {
             grant_landed: bool,
             /// The revoke's replies in order; empty when none may be sent.
             revoke: &'static [u16],
+            /// The list read again after a 404: whether the broad grant is
+            /// still in it, or the status it fails with.
+            after_revoke: Result<bool, u16>,
+            /// Someone takes a third permission out of the manifest between
+            /// the first read of the app and the write.
+            edited_meanwhile: bool,
             /// The manifest write's status, `None` when none may be sent.
             manifest: Option<u16>,
         }
@@ -1758,6 +1745,8 @@ mod tests {
             grant: Some(201),
             grant_landed: true,
             revoke: &[204],
+            after_revoke: Ok(false),
+            edited_meanwhile: false,
             manifest: Some(204),
         };
 
@@ -1769,6 +1758,24 @@ mod tests {
             after: &[String],
         ) -> Result<(crate::dto::permissions::DowngradeOutcome, Option<UiError>), UiError> {
             let server = MockServer::start().await;
+            if case.edited_meanwhile {
+                Mock::given(method("GET"))
+                    .and(path(format!("/v1.0/applications/{OBJ}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "id": OBJ, "appId": APP, "displayName": "Call Analytics",
+                        "requiredResourceAccess": [{
+                            "resourceAppId": RES,
+                            "resourceAccess": [
+                                { "id": ROLE, "type": "Role" },
+                                { "id": OTHER_ROLE, "type": "Role" },
+                                { "id": "e1fe6dd8-ba31-4d61-89e7-88639da4683d", "type": "Scope" }
+                            ]
+                        }]
+                    })))
+                    .up_to_n_times(1)
+                    .mount(&server)
+                    .await;
+            }
             mount_app(&server).await;
             Mock::given(method("GET"))
                 .and(path("/v1.0/servicePrincipals"))
@@ -1784,35 +1791,43 @@ mod tests {
                 })))
                 .mount(&server)
                 .await;
-            // The first read, then every later one.
-            for (narrow, times) in [
-                (case.narrow_held, Some(1)),
-                (case.narrow_held || case.grant_landed, None),
-            ] {
-                let mut held = Vec::new();
-                for (there, id, role) in [
-                    (case.broad_held, "a-broad", ROLE),
-                    (narrow, "a-narrow", OTHER_ROLE),
-                ] {
-                    if there {
-                        held.push(serde_json::json!({
-                            "id": id, "principalId": SP, "resourceId": RES_SP,
-                            "appRoleId": role, "createdDateTime": "2026-01-01T00:00:00Z"
-                        }));
+            // The first read, the one after a grant that lost its reply, and
+            // the one after a revoke that answered 404.
+            let narrow_after = case.narrow_held || case.grant_landed;
+            let mut reads = vec![Ok((case.broad_held, case.narrow_held))];
+            if case.grant.is_some_and(|status| status >= 500) {
+                reads.push(Ok((case.broad_held, narrow_after)));
+            }
+            reads.push(case.after_revoke.map(|broad| (broad, narrow_after)));
+            for read in reads {
+                let reply = match read {
+                    Err(status) => ResponseTemplate::new(status),
+                    Ok(there) => {
+                        let held: Vec<serde_json::Value> = [
+                            (there.0, "a-broad", ROLE),
+                            (there.1, "a-narrow", OTHER_ROLE),
+                        ]
+                        .into_iter()
+                        .filter(|(there, ..)| *there)
+                        .map(|(_, id, role)| {
+                            serde_json::json!({
+                                "id": id, "principalId": SP, "resourceId": RES_SP,
+                                "appRoleId": role, "createdDateTime": "2026-01-01T00:00:00Z"
+                            })
+                        })
+                        .collect();
+                        ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({ "value": held }))
                     }
-                }
-                let read = Mock::given(method("GET"))
+                };
+                Mock::given(method("GET"))
                     .and(path(format!(
                         "/v1.0/servicePrincipals/{SP}/appRoleAssignments"
                     )))
-                    .respond_with(
-                        ResponseTemplate::new(200)
-                            .set_body_json(serde_json::json!({ "value": held })),
-                    );
-                match times {
-                    Some(n) => read.up_to_n_times(n).mount(&server).await,
-                    None => read.mount(&server).await,
-                }
+                    .respond_with(reply)
+                    .up_to_n_times(1)
+                    .mount(&server)
+                    .await;
             }
             Mock::given(method("POST"))
                 .and(path(format!(
@@ -1945,6 +1960,24 @@ mod tests {
             .unwrap();
             assert!(error.is_none(), "{error:?}");
             assert!(outcome.broad_revoked && outcome.declaration_swapped);
+        }
+
+        /// The manifest PATCH writes the whole collection back, so it starts
+        /// from a fresh read: a permission taken out meanwhile stays out.
+        #[tokio::test]
+        async fn a_downgrade_keeps_a_manifest_edit_made_while_it_ran() {
+            let (outcome, error) = downgrade_with(
+                Downgrade {
+                    edited_meanwhile: true,
+                    ..CLEAN
+                },
+                &[tag(ROLE, BROAD_DATE)],
+                &[tag(OTHER_ROLE, BROAD_DATE)],
+            )
+            .await
+            .unwrap();
+            assert!(error.is_none(), "{error:?}");
+            assert!(outcome.declaration_swapped);
         }
 
         /// While the manifest still declares the broad permission, "Grant

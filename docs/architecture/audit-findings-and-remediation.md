@@ -554,8 +554,9 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   narrower grant it made (`carry_expiry`) — pinned by
   `every_app_role_revoke_prunes_unheld_expiries`. A narrower grant already held keeps its own date or
   none. One made here is dated even when a later step failed, as a retry finds it already held; a
-  grant whose reply was lost is looked for and counts as made if it is there. The broad grant's
-  expiry goes only once the permission is neither held (a 404 on the revoke counts) nor declared.
+  grant whose reply was lost is looked for and counts as made if it is there. The downgrade
+  drops the broad grant's expiry only once the permission is neither held (a 404 on the revoke counts) nor declared. A prune after some other revoke still drops an
+  expiry not yet past its date while the permission is declared; that is accepted.
   The scope converters' org-wide strip is exempt: a stale expiry there only reads as already gone.
 - **Rule 25** reads every row's tags from the run's SP index (which selects `tags`), so it costs
   no Graph call per app; an SP past the index cap gets no expiry check. Names come from the cached
@@ -571,7 +572,8 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   assignments live. It revokes each still-held grant past its date. Every one no longer held —
   revoked now, answered 404 (a replayed delete that had landed), or gone already (an earlier run's
   revoke whose PATCH failed) — leaves an app registration's manifest in one PATCH, built from a
-  re-read just before it (so the portal's "Grant admin consent" can't quietly restore it), and its
+  re-read just before it (`update_declared_access`, which the downgrade and the redundant-permissions
+  Fix use too; so the portal's "Grant admin consent" can't quietly restore it), and its
   tag clears only once that PATCH landed or nothing was declared. If the PATCH fails the tags stay,
   and the Fix, run again, finishes the job.
   One declaration stays on purpose: the Exchange-scoped path strips the org-wide grant and keeps the

@@ -1,6 +1,7 @@
 use tauri::State;
 
 use azapptoolkit_core::models::{RequiredResourceAccess, ResourceAccess};
+use azapptoolkit_graph::{GraphClient, GraphError};
 
 use crate::commands::applications::invalidate_app_detail_state;
 use crate::dto::UiError;
@@ -188,6 +189,31 @@ pub async fn declare_app_permission(
         invalidate_app_detail_state(&state.cache, &tenant_id);
     }
     Ok(())
+}
+
+/// Applies `edit` to `object_id`'s declared permissions as they are now, and
+/// writes them back if it changed anything (it returns whether it did, and so
+/// does this). For a flow that read the app a while ago and has revoked grants
+/// or asked Exchange since: the PATCH replaces the whole collection, so
+/// starting from that first read would undo an edit someone made meanwhile.
+pub(crate) async fn update_declared_access(
+    client: &GraphClient,
+    object_id: &str,
+    edit: impl FnOnce(&mut Vec<RequiredResourceAccess>) -> bool + Send,
+) -> Result<bool, GraphError> {
+    let mut next = client
+        .get_application(object_id)
+        .await?
+        .required_resource_access;
+    if !edit(&mut next) {
+        return Ok(false);
+    }
+    let patch = azapptoolkit_graph::client::AppPatch {
+        required_resource_access: Some(next),
+        ..Default::default()
+    };
+    client.update_application(object_id, &patch).await?;
+    Ok(true)
 }
 
 /// Swaps the declared `(broad_id → narrow_id)` Role access on `resource_app_id`
