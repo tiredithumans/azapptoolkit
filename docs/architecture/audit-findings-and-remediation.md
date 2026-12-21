@@ -16,7 +16,7 @@ tests cite — the legacy PowerShell module is not vendored here (see `audit/mod
 | Rule | Helper | Score | Issue marker | Finding key | Fix | Provenance |
 |---|---|---|---|---|---|---|
 | 21 | `rule_disabled_by_microsoft` | +15 flat (folded **first**, despite the number: alone it reaches High) | `DISABLED_BY_MICROSOFT` | `disabled_by_microsoft` | — (delete/disable is admin-judged) | net-new |
-| 22 | `apply_service_principal_risk` (runner post-pass, **before** the unused post-pass) | +20 flat (alone it reaches High; stacks any other finding to Critical) | `RISKY_SERVICE_PRINCIPAL` | `risky_service_principal` | `DisableSignIn` (shared with the unused post-pass — deduped to one per row) | net-new |
+| 22 | `apply_service_principal_risk` (runner post-pass, **before** the unused post-pass) | +20 flat (alone it reaches High; stacks any other finding to Critical) | `RISKY_SERVICE_PRINCIPAL` | `risky_service_principal` | `DisableSignIn`, never on a managed identity (shared with the unused post-pass — deduped to one per row) | net-new |
 | 1 | `rule_app_permission_risk` | +25 per tier-0 grant (`TIER0_APP_PERMISSIONS`: one alone is Critical, scored INSTEAD of high — the lists are disjoint); +10 per org-wide high-risk grant (+3 if mailbox-confined) | `HIGH_RISK_APP_PERMS` (the tier-0 line carries it too, worded "tier-0 (a direct path to Global Administrator)") | `high_risk_perms` | — | `Constants.ps1:104-115`; the tier-0 tier is net-new (three of its entries are promoted ported high entries); net-new entries marked in `permissions.rs` |
 | 2 | same | +5 per org-wide medium-risk grant (+2 if confined) | none | — | — | `Constants.ps1:123-130`; net-new entries marked |
 | 3 | `rule_admin_consent` | +5 flat | none | — | — | not cited |
@@ -696,8 +696,8 @@ principal.
   export's coverage note) then say to re-run rather than to grant consent.
 - **Scoring:** `apply_service_principal_risk` adds +20 (alone ⇒ High; stacks any other finding to
   Critical — a CHANGELOG-gated ranking shift), the `RISKY_SERVICE_PRINCIPAL` marker issue, and a
-  `DisableSignIn` Fix while the SP is still enabled. It runs BEFORE the unused post-pass, which
-  then skips its own Fix — one Fix per row either way.
+  `DisableSignIn` Fix while the SP is still enabled, except on a managed identity. It runs BEFORE the
+  unused post-pass, which then skips its own Fix — one Fix per row either way.
 - **UI:** the `risky_service_principal` finding group is advisory (no `group_bulk_actions`, no
   `group_remediation_kinds` entry — `DisableSignIn` stays solely owned by the `unused` group, which
   the exactly-one-owner test pins); risky rows still render their Fix in the All-apps pane, where
