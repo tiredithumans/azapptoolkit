@@ -313,14 +313,15 @@ struct RemoveAppItemScopeArgs<'a> {
 }
 
 /// Revokes the app's grant on one recorded resource (when `permission_id` is
-/// set) and drops it from the record; without one, only drops the record.
+/// set) and drops it from the record, unless the app may still have access
+/// there (`kept` says why); without one, only drops the record.
 pub async fn remove_app_item_scope(
     tenant_id: &str,
     object_id: &str,
     app_id: &str,
     scope: &ItemScopeRef,
     permission_id: Option<&str>,
-) -> Result<(), UiError> {
+) -> Result<ItemScopeRemoval, UiError> {
     invoke_result(
         "remove_app_item_scope",
         RemoveAppItemScopeArgs {

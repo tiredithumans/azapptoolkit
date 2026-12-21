@@ -25,8 +25,8 @@ use azapptoolkit_graph::{GraphClient, GraphError};
 use crate::commands::sharepoint::{sharepoint_client_checked, sharepoint_item_err};
 use crate::dto::UiError;
 use crate::dto::sharepoint::{
-    AppItemScopeDto, AppItemScopesDto, ItemScopeRef, ItemScopeStatus, SelectedItemGrantDto,
-    SharePointResourceRef,
+    AppItemScopeDto, AppItemScopesDto, ItemScopeRef, ItemScopeRemoval, ItemScopeStatus,
+    SelectedItemGrantDto, SharePointResourceRef,
 };
 use crate::state::AppState;
 
@@ -261,16 +261,46 @@ pub(crate) async fn record_granted(
 
 // ---------------- Reads ----------------
 
-/// What one resource's entries say about `app_id`.
+/// Whether `p` is `app_id`'s own application grant.
+fn is_apps_entry(p: &SelectedPermission, app_id: &str) -> bool {
+    p.app_id().is_some_and(|id| id.eq_ignore_ascii_case(app_id))
+}
+
+/// Every entry on `target`, whoever holds it.
+async fn read_entries(
+    client: &GraphClient,
+    target: SelectedTarget<'_>,
+) -> Result<Vec<SelectedPermission>, GraphError> {
+    match target.item_id {
+        Some(item) => {
+            client
+                .list_list_item_permissions(target.site_id, target.list_id, item)
+                .await
+        }
+        None => {
+            client
+                .list_list_permissions(target.site_id, target.list_id)
+                .await
+        }
+    }
+}
+
+/// What one resource's entries say about `app_id`. An app can hold several
+/// entries on one resource; the row shows (and revokes) the first and counts
+/// the rest.
 fn status_of(read: Result<Vec<SelectedPermission>, GraphError>, app_id: &str) -> ItemScopeStatus {
     match read {
-        Ok(perms) => perms
-            .into_iter()
-            .find(|p| p.app_id().is_some_and(|id| id.eq_ignore_ascii_case(app_id)))
-            .map_or(ItemScopeStatus::NotGranted, |p| ItemScopeStatus::Granted {
-                permission_id: p.id,
-                roles: p.roles,
-            }),
+        Ok(perms) => {
+            let mut own = perms.into_iter().filter(|p| is_apps_entry(p, app_id));
+            match own.next() {
+                Some(first) => ItemScopeStatus::Granted {
+                    permission_id: first.id,
+                    roles: first.roles,
+                    other_entries: own.count(),
+                },
+                None => ItemScopeStatus::NotGranted,
+            }
+        }
         Err(GraphError::NotFound(_)) => ItemScopeStatus::Missing,
         Err(err) => ItemScopeStatus::Unreadable {
             message: sharepoint_item_err(err).message,
@@ -349,7 +379,7 @@ pub async fn list_app_item_scopes(
 // ---------------- Writes ----------------
 
 /// Removes the app's grant on `scope` (when `permission_id` is set) and then
-/// its record.
+/// its record, once the app holds nothing more there.
 ///
 /// Fail-closed: the entry is re-read and must be **this app's** application
 /// grant before it is deleted, so a stale or tampered id can never revoke a
@@ -357,7 +387,13 @@ pub async fn list_app_item_scopes(
 /// record forgotten on `object_id`, so the registration is read first and must
 /// be `app_id`'s (`principal_mismatch`): a mismatched pair revoked one app's
 /// grant and dropped another app's record. An entry or resource already gone
-/// counts as removed. Without a `permission_id` only the record goes (the row
+/// counts as removed. Only the confirmed entry is ever deleted, but an app can
+/// hold several on one resource, so after a delete the resource is read again:
+/// while the app still holds an entry, or if that read fails, the record stays
+/// and the result says so, and Remove can be run again. Forgetting it then left
+/// live access with nothing listing it.
+///
+/// Without a `permission_id` only the record goes (the row
 /// was showing "not granted" or "not found"), but that row may be stale, so
 /// the resource is re-read first: a grant this app holds there again keeps
 /// its record (`grant_exists`), since the tag is the only per-app list of
@@ -371,7 +407,7 @@ pub(crate) async fn remove_app_item_scope_with(
     app_id: &str,
     scope: &ItemScopeRef,
     permission_id: Option<&str>,
-) -> Result<(), UiError> {
+) -> Result<ItemScopeRemoval, UiError> {
     if !is_valid_scope(scope) {
         return Err(UiError::validation(
             "invalid_scope",
@@ -387,42 +423,25 @@ pub(crate) async fn remove_app_item_scope_with(
         ));
     }
     let target = target_of(scope);
-    let read = match target.item_id {
-        Some(item) => {
-            client
-                .list_list_item_permissions(target.site_id, target.list_id, item)
-                .await
-        }
-        None => {
-            client
-                .list_list_permissions(target.site_id, target.list_id)
-                .await
-        }
-    };
-    let perms = match read {
+    let mut perms = match read_entries(client, target).await {
         Ok(perms) => perms,
         // The resource is gone, and its entries with it.
         Err(GraphError::NotFound(_)) => Vec::new(),
         Err(err) => return Err(sharepoint_item_err(err)),
     };
     let Some(permission_id) = permission_id else {
-        let holds_grant = perms
-            .iter()
-            .any(|p| p.app_id().is_some_and(|id| id.eq_ignore_ascii_case(app_id)));
-        if holds_grant {
+        if perms.iter().any(|p| is_apps_entry(p, app_id)) {
             return Err(UiError::validation(
                 "grant_exists",
                 "SharePoint shows this app has access there again, so its record was kept. \
                  Refresh the list to see it.",
             ));
         }
-        return forget(state, client, tenant_id, object_id, scope).await;
+        forget(state, client, tenant_id, object_id, scope).await?;
+        return Ok(ItemScopeRemoval::default());
     };
     if let Some(entry) = perms.iter().find(|p| p.id == permission_id) {
-        if !entry
-            .app_id()
-            .is_some_and(|id| id.eq_ignore_ascii_case(app_id))
-        {
+        if !is_apps_entry(entry, app_id) {
             return Err(UiError::validation(
                 "not_this_apps_grant",
                 "That permission entry is not this app's grant, so it was left in place.",
@@ -449,8 +468,31 @@ pub(crate) async fn remove_app_item_scope_with(
             Ok(()) | Err(GraphError::NotFound(_)) => {}
             Err(err) => return Err(sharepoint_item_err(err)),
         }
+        perms = match read_entries(client, target).await {
+            Ok(perms) => perms,
+            Err(GraphError::NotFound(_)) => Vec::new(),
+            Err(err) => {
+                return Ok(ItemScopeRemoval {
+                    kept: Some(format!(
+                        "The access was removed, but SharePoint couldn't be read again to check \
+                         that this app has no other access there, so it stays in the list: {}",
+                        sharepoint_item_err(err).message
+                    )),
+                });
+            }
+        };
     }
-    forget(state, client, tenant_id, object_id, scope).await
+    if perms.iter().any(|p| is_apps_entry(p, app_id)) {
+        return Ok(ItemScopeRemoval {
+            kept: Some(
+                "That access is gone, but SharePoint shows this app still has access there, so it \
+                 stays in the list. Remove it again to take away the rest."
+                    .into(),
+            ),
+        });
+    }
+    forget(state, client, tenant_id, object_id, scope).await?;
+    Ok(ItemScopeRemoval::default())
 }
 
 /// Removes an app's grant on one recorded library, folder or file, or (with no
@@ -463,7 +505,7 @@ pub async fn remove_app_item_scope(
     app_id: String,
     scope: ItemScopeRef,
     permission_id: Option<String>,
-) -> Result<(), UiError> {
+) -> Result<ItemScopeRemoval, UiError> {
     // Both paths read the resource's live entries first (forgetting re-checks
     // that the grant is really gone), so both need the SharePoint scope.
     let client = sharepoint_client_checked(&state, &tenant_id).await?;
@@ -714,6 +756,10 @@ mod tests {
                             200,
                             serde_json::json!({ "value": [
                             { "id": "p-mine", "roles": ["write"],
+                              "grantedToV2": { "application": { "id": APP } } },
+                            { "id": "p-other", "roles": ["read"],
+                              "grantedToV2": { "application": { "id": "other-app" } } },
+                            { "id": "p-mine-2", "roles": ["read"],
                               "grantedToV2": { "application": { "id": APP } } } ] }),
                         ),
                         (true, _) => (
@@ -767,8 +813,10 @@ mod tests {
             statuses[0],
             &ItemScopeStatus::Granted {
                 permission_id: "p-mine".into(),
-                roles: vec!["write".into()]
-            }
+                roles: vec!["write".into()],
+                other_entries: 1,
+            },
+            "a second entry for this app is counted, not dropped"
         );
         assert_eq!(
             statuses[1],
@@ -939,10 +987,137 @@ mod tests {
         }
     }
 
+    /// Item 17's entries, read before the delete and again after it: the
+    /// first read answers `before`, every later one `after`.
+    async fn mount_entries_around_a_delete(
+        server: &MockServer,
+        before: serde_json::Value,
+        after: ResponseTemplate,
+    ) {
+        let read = || {
+            Mock::given(method("GET")).and(path(format!(
+                "/v1.0/sites/{SITE}/lists/{LIST}/items/17/permissions"
+            )))
+        };
+        read()
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": before })),
+            )
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(server)
+            .await;
+        read().respond_with(after).mount(server).await;
+    }
+
+    fn app_entry(id: &str, app: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "roles": ["read"], "grantedToV2": { "application": { "id": app } }
+        })
+    }
+
+    /// An app can hold several entries on one file. Removing the confirmed one
+    /// leaves the rest, so the record, their only listing, stays and the
+    /// result says so; the same when the second read fails, and when the
+    /// confirmed entry was already gone. Only nothing left (or the file gone)
+    /// drops it, and another app's entry is not this app's access.
+    #[tokio::test]
+    async fn remove_keeps_the_record_while_the_app_may_still_hold_access() {
+        let entries = |list: Vec<serde_json::Value>| {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": list }))
+        };
+        let both = || serde_json::json!([app_entry("p1", APP), app_entry("p2", APP)]);
+        for (case, before, after, deletes, kept) in [
+            (
+                "a second entry",
+                both(),
+                entries(vec![app_entry("p2", APP)]),
+                1,
+                Some("still has access there"),
+            ),
+            (
+                "the confirmed entry already gone, another left",
+                serde_json::json!([app_entry("p2", APP)]),
+                entries(vec![app_entry("p2", APP)]),
+                0,
+                Some("still has access there"),
+            ),
+            (
+                "unreadable after the delete",
+                both(),
+                ResponseTemplate::new(403),
+                1,
+                Some("couldn't be read again"),
+            ),
+            (
+                "only another app's entry left",
+                serde_json::json!([app_entry("p1", APP), app_entry("p3", "other-app")]),
+                entries(vec![app_entry("p3", "other-app")]),
+                1,
+                None,
+            ),
+            (
+                "the file deleted meanwhile",
+                both(),
+                ResponseTemplate::new(404),
+                1,
+                None,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            mount_entries_around_a_delete(&server, before, after).await;
+            Mock::given(method("DELETE"))
+                .and(path(format!(
+                    "/v1.0/sites/{SITE}/lists/{LIST}/items/17/permissions/p1"
+                )))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(deletes)
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(0)
+                .mount(&server)
+                .await;
+            mount_tags(&server, vec![OTHER.into(), tag(&file_scope("17"))]).await;
+            Mock::given(method("PATCH"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(if kept.is_some() { 0 } else { 1 })
+                .mount(&server)
+                .await;
+            let state = AppState::for_test(TENANT, &server.uri());
+
+            let out = remove_app_item_scope_with(
+                &state,
+                &client(&server),
+                TENANT,
+                OBJ,
+                APP,
+                &file_scope("17"),
+                Some("p1"),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+
+            match kept {
+                Some(text) => {
+                    let said = out.kept.unwrap_or_else(|| panic!("{case}: nothing said"));
+                    assert!(said.contains(text), "{case}: {said}");
+                }
+                None => assert_eq!(out.kept, None, "{case}"),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn remove_revokes_this_apps_grant_then_drops_its_record() {
         let server = MockServer::start().await;
-        mount_item_permissions(&server, serde_json::json!({ "application": { "id": APP } })).await;
+        mount_entries_around_a_delete(
+            &server,
+            serde_json::json!([app_entry("p1", APP)]),
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [] })),
+        )
+        .await;
         Mock::given(method("DELETE"))
             .and(path(format!(
                 "/v1.0/sites/{SITE}/lists/{LIST}/items/17/permissions/p1"
