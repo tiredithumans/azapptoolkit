@@ -223,7 +223,8 @@ created the Entra SP busts the list tier itself) lives in
 `commands::exchange::apply_exchange_mailbox_scope`; the two callers differ only in how
 `ExchangeTarget`s are derived:
 
-- `grant_exchange_mailbox_access` reads an app registration manifest (`targets_from_declared`). It
+- `grant_exchange_mailbox_access` reads an app registration manifest (`targets_from_declared`; its
+  body, shared with the bulk run's `scope_all_mailbox_access`, is `grant_app_mailbox_scope`). It
   takes an optional `permissions` filter so it can scope **one** declared mail permission (the
   per-permission "Scope…" action) or all of them (`None`, the coarse "scope all" action in the Permissions tab's Exchange scoping section).
 - `grant_managed_identity_scoped_exchange_access` builds them from the permission values being
@@ -241,13 +242,19 @@ principal (the inline MI scope panel is retired); non-scopable permissions grant
 assignments**, never from the targets (the wizard declares a permission before scoping it, so a
 target is routinely declared but not held); the core names those permissions in one "Scoping is NOT
 effective" warning, phrased by the same `still_granted_orgwide` the AAP migration's KEPT note uses.
-It also reports a **blanket** grant the run did not target (`UnscopedStrip.untargeted_blanket`): a
-per-permission run never asks about `full_access_as_app`, and that grant defeats every scope the run
-set. An Exchange Online index that couldn't be read is looked up again and, if still unreadable,
-warned about ("cannot say"), never taken as "not held". The bulk command keeps these warnings
-(`bulk::mailbox_scope_outcome`): an app whose grant came back with any is not counted as scoped. The
-migration needs neither: its targets are everything held, so a blanket grant that stays keeps the
-legacy policy, and the KEPT note names it.
+It also reads the mailbox grants the run did **not** target (`UnscopedStrip.untargeted`), and
+`ReportUntargeted` says which to report. A **blanket** one always is: a per-permission run never asks
+about `full_access_as_app`, and that grant defeats every scope the run set. The others are reported
+only on the bulk path (`scope_all_mailbox_access`): its targets come from what each app *declares*
+and no one picked them, so a `Mail.ReadWrite` the app only holds would leave it reaching every
+mailbox behind a clean "scoped" row; where someone picked the permissions, the rest is their choice.
+Neither is ever stripped. An Exchange Online index that couldn't be read is looked up again and, if
+still unreadable, warned about ("cannot say"), never taken as "not held". The bulk command keeps
+every warning (`bulk::scoped_outcome`): an app whose grant came back with any is not counted as
+scoped. The migration needs no line of its own: its targets are every held grant a policy could
+confine, so a blanket grant that stays keeps the legacy policy, and the KEPT note names it. A removal
+Graph answers with 404 counts as removed (`strip_app_role_grants`): the grant is gone, often by the
+same delete whose reply was lost.
 RBAC grants union in Exchange too: `assign_scoped_roles` (both callers) reads the role snapshot and,
 via the pure `targets::orgwide_role_assignments`, adds one "Scoping is NOT effective for <role>"
 warning per **org-wide Exchange assignment** of a role being scoped (no management scope, AU or
@@ -260,7 +267,7 @@ it already holds instead of re-assigning (and failing) on every re-run.
 or a row with no `Identity`, which is never skipped silently), and returns `Err` when nothing came
 off and something is still assigned — the UI shows a partial removal as an error toast naming the
 leftovers, never as "Removed N".
-`grant_exchange_mailbox_access` validates its targets before `ensure_service_principal`, and a
+`grant_app_mailbox_scope` validates its targets before `ensure_service_principal`, and a
 newly created SP busts the list tier even when the scope step then fails.
 
 Both callers read the tenant's naming patterns (`load_tenant_defaults`) and pass them in, so the

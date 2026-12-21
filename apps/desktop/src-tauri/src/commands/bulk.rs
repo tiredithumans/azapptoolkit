@@ -1185,13 +1185,13 @@ fn scoped_outcome(object_id: String, result: Result<Vec<String>, UiError>) -> Bu
 
 /// Confines each selected app's org-wide mailbox permissions to the supplied
 /// `groups` via Exchange RBAC, reusing the shared scoping core
-/// ([`exchange::grant_exchange_mailbox_access`]) with `permissions: None` so
-/// **every** mail permission the app declares is scoped (the bulk semantic — one
-/// uniform group set across the whole selection). Grant-before-strip keeps each
-/// app reachable; the core busts caches per app. Sequential + cancel-aware;
-/// degrades to a per-app `error` (e.g. the signed-in user isn't an Exchange
-/// admin, or the app is not confined as asked: [`scoped_outcome`]) instead of
-/// aborting the run.
+/// ([`exchange::scope_all_mailbox_access`]) so **every** mail permission the
+/// app declares is scoped, and one it only holds is reported (the bulk semantic
+/// — one uniform group set across the whole selection, with no one picking
+/// permissions per app). Grant-before-strip keeps each app reachable; the core
+/// busts caches per app. Sequential + cancel-aware; degrades to a per-app
+/// `error` (e.g. the signed-in user isn't an Exchange admin, or the app is not
+/// confined as asked: [`scoped_outcome`]) instead of aborting the run.
 #[tauri::command]
 pub async fn bulk_scope_mailbox_access(
     app_handle: AppHandle,
@@ -1212,13 +1212,8 @@ pub async fn bulk_scope_mailbox_access(
             let tenant_id = tenant_id.clone();
             let groups = groups.clone();
             async move {
-                let result = super::exchange::grant_exchange_mailbox_access(
-                    state,
-                    tenant_id,
-                    object_id.clone(),
-                    None,
-                    groups,
-                    true,
+                let result = super::exchange::scope_all_mailbox_access(
+                    &state, &tenant_id, &object_id, &groups,
                 )
                 .await;
                 scoped_outcome(object_id, result.map(|r| r.warnings))
@@ -1958,10 +1953,7 @@ mod tests {
         // would never find.
         let source = include_str!("bulk.rs").replace("\r\n", "\n");
         for (command, core) in [
-            (
-                "bulk_scope_mailbox_access",
-                "grant_exchange_mailbox_access(",
-            ),
+            ("bulk_scope_mailbox_access", "scope_all_mailbox_access("),
             (
                 "bulk_scope_sharepoint_access",
                 "remediate_scope_sharepoint_access(",

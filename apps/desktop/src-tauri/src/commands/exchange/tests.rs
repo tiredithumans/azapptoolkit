@@ -882,6 +882,171 @@ async fn a_blanket_mailbox_grant_the_run_did_not_target_is_reported() {
     }
 }
 
+/// The bulk run scopes the mail permissions an app declares, with no one
+/// picking them, so one the app holds org-wide without declaring it is
+/// reported: `Mail.Read` scoped beside an undeclared `Mail.ReadWrite` still
+/// reaches every mailbox, and read as a scoped app. It is never stripped. A
+/// grant RBAC can't scope is not the run's business, and an unreadable
+/// Exchange Online doesn't hide what Microsoft Graph's index did name. Where
+/// someone picked the permissions, the ones left out are their choice.
+#[tokio::test]
+async fn a_bulk_scoping_reports_a_mail_permission_the_app_only_holds() {
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let undeclared = "Mail.ReadWrite still granted organization-wide in Microsoft Entra ID, but \
+                      this app's registration doesn't declare it, so it was left unscoped.";
+    let unread = "could not read the Office 365 Exchange Online permissions";
+    let ok = |body: serde_json::Value| ResponseTemplate::new(200).set_body_json(body);
+    let every = ReportUntargeted::Every;
+    for (case, report, others, exchange_online, says) in [
+        ("only what it declares", every, vec![], 200, vec![]),
+        (
+            "undeclared",
+            every,
+            vec![("graph-sp", "r-rw")],
+            200,
+            vec![undeclared],
+        ),
+        (
+            "not scopable",
+            every,
+            vec![("graph-sp", "r-user")],
+            200,
+            vec![],
+        ),
+        (
+            "undeclared, and Exchange Online unreadable",
+            every,
+            vec![("graph-sp", "r-rw"), ("exo-sp", "r-ews")],
+            403,
+            vec![unread, undeclared],
+        ),
+        (
+            "someone picked the permissions",
+            ReportUntargeted::Blanket,
+            vec![("graph-sp", "r-rw")],
+            200,
+            vec![],
+        ),
+    ] {
+        let (server, state, exo) = mi_scope_tenant(None, role_assigned()).await;
+        let sp_lookup = |app_id: &str| {
+            Mock::given(method("GET"))
+                .and(path("/v1.0/servicePrincipals"))
+                .and(query_param("$filter", format!("appId eq '{app_id}'")))
+        };
+        Mock::given(method("GET"))
+            .and(path("/v1.0/applications/obj-1"))
+            .respond_with(ok(serde_json::json!({
+                "id": "obj-1", "appId": MI_APP, "displayName": "Payroll",
+                "requiredResourceAccess": [{
+                    "resourceAppId": MICROSOFT_GRAPH_APP_ID,
+                    "resourceAccess": [{ "id": "r-mail", "type": "Role" }]
+                }]
+            })))
+            .mount(&server)
+            .await;
+        sp_lookup(MI_APP)
+            .respond_with(ok(serde_json::json!({ "value": [{
+                "id": MI, "appId": MI_APP, "displayName": "Payroll"
+            }] })))
+            .mount(&server)
+            .await;
+        sp_lookup(MICROSOFT_GRAPH_APP_ID)
+            .respond_with(ok(serde_json::json!({ "value": [{
+                "id": "graph-sp", "appId": MICROSOFT_GRAPH_APP_ID,
+                "appRoles": [
+                    { "id": "r-mail", "value": "Mail.Read" },
+                    { "id": "r-rw", "value": "Mail.ReadWrite" },
+                    { "id": "r-user", "value": "User.Read.All" }
+                ]
+            }] })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        sp_lookup(OFFICE365_EXCHANGE_ONLINE_APP_ID)
+            .respond_with(
+                ResponseTemplate::new(exchange_online)
+                    .set_body_json(serde_json::json!({ "value": [] })),
+            )
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let grants: Vec<serde_json::Value> = [("graph-sp", "r-mail")]
+            .into_iter()
+            .chain(others)
+            .enumerate()
+            .map(|(i, (resource, role))| {
+                serde_json::json!({
+                    "id": if i == 0 { "a-mail".to_string() } else { format!("a-{i}") },
+                    "principalId": MI, "resourceId": resource, "appRoleId": role
+                })
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1.0/servicePrincipals/{MI}/appRoleAssignments"
+            )))
+            .respond_with(ok(serde_json::json!({ "value": grants })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+
+        let out = grant_app_mailbox_scope(
+            &state,
+            &exo,
+            "t1",
+            &TenantDefaults::default(),
+            AppMailboxScope {
+                object_id: "obj-1",
+                permissions: None,
+                groups: &["Finance".to_string()],
+                remove_unscoped: true,
+                report,
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+
+        assert_eq!(out.removed_entra_grants, ["Mail.Read"], "{case}");
+        assert_eq!(out.warnings.len(), says.len(), "{case}: {:?}", out.warnings);
+        for (warning, text) in out.warnings.iter().zip(says) {
+            assert!(warning.starts_with(text), "{case}: {warning}");
+        }
+        let deletes = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == wiremock::http::Method::DELETE)
+            .count();
+        assert_eq!(
+            deletes, 1,
+            "{case}: only the declared permission is stripped"
+        );
+    }
+}
+
+/// The bulk run's per-app path asks for every untargeted mail permission to be
+/// reported; the panel and the audit Fix, where someone picked, do not.
+#[test]
+fn only_the_bulk_run_reports_every_untargeted_mail_permission() {
+    // A Windows checkout ends its lines in CRLF, which the split below would
+    // never find.
+    let source = include_str!("grants.rs").replace("\r\n", "\n");
+    let body = |name: &str| {
+        source
+            .split_once(&format!("pub(crate) async fn {name}("))
+            .or_else(|| source.split_once(&format!("pub async fn {name}(")))
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .expect(name)
+            .0
+    };
+    assert!(body("scope_all_mailbox_access").contains("report: ReportUntargeted::Every"));
+    assert!(body("grant_exchange_mailbox_access").contains("report: ReportUntargeted::Blanket"));
+}
+
 /// The grant's existing-scope guard is the migration's
 /// (`existing_scope_filter_checked`, `scope_filter_agrees`), and it still
 /// refuses before any scope, role or grant write: a scope with no recipient

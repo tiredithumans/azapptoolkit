@@ -658,7 +658,7 @@ impl BulkAction {
                 confirm_label: "Scope mailbox",
                 description: |n| {
                     format!(
-                        "Confine the mailbox permissions of the {} to the groups below via Exchange RBAC (every mail permission each app holds is scoped). Needs Exchange admin rights.",
+                        "Confine the mailbox permissions of the {} to the groups below via Exchange RBAC (every mail permission each app declares is scoped; one it holds without declaring it is listed, not scoped). Needs Exchange admin rights.",
                         count_noun(n, "selected app", "selected apps")
                     )
                 },

@@ -984,7 +984,7 @@ Eight bulk commands (`commands/bulk.rs`) loop a per-app path through the sequent
 |---|---|
 | `bulk_create_applications` | `applications::create_application_core_with` |
 | `bulk_remove_redundant_permissions` | `remediation::remediate_remove_redundant_permissions_core` |
-| `bulk_scope_mailbox_access` | `exchange::grant_exchange_mailbox_access` (`permissions: None` = all) |
+| `bulk_scope_mailbox_access` | `exchange::scope_all_mailbox_access` (every declared mail permission) |
 | `bulk_scope_sharepoint_access` | `remediation::remediate_scope_sharepoint_access` |
 | `bulk_add_owner` | the live owner pre-read + `add_owner` the per-app path uses |
 | `bulk_disable_sign_in` | `remediation::remediate_disable_sign_in` |

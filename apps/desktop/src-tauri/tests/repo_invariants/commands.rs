@@ -715,8 +715,9 @@ fn the_org_wide_strip_and_the_selected_grant_have_one_home() {
     );
 }
 
-/// `grant_exchange_mailbox_access` validates the request before it creates the
-/// app's service principal.
+/// `grant_app_mailbox_scope`, the body of `grant_exchange_mailbox_access` and
+/// the bulk run, validates the request before it creates the app's service
+/// principal.
 ///
 /// `ensure_service_principal` is a directory write — it adds an enterprise app
 /// when the app has none — and it used to run before `require_scopable_targets`,
@@ -725,22 +726,30 @@ fn the_org_wide_strip_and_the_selected_grant_have_one_home() {
 /// resource indexes, so the check can always come first.
 #[test]
 fn the_mailbox_grant_validates_before_it_creates_a_service_principal() {
-    let commands = super::sources::commands();
-    let cmd = commands
-        .iter()
-        .find(|c| c.name == "grant_exchange_mailbox_access")
-        .expect("grant_exchange_mailbox_access is a command");
-    let body = cmd.body.replace("\r\n", "\n");
+    let functions = super::sources::command_functions();
+    let named = |name: &str| {
+        functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("{name} exists"))
+    };
+    for entry in ["grant_exchange_mailbox_access", "scope_all_mailbox_access"] {
+        assert!(
+            super::sources::calls(&named(entry).body, "grant_app_mailbox_scope"),
+            "{entry} no longer runs grant_app_mailbox_scope, so this rule would not cover it"
+        );
+    }
+    let body = named("grant_app_mailbox_scope").body.replace("\r\n", "\n");
     let check = body
         .find("require_scopable_targets(")
-        .expect("the command validates its targets");
+        .expect("the grant validates its targets");
     // The method-call form, so a comment naming it cannot satisfy the rule.
     let create = body
         .find(".ensure_service_principal(")
-        .expect("the command ensures the Entra service principal");
+        .expect("the grant ensures the Entra service principal");
     assert!(
         check < create,
-        "grant_exchange_mailbox_access creates the service principal before it checks there is \
+        "grant_app_mailbox_scope creates the service principal before it checks there is \
          anything to scope"
     );
 }
