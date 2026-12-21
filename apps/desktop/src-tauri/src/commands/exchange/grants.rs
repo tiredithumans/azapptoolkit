@@ -5,6 +5,9 @@
 
 use super::*;
 
+use azapptoolkit_core::scoping::{OFFICE365_EXCHANGE_ONLINE_APP_ID, is_blanket_mailbox_grant};
+
+use crate::commands::graph_roles::{holds_unidentified_grant, resource_roles};
 use crate::commands::sharepoint::require_same_app;
 
 /// Whether assignment `a` is the org-wide Entra grant target `t` names.
@@ -34,11 +37,17 @@ pub(super) struct UnscopedStrip {
     /// assignments — never from the targets alone, which may be declared but
     /// never granted. `None` when the assignments could not be read at all.
     pub(super) still_orgwide: Option<Vec<String>>,
+    /// Blanket mailbox grants ([`is_blanket_mailbox_grant`]) the principal
+    /// still holds org-wide that this run did not target: each one defeats
+    /// every scope the run set. Empty when that could not be checked, which
+    /// `warnings` then says.
+    pub(super) untargeted_blanket: Vec<String>,
 }
 
 /// Removes the org-wide Entra app-role assignments for the targets in `scoped`
 /// whose scoped Exchange role landed, so the scoped grant is not unioned away.
-/// Appends any failures to `warnings`.
+/// Appends any failures to `warnings`. `resources` names what the principal's
+/// assignments grant, beyond the targets.
 ///
 /// The strand guard lives here: `scoped` is `assign_scoped_roles`' per-target
 /// outcome, and only a target whose scoped role is in place is stripped
@@ -48,6 +57,7 @@ pub(super) struct UnscopedStrip {
 /// `Sites.Selected` conversion.
 pub(super) async fn remove_unscoped_grants(
     client: &GraphClient,
+    resources: &[ResourceRoles],
     sp_id: &str,
     scoped: &[(ExchangeTarget, bool)],
     warnings: &mut Vec<String>,
@@ -63,6 +73,7 @@ pub(super) async fn remove_unscoped_grants(
             return UnscopedStrip {
                 removed: Vec::new(),
                 still_orgwide: None,
+                untargeted_blanket: Vec::new(),
             };
         }
     };
@@ -75,10 +86,61 @@ pub(super) async fn remove_unscoped_grants(
     )
     .await;
     let still_orgwide = still_held_orgwide(scoped.iter().map(|(t, _)| t), &assignments, &removed);
+    let untargeted_blanket = match blanket_grants(client, resources, &assignments).await {
+        Ok(held) => held
+            .into_iter()
+            .filter(|v| !removed.contains(v) && !still_orgwide.contains(v))
+            .collect(),
+        Err(err) => {
+            warnings.push(format!(
+                "could not read the Office 365 Exchange Online permissions, so this cannot say \
+                 whether the app still reaches every mailbox through full_access_as_app, and \
+                 scoping may NOT be effective: {}",
+                err.message
+            ));
+            Vec::new()
+        }
+    };
     UnscopedStrip {
         removed,
         still_orgwide: Some(still_orgwide),
+        untargeted_blanket,
     }
+}
+
+/// The blanket mailbox grants among `assignments`, each named once: today the
+/// EWS `full_access_as_app` scope, which reaches every mailbox whatever else is
+/// scoped (`verdict::reconcile_orgwide_grant`). Asked of everything the
+/// principal holds, because a run that scopes only `Mail.Read` never targets it.
+///
+/// `mailbox_resource_roles` leaves Office 365 Exchange Online out both when the
+/// tenant has no such service principal and when it could not be read. Only
+/// the first proves the grant isn't held, so when a grant sits on a resource
+/// nothing identified, the lookup is made again and its failure is the `Err`.
+async fn blanket_grants(
+    client: &GraphClient,
+    resources: &[ResourceRoles],
+    assignments: &[AppRoleAssignment],
+) -> Result<Vec<String>, UiError> {
+    let exchange_online = if !mailbox_resources_complete(resources)
+        && holds_unidentified_grant(resources, assignments)
+    {
+        resource_roles(client, OFFICE365_EXCHANGE_ONLINE_APP_ID).await?
+    } else {
+        None
+    };
+    let mut held: Vec<String> = Vec::new();
+    for a in assignments {
+        let resolved = resolve_grant(resources, &a.resource_id, &a.app_role_id)
+            .or_else(|| resolve_grant(exchange_online.as_slice(), &a.resource_id, &a.app_role_id));
+        if let Some((_, _, value)) = resolved
+            && is_blanket_mailbox_grant(value)
+            && !held.iter().any(|v| v == value)
+        {
+            held.push(value.to_string());
+        }
+    }
+    Ok(held)
 }
 
 /// The values of `targets` the principal still holds org-wide: some live
@@ -155,6 +217,8 @@ pub(super) struct ApplyExchangeMailboxScopeParams<'a> {
     app_id: &'a str,
     sp_object_id: &'a str,
     display_name: &'a str,
+    /// The mailbox resources' role indexes the caller derived `targets` from.
+    resources: &'a [ResourceRoles],
     targets: &'a [ExchangeTarget],
     groups: &'a [String],
     remove_unscoped: bool,
@@ -272,6 +336,7 @@ pub(super) async fn apply_exchange_mailbox_scope(
         app_id,
         sp_object_id,
         display_name,
+        resources,
         targets,
         groups,
         remove_unscoped,
@@ -344,7 +409,8 @@ pub(super) async fn apply_exchange_mailbox_scope(
         assign_scoped_roles(exo, app_id, &scope_name, targets, &mut warnings).await?;
 
     let removed_entra_grants = if remove_unscoped {
-        let strip = remove_unscoped_grants(graph, sp_object_id, &scoped, &mut warnings).await;
+        let strip =
+            remove_unscoped_grants(graph, resources, sp_object_id, &scoped, &mut warnings).await;
         // The per-item lines above say what failed; this says what it MEANS,
         // once — the same consequence `migrate_one` states when it keeps a
         // legacy policy. Built from the live assignments, so a permission the
@@ -358,6 +424,20 @@ pub(super) async fn apply_exchange_mailbox_scope(
                 kept.join(", "),
                 still_granted_orgwide(&kept),
                 it_or_them(kept.len())
+            ));
+        }
+        // A grant the run was never asked about, so nothing above failed: say
+        // what it means and what to do, not "re-run".
+        if !strip.untargeted_blanket.is_empty() {
+            let blanket: Vec<&str> = strip
+                .untargeted_blanket
+                .iter()
+                .map(String::as_str)
+                .collect();
+            warnings.push(format!(
+                "Scoping is NOT effective: {}, and it reaches every mailbox whatever else is \
+                 scoped. Scope it too, or remove it if the app doesn't use Exchange Web Services.",
+                still_granted_orgwide(&blanket)
             ));
         }
         strip.removed
@@ -442,6 +522,7 @@ pub async fn grant_exchange_mailbox_access(
         app_id: &app.app_id,
         sp_object_id: &entra_sp.id,
         display_name: &app.display_name,
+        resources: &resources,
         targets: &targets,
         groups: &groups,
         remove_unscoped: remove_unscoped_entra_grants,
@@ -580,6 +661,7 @@ pub(super) async fn grant_managed_identity_scope(
         app_id: &sp.app_id,
         sp_object_id: &sp.id,
         display_name: &sp.display_name,
+        resources: &resources,
         targets: &targets,
         groups,
         remove_unscoped,

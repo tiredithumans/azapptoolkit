@@ -212,6 +212,20 @@ pub(crate) async fn resource_roles(
         }))
 }
 
+/// Whether `existing` holds a grant on a resource none of `resources` is, so a
+/// residual-reach check cannot classify it. Asked only when a workload's role
+/// index (SharePoint Online's, Exchange Online's) is missing: the grant may
+/// then be an org-wide one there, and "could not check" must not read as
+/// "holds nothing".
+pub(crate) fn holds_unidentified_grant(
+    resources: &[ResourceRoles],
+    existing: &[AppRoleAssignment],
+) -> bool {
+    existing
+        .iter()
+        .any(|a| !resources.iter().any(|r| r.sp_object_id == a.resource_id))
+}
+
 /// Resolves a service principal's **held** app-role assignments
 /// (`appRoleAssignments`) into display DTOs, translating appRole ids to
 /// permission values (e.g. `Mail.Read`, `full_access_as_app`) for the resources

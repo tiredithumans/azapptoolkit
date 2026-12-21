@@ -241,6 +241,13 @@ principal (the inline MI scope panel is retired); non-scopable permissions grant
 assignments**, never from the targets (the wizard declares a permission before scoping it, so a
 target is routinely declared but not held); the core names those permissions in one "Scoping is NOT
 effective" warning, phrased by the same `still_granted_orgwide` the AAP migration's KEPT note uses.
+It also reports a **blanket** grant the run did not target (`UnscopedStrip.untargeted_blanket`): a
+per-permission run never asks about `full_access_as_app`, and that grant defeats every scope the run
+set. An Exchange Online index that couldn't be read is looked up again and, if still unreadable,
+warned about ("cannot say"), never taken as "not held". The bulk command keeps these warnings
+(`bulk::mailbox_scope_outcome`): an app whose grant came back with any is not counted as scoped. The
+migration needs neither: its targets are everything held, so a blanket grant that stays keeps the
+legacy policy, and the KEPT note names it.
 RBAC grants union in Exchange too: `assign_scoped_roles` (both callers) reads the role snapshot and,
 via the pure `targets::orgwide_role_assignments`, adds one "Scoping is NOT effective for <role>"
 warning per **org-wide Exchange assignment** of a role being scoped (no management scope, AU or

@@ -765,6 +765,123 @@ async fn a_refused_scoped_role_strips_nothing() {
     );
 }
 
+/// `full_access_as_app` reaches every mailbox whatever else is scoped, and a
+/// run asked to scope only `Mail.Read` never targets it: held beside it, the
+/// result says scoping is not effective instead of reading as done. It is
+/// reported, never stripped. When Office 365 Exchange Online can't be read, a
+/// grant on a resource nothing identified may be that one, so the result says
+/// it couldn't check; with no such service principal in the tenant, or no such
+/// grant, there is nothing to say.
+#[tokio::test]
+async fn a_blanket_mailbox_grant_the_run_did_not_target_is_reported() {
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let ews_app = || {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [{
+            "id": "exo-sp", "appId": OFFICE365_EXCHANGE_ONLINE_APP_ID,
+            "appRoles": [
+                { "id": "r-ews", "value": EWS_FULL_ACCESS_AS_APP },
+                { "id": "r-imap", "value": "IMAP.AccessAsApp" }
+            ]
+        }] }))
+    };
+    let absent = || ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [] }));
+    let refused = || ResponseTemplate::new(403);
+    let not_effective = "Scoping is NOT effective: full_access_as_app still granted \
+                         organization-wide in Microsoft Entra ID, and it reaches every mailbox";
+    let unchecked = "could not read the Office 365 Exchange Online permissions";
+    for (case, exchange_online, other_grant, says) in [
+        (
+            "held",
+            ews_app(),
+            Some(("exo-sp", "r-ews")),
+            Some(not_effective),
+        ),
+        (
+            "another role there",
+            ews_app(),
+            Some(("exo-sp", "r-imap")),
+            None,
+        ),
+        (
+            "not in the tenant",
+            absent(),
+            Some(("spo-sp", "r-site")),
+            None,
+        ),
+        (
+            "unreadable",
+            refused(),
+            Some(("exo-sp", "r-ews")),
+            Some(unchecked),
+        ),
+        ("unreadable, nothing else held", refused(), None, None),
+    ] {
+        let (server, state, exo) = mi_scope_tenant(None, role_assigned()).await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/servicePrincipals"))
+            .and(query_param(
+                "$filter",
+                format!("appId eq '{OFFICE365_EXCHANGE_ONLINE_APP_ID}'"),
+            ))
+            .respond_with(exchange_online)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let mut grants = vec![serde_json::json!({
+            "id": "a-mail", "principalId": MI, "resourceId": "graph-sp", "appRoleId": "r-mail"
+        })];
+        if let Some((resource, role)) = other_grant {
+            grants.push(serde_json::json!({
+                "id": "a-other", "principalId": MI, "resourceId": resource, "appRoleId": role
+            }));
+        }
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1.0/servicePrincipals/{MI}/appRoleAssignments"
+            )))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": grants })),
+            )
+            .with_priority(1)
+            .mount(&server)
+            .await;
+
+        let out = scope_mi(&state, &exo, MI_APP)
+            .await
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+
+        assert_eq!(out.removed_entra_grants, ["Mail.Read"], "{case}");
+        match says {
+            Some(text) => {
+                assert_eq!(out.warnings.len(), 1, "{case}: {:?}", out.warnings);
+                assert!(
+                    out.warnings[0].starts_with(text),
+                    "{case}: {:?}",
+                    out.warnings
+                );
+            }
+            None => assert!(out.warnings.is_empty(), "{case}: {:?}", out.warnings),
+        }
+        let stripped: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == wiremock::http::Method::DELETE)
+            .map(|r| r.url.path().to_string())
+            .collect();
+        assert_eq!(
+            stripped,
+            [format!(
+                "/v1.0/servicePrincipals/{MI}/appRoleAssignments/a-mail"
+            )],
+            "{case}: only the scoped permission's grant is removed"
+        );
+    }
+}
+
 /// The grant's existing-scope guard is the migration's
 /// (`existing_scope_filter_checked`, `scope_filter_agrees`), and it still
 /// refuses before any scope, role or grant write: a scope with no recipient
@@ -2191,4 +2308,111 @@ async fn a_whole_tenant_run_reads_the_reference_authorities_once() {
             item.warnings
         );
     }
+}
+
+/// A migration targets everything the app holds, so a blanket
+/// `full_access_as_app` whose scoped role was refused stays, and with it the
+/// legacy policy that still confines it: the app is reported partly migrated,
+/// naming the grant, never as migrated.
+#[tokio::test]
+async fn a_migration_that_leaves_a_blanket_grant_keeps_the_policy() {
+    use wiremock::matchers::{body_string_contains, method, path, path_regex};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let (graph_server, graph, exo_server, exo) = migration_mocks().await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/servicePrincipals/sp-1/appRoleAssignments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [
+            { "id": "a-mail", "principalId": "sp-1", "resourceId": "graph-sp", "appRoleId": "r-mail" },
+            { "id": "a-ews", "principalId": "sp-1", "resourceId": "exo-sp", "appRoleId": "r-ews" }
+        ] })))
+        .with_priority(1)
+        .mount(&graph_server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path_regex(
+            "^/v1.0/servicePrincipals/sp-1/appRoleAssignments/",
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&graph_server)
+        .await;
+    for (cmdlet, object) in [
+        (
+            "New-ServicePrincipal",
+            serde_json::json!({ "ObjectId": "sp-1" }),
+        ),
+        (
+            "New-ManagementScope",
+            serde_json::json!({ "Name": "app_scope" }),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(body_string_contains(cmdlet))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [object] })),
+            )
+            .mount(&exo_server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(body_string_contains("New-ManagementRoleAssignment"))
+        .and(body_string_contains("Application Mail.Read"))
+        .respond_with(role_assigned())
+        .mount(&exo_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_string_contains("New-ManagementRoleAssignment"))
+        .and(body_string_contains("Application EWS.AccessAsApp"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_json(serde_json::json!({ "error": { "message": "refused" } })),
+        )
+        .mount(&exo_server)
+        .await;
+    let resources = [
+        ResourceRoles {
+            app_id: MICROSOFT_GRAPH_APP_ID,
+            sp_object_id: "graph-sp".into(),
+            role_value_by_id: HashMap::from([("r-mail".to_string(), "Mail.Read".to_string())]),
+        },
+        ResourceRoles {
+            app_id: OFFICE365_EXCHANGE_ONLINE_APP_ID,
+            sp_object_id: "exo-sp".into(),
+            role_value_by_id: HashMap::from([(
+                "r-ews".to_string(),
+                EWS_FULL_ACCESS_AS_APP.to_string(),
+            )]),
+        },
+    ];
+    let defaults = TenantDefaults::default();
+    let cancel = crate::state::CancelFlag::new().claim();
+    let ctx = MigrationContext {
+        graph: &graph,
+        exo: &exo,
+        resources: &resources,
+        scope_override: None,
+        tenant_defaults: &defaults,
+        dry_run: false,
+        cancel: &cancel,
+    };
+
+    let out = migrate_one(ctx, UPPER_APP, &[policy()]).await.unwrap();
+
+    assert_eq!(out.item.status, AapItemStatus::Partial);
+    assert_eq!(out.item.removed_entra_grants, ["Mail.Read"]);
+    assert!(out.item.removed_policies.is_empty());
+    assert_eq!(
+        sent_cmdlets(&exo_server, "Remove-ApplicationAccessPolicy").await,
+        0
+    );
+    let kept = out
+        .item
+        .warnings
+        .iter()
+        .find(|w| w.starts_with("KEPT the legacy policy"))
+        .expect("the kept policy is explained");
+    assert!(
+        kept.contains("full_access_as_app still granted organization-wide"),
+        "{kept}"
+    );
 }

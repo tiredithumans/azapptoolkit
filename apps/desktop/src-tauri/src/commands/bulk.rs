@@ -42,6 +42,7 @@ use crate::dto::bulk::{
     BulkRestoreOutcome, BulkRestoreResult, BulkScopeOutcome, BulkScopeResult, BulkStageCertOutcome,
     BulkStageCertResult, INTERRUPTED, LOST_TASK,
 };
+use crate::dto::exchange::ExchangeAccessResult;
 use crate::dto::permissions::PermissionKind;
 use crate::state::{AppState, CancelToken};
 
@@ -1164,6 +1165,27 @@ pub async fn bulk_remove_redundant_permissions(
     })
 }
 
+/// One app's row from a bulk mailbox-scoping run. A grant that came back with
+/// warnings is not a scoped app (`error: None`): they are where the core says
+/// the app still reaches every mailbox, or that a group was not applied. The
+/// single-app dialogs hold such a result on screen and keep the Fix; here the
+/// row carries the warnings and stays in the list to act on.
+fn mailbox_scope_outcome(
+    object_id: String,
+    result: Result<ExchangeAccessResult, UiError>,
+) -> BulkScopeOutcome {
+    let error = match result {
+        Ok(r) if r.warnings.is_empty() => None,
+        Ok(r) => Some(BulkError {
+            code: "scoped_with_warnings".into(),
+            message: format!("Scoping ran with problems: {}", r.warnings.join(" ")),
+            retryable: false,
+        }),
+        Err(err) => Some(BulkError::from(err)),
+    };
+    BulkScopeOutcome { object_id, error }
+}
+
 /// Confines each selected app's org-wide mailbox permissions to the supplied
 /// `groups` via Exchange RBAC, reusing the shared scoping core
 /// ([`exchange::grant_exchange_mailbox_access`]) with `permissions: None` so
@@ -1171,7 +1193,8 @@ pub async fn bulk_remove_redundant_permissions(
 /// uniform group set across the whole selection). Grant-before-strip keeps each
 /// app reachable; the core busts caches per app. Sequential + cancel-aware;
 /// degrades to a per-app `error` (e.g. the signed-in user isn't an Exchange
-/// admin) instead of aborting the run.
+/// admin, or the app still reaches every mailbox: [`mailbox_scope_outcome`])
+/// instead of aborting the run.
 #[tauri::command]
 pub async fn bulk_scope_mailbox_access(
     app_handle: AppHandle,
@@ -1192,7 +1215,7 @@ pub async fn bulk_scope_mailbox_access(
             let tenant_id = tenant_id.clone();
             let groups = groups.clone();
             async move {
-                let error = super::exchange::grant_exchange_mailbox_access(
+                let result = super::exchange::grant_exchange_mailbox_access(
                     state,
                     tenant_id,
                     object_id.clone(),
@@ -1200,10 +1223,8 @@ pub async fn bulk_scope_mailbox_access(
                     groups,
                     true,
                 )
-                .await
-                .err()
-                .map(BulkError::from);
-                BulkScopeOutcome { object_id, error }
+                .await;
+                mailbox_scope_outcome(object_id, result)
             }
         },
     )
@@ -1899,6 +1920,65 @@ mod tests {
             object_id: object_id.into(),
             error,
         }
+    }
+
+    /// A mailbox-scoping run lists an app as scoped only when the grant came
+    /// back without warnings: one that still reaches every mailbox carries the
+    /// reason, and doesn't stop the run.
+    #[test]
+    fn a_mailbox_scoping_that_is_not_effective_is_never_a_scoped_row() {
+        let granted = |warnings: &[&str]| {
+            Ok(ExchangeAccessResult {
+                app_id: "app-1".into(),
+                service_principal_object_id: None,
+                scope_name: "app_scope_app-1".into(),
+                scope_filter: String::new(),
+                groups: Vec::new(),
+                roles_assigned: Vec::new(),
+                roles_skipped: Vec::new(),
+                removed_entra_grants: Vec::new(),
+                warnings: warnings.iter().map(|w| w.to_string()).collect(),
+            })
+        };
+        let clean = mailbox_scope_outcome("a".into(), granted(&[]));
+        assert_eq!(clean.object_id, "a");
+        assert!(clean.error.is_none());
+
+        let warned = mailbox_scope_outcome(
+            "b".into(),
+            granted(&["Scoping is NOT effective: x.", "group 'y' not found"]),
+        );
+        assert!(!warned.session_fatal());
+        let error = warned.error.expect("a warned grant is not a scoped app");
+        assert_eq!(error.code, "scoped_with_warnings");
+        assert_eq!(
+            error.message,
+            "Scoping ran with problems: Scoping is NOT effective: x. group 'y' not found"
+        );
+
+        let failed = mailbox_scope_outcome(
+            "c".into(),
+            Err(UiError::new("refresh_missing", "sign in again", false)),
+        );
+        assert!(failed.session_fatal(), "a dead session still stops the run");
+    }
+
+    /// The command builds its rows through [`mailbox_scope_outcome`]; mapping
+    /// the grant's error alone dropped every warning it returned.
+    #[test]
+    fn the_bulk_mailbox_scope_keeps_the_grants_warnings() {
+        let source = include_str!("bulk.rs");
+        let body = source
+            .split_once("pub async fn bulk_scope_mailbox_access(")
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .expect("the command")
+            .0;
+        assert!(body.contains("grant_exchange_mailbox_access("));
+        assert!(
+            body.contains("mailbox_scope_outcome(object_id, result)"),
+            "{body}"
+        );
+        assert!(!body.contains(".err()"), "{body}");
     }
 
     /// `(done, current_app)` per `bulk-progress` event, in order.
