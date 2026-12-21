@@ -14,7 +14,7 @@ use azapptoolkit_core::models::AppRoleAssignment;
 use azapptoolkit_core::scoping::{
     OFFICE365_EXCHANGE_ONLINE_APP_ID, OFFICE365_SHAREPOINT_ONLINE_APP_ID,
 };
-use azapptoolkit_graph::GraphClient;
+use azapptoolkit_graph::{GraphClient, GraphError};
 
 use crate::dto::UiError;
 use crate::dto::managed_identity::AppRoleGrantDto;
@@ -93,7 +93,7 @@ pub(crate) fn graph_role_id(
 }
 
 /// Removes from service principal `sp_id` every assignment in `assignments`
-/// that `select` names, returning the permission values actually removed and
+/// that `select` names, returning the permission values no longer granted and
 /// pushing one warning per failed removal. `select` returns the value an
 /// assignment grants when it should go, `None` to keep it: the caller decides
 /// WHICH grants are org-wide (Exchange: its `(resource, appRole)` targets whose
@@ -120,7 +120,10 @@ pub(crate) async fn strip_app_role_grants(
             continue;
         };
         match client.remove_app_role_assignment(sp_id, &a.id).await {
-            Ok(()) => removed.push(value),
+            // A 404 is a grant that is gone, often by this very delete: its
+            // reply was lost and the replay found nothing (the graph client's
+            // `delete_may_have_landed`). Any other error may leave it in place.
+            Ok(()) | Err(GraphError::NotFound(_)) => removed.push(value),
             Err(err) => warnings.push(format!("failed to remove org-wide grant {value}: {err}")),
         }
     }
@@ -403,6 +406,13 @@ mod tests {
             .expect(0)
             .mount(&server)
             .await;
+        // Already gone, or gone by a first attempt whose reply was lost.
+        Mock::given(method("DELETE"))
+            .and(path("/v1.0/servicePrincipals/sp1/appRoleAssignments/a4"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
 
         let client = crate::commands::test_support::mock_graph(&server);
         let assignment = |id: &str, role: &str| AppRoleAssignment {
@@ -415,6 +425,7 @@ mod tests {
             assignment("a1", "role-mail-read"),
             assignment("a2", "role-mail-send"),
             assignment("a3", "role-sites-selected"),
+            assignment("a4", "role-calendars-read"),
         ];
         let mut warnings = Vec::new();
         let removed = strip_app_role_grants(
@@ -424,13 +435,18 @@ mod tests {
             |a| match a.app_role_id.as_str() {
                 "role-mail-read" => Some("Mail.Read".to_string()),
                 "role-mail-send" => Some("Mail.Send".to_string()),
+                "role-calendars-read" => Some("Calendars.Read".to_string()),
                 _ => None,
             },
             &mut warnings,
         )
         .await;
 
-        assert_eq!(removed, vec!["Mail.Read".to_string()]);
+        assert_eq!(
+            removed,
+            ["Mail.Read", "Calendars.Read"],
+            "a grant already gone is not one left in place"
+        );
         assert_eq!(
             warnings.len(),
             1,
