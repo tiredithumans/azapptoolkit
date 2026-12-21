@@ -1084,8 +1084,9 @@ fn RestoreReportView(
     let total_secrets: usize = apps.iter().map(|a| a.regenerated_secrets.len()).sum();
     let has_secrets = total_secrets > 0;
     let app_count = apps.len();
-    // Apps the run created (or adopted) but stopped before wiring fully: they
-    // exist in the tenant, so they are listed — marked, never as finished.
+    // Apps the run created (or adopted) but did not wire fully (it stopped, or
+    // could not disable one the source had disabled): they exist in the
+    // tenant, so they are listed — marked, never as finished.
     let unfinished = apps.iter().filter(|a| a.incomplete).count();
     view! {
         <div class="dr-view__result">
@@ -1160,7 +1161,7 @@ fn RestoreReportView(
                                 {incomplete.then(|| view! {
                                     <Badge
                                         label="Not finished"
-                                        title="The restore stopped before wiring this app fully — run it again with the same backup file to finish it"
+                                        title="This app was not fully restored — run the restore again with the same backup file to finish it"
                                     />
                                 })}
                             </div>

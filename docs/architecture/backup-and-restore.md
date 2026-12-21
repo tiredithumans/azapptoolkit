@@ -279,7 +279,8 @@ resolve:
 
 1. **Create shells** — `create_application_core_with` per app (+ paired SP),
    or adoption of the app an earlier run created (below); build the
-   `source_app_id → new_app_id` remap.
+   `source_app_id → new_app_id` remap. An app the source had sign-in disabled
+   for is disabled here, as soon as its service principal exists (below).
 2. **Wire references** — declared permissions (`remap_required_resource_access`:
    first-party appIds survive, custom ones remapped, permission ids preserved),
    identifier URIs (`rewrite_identifier_uris`: every `api://` segment naming
@@ -307,6 +308,28 @@ resolve:
    still match the backup (above).
 4. **Enterprise applications** and 5. **Managed identities** — below.
 
+**An app the source had disabled is disabled before it gets anything.** A
+service principal is created enabled, so an app whose enterprise app the backup
+records as `accountEnabled: false` can sign in here until something disables it.
+Pass 1 sends that PATCH right after the service principal is created or, for an
+adopted app, found (a pending adoption: once it is taken), with no cancel check
+in between, waiting out a "not found" as replication lag. It was once Pass 4's
+first step, so a cancel or a dead session after Pass 2 left the app enabled with
+fresh secrets and its consent, and nothing in the report said so.
+`SourceDisabled` (`restore/sign_in.rs`) tracks each such app from "not reached",
+and `holds` is true until the PATCH has worked. While it is, Pass 2 adds no
+secret, federated credential or owner, Pass 3 no consent and Pass 4 no group
+membership, and the app is flagged `RestoredApp.incomplete`
+(`trust.rs::every_restore_grant_asks_whether_the_app_is_still_enabled`). Pass 4
+tries a failed one once more. However the run ends, `SourceDisabled::report`
+adds a `ManualItem` for each one not proved disabled: one that failed (why, and
+to treat it as enabled), one Pass 4 disabled in the end (finish it with a
+re-run), and one the run stopped before reaching, since an earlier run may have
+created it. An app Pass 1 refused to adopt says so in its own item. The PATCH
+changes a field the service-principal index selects; it only ever follows a
+create or an adoption, so `RestoreEffects.created_any` already drops the list
+tier for it. Adopted apps are disabled like created ones, as before.
+
 The passes run in `run_restore(client, &impl ProgressSink, CancelToken,
 RestoreRun)`; `restore_tenant` is the shell (manifest refusals, cloud check,
 claim, cache bust), so the pass loop is tested against wiremock like
@@ -325,8 +348,8 @@ structs; the rest is split by phase under `commands/restore/`: `manifest.rs`
 `adoption.rs` (Pass 1: create or adopt), `wire.rs` (Pass 2's
 `wire_application`, with the redirect and logout-URL checks it calls),
 `reconsent.rs` (Pass 3), `enterprise.rs` (Pass 4), `managed_identities.rs`
-(Pass 5) and `principals.rs` (`resolve_principal` and its memo). The tests
-live in `restore/tests.rs`.
+(Pass 5), `sign_in.rs` (the apps the source had disabled) and `principals.rs`
+(`resolve_principal` and its memo). The tests live in `restore/tests.rs`.
 
 **Principals resolve only on exactly one match.** A UPN is looked up exactly
 (`find_user_by_upn`, `userPrincipalName eq`). A display name is looked up
@@ -507,7 +530,8 @@ rather than kept by its source appId).
 
 **Enterprise applications** restore in Pass 4. For an SP that was recreated by
 its paired app registration (it's in the `app_id_remap` and not foreign), the
-restore re-applies settings (tags, `appRoleAssignmentRequired`), **app-role
+restore tries again to disable one Pass 1 could not (above), then re-applies
+settings (tags, `appRoleAssignmentRequired`), **app-role
 assignments** (each principal remapped by display name via `resolve_principal`;
 the role remapped by `map_assignee_role_id` — the default-access role passes
 through, a custom role is matched by `value` on the new SP), and **group

@@ -11,6 +11,11 @@ After 0.34.1, each change is one line written for the person using the app.
 - Verify identity now satisfies a Conditional Access policy set on a single action, instead of asking again each time.
 - A backup no longer marks an app as admin-consented when only individual users had consented to it.
 
+### Security
+
+- Restore disables an app that was disabled in the backup before giving it secrets, credentials or consent.
+- If a restored app can't be disabled, it gets no secrets or consent, and the restore report names it.
+
 ## [0.38.0] - 2026-12-16
 
 ### Added

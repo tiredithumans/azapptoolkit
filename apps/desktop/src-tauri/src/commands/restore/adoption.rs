@@ -25,6 +25,7 @@ use crate::state::CancelToken;
 
 use super::plan::backup_apps;
 use super::principals::{PrincipalMemo, resolve_principal};
+use super::sign_in::SourceDisabled;
 use super::wire::{CreatedApp, checked_logout_url, checked_uris, expired_at_backup};
 use super::{RestoreProgress, RestoreRun};
 
@@ -954,24 +955,54 @@ pub(super) fn refuse_foreign_pre_authorized(
 
 /// The earlier run may have died between an adopted app's POST and its
 /// service principal's; `ensure_service_principal` is a no-op when it exists.
-async fn ensure_adopted_service_principal(
+/// It may also have died before disabling an app the source had disabled, so
+/// that is done here too, before Pass 2 finishes the app.
+async fn ready_adopted_service_principal(
     client: &GraphClient,
     adopted: &mut CreatedApp,
+    source_disabled: &mut SourceDisabled,
     session: &SessionDead,
 ) {
-    if adopted.backup.has_service_principal
-        && let Err(e) = client.ensure_service_principal(&adopted.new_app_id).await
-    {
-        session.note_code(e.ui_code());
-        adopted.warnings.push(format!("service principal: {e}"));
+    let source_app_id = &adopted.backup.source_app_id;
+    if !needs_service_principal(&adopted.backup, source_disabled) {
+        return;
     }
+    let sp = match client.ensure_service_principal(&adopted.new_app_id).await {
+        Ok((sp, _)) => Ok(sp.id),
+        Err(e) => {
+            session.note_code(e.ui_code());
+            let why = format!("service principal: {e}");
+            adopted.warnings.push(why.clone());
+            Err(why)
+        }
+    };
+    source_disabled
+        .disable(
+            client,
+            session,
+            source_app_id,
+            sp.as_deref().map_err(Clone::clone),
+        )
+        .await;
+}
+
+/// Whether Pass 1 makes sure `app` has a service principal: the backup says it
+/// had one, in its own entry or by listing its enterprise app as disabled —
+/// Pass 3's consent would create a missing one enabled.
+fn needs_service_principal(app: &AppRegistrationBackup, source_disabled: &SourceDisabled) -> bool {
+    app.has_service_principal || source_disabled.contains(&app.source_app_id)
 }
 
 /// Pass 1 of [`run_restore`](super::run_restore): create every manifest app's
 /// shell, or adopt the one an earlier run of this restore created
 /// ([`decide_adoption`]); a refused app becomes a runbook item and a failed
 /// create a report failure. Returns the `source_app_id → new app id` remap and
-/// the apps created or adopted, which Passes 2-4 then share read-only.
+/// the apps created or adopted, which Passes 2-4 then share read-only, and
+/// where each app the source had disabled stands.
+///
+/// An app the source had disabled is disabled here as soon as its service
+/// principal exists, with no stop between the two, so a cancel never leaves
+/// one enabled ([`SourceDisabled`]).
 ///
 /// An adoption whose candidate pre-authorizes clients is taken only after the
 /// loop, once every app has its destination appId
@@ -990,8 +1021,9 @@ pub(super) async fn pass1_create_or_adopt(
     session: &SessionDead,
     principals: &mut PrincipalMemo,
     report: &mut RestoreReport,
-) -> (HashMap<String, String>, Vec<CreatedApp>) {
+) -> (HashMap<String, String>, Vec<CreatedApp>, SourceDisabled) {
     let backup = run.backup;
+    let mut source_disabled = SourceDisabled::from_backup(backup);
     // source_app_id → new app id, for remapping cross-app references.
     let mut app_id_remap: HashMap<String, String> = HashMap::new();
     // The apps we actually created, paired with their backup + new ids, so
@@ -1016,9 +1048,10 @@ pub(super) async fn pass1_create_or_adopt(
         // would hand someone else's app this one's permissions and consent.
         match decide_adoption(client, app, run, principals, session).await {
             Adoption::Refuse(reason) => {
+                let sign_in = source_disabled.not_restored(&app.source_app_id);
                 report.manual_items.push(ManualItem {
                     display_name: app.display_name.clone(),
-                    reason,
+                    reason: reason + sign_in,
                 });
                 progress.tick(&app.display_name);
                 continue;
@@ -1039,7 +1072,13 @@ pub(super) async fn pass1_create_or_adopt(
                     warnings: Vec::new(),
                 };
                 if pre_authorized.is_empty() {
-                    ensure_adopted_service_principal(client, &mut adopted, session).await;
+                    ready_adopted_service_principal(
+                        client,
+                        &mut adopted,
+                        &mut source_disabled,
+                        session,
+                    )
+                    .await;
                 } else {
                     pending.push(PendingAdoption {
                         at: created.len(),
@@ -1056,7 +1095,7 @@ pub(super) async fn pass1_create_or_adopt(
             display_name: app.display_name.clone(),
             sign_in_audience: app.sign_in_audience.clone(),
             description: app.description.clone(),
-            create_service_principal: app.has_service_principal,
+            create_service_principal: needs_service_principal(app, &source_disabled),
             initial_owner_ids: Vec::new(),
             initial_secret_display_name: None,
             initial_secret_lifetime_days: None,
@@ -1085,6 +1124,18 @@ pub(super) async fn pass1_create_or_adopt(
                     session.note_code(&e.code);
                     warnings.push(format!("service principal: {}", e.message));
                 }
+                // A new service principal is enabled: one the source had
+                // disabled is switched off before anything else happens.
+                let sp = match &res.service_principal {
+                    Some(sp) => Ok(sp.id.as_str()),
+                    None => Err(warnings
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "it has no service principal".into())),
+                };
+                source_disabled
+                    .disable(client, session, &app.source_app_id, sp)
+                    .await;
                 app_id_remap.insert(app.source_app_id.clone(), res.application.app_id.clone());
                 created.push(CreatedApp {
                     backup: app.clone(),
@@ -1097,6 +1148,7 @@ pub(super) async fn pass1_create_or_adopt(
             }
             Err(e) => {
                 session.note_code(&e.code);
+                source_disabled.not_restored(&app.source_app_id);
                 report.failures.push(RestoreFailure {
                     display_name: app.display_name.clone(),
                     source_app_id: app.source_app_id.clone(),
@@ -1132,9 +1184,11 @@ pub(super) async fn pass1_create_or_adopt(
         );
         let held = refused.iter().map(|(at, _)| *at).collect();
         for (at, reason) in refused {
+            let app = &created[at].backup;
+            let sign_in = source_disabled.not_restored(&app.source_app_id);
             report.manual_items.push(ManualItem {
-                display_name: created[at].backup.display_name.clone(),
-                reason,
+                display_name: app.display_name.clone(),
+                reason: reason + sign_in,
             });
         }
         held
@@ -1145,7 +1199,8 @@ pub(super) async fn pass1_create_or_adopt(
             report.cancelled = true;
             break;
         }
-        ensure_adopted_service_principal(client, &mut created[p.at], session).await;
+        ready_adopted_service_principal(client, &mut created[p.at], &mut source_disabled, session)
+            .await;
     }
     let mut at = 0;
     created.retain(|_| {
@@ -1153,5 +1208,5 @@ pub(super) async fn pass1_create_or_adopt(
         at += 1;
         keep
     });
-    (app_id_remap, created)
+    (app_id_remap, created, source_disabled)
 }

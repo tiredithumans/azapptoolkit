@@ -20,6 +20,7 @@ use super::enterprise::*;
 use super::manifest::*;
 use super::plan::app_approval;
 use super::principals::*;
+use super::sign_in::SourceDisabled;
 use super::wire::*;
 
 #[test]
@@ -714,6 +715,7 @@ async fn a_failed_sp_read_is_not_reported_as_having_no_sp() {
         &pass_ctx(&client, &session, &remap),
         &ent,
         false,
+        &mut none_disabled(),
         &mut report,
         &mut HashMap::new(),
         &never_cancelled(),
@@ -725,67 +727,6 @@ async fn a_failed_sp_read_is_not_reported_as_having_no_sp() {
     assert!(!reason.contains("had none in the backup"), "{reason}");
     assert!(reason.contains("Couldn't read the restored service principal"));
     assert!(report.enterprise_apps.is_empty());
-}
-
-/// A source app with sign-in disabled must not come back enabled: the
-/// restored service principal is PATCHed `accountEnabled: false`, and when
-/// that PATCH fails the operator gets a runbook item saying it is enabled.
-#[tokio::test]
-async fn an_app_disabled_in_the_source_is_disabled_on_restore() {
-    use wiremock::matchers::{body_partial_json, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    for patch_status in [204u16, 403] {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/servicePrincipals"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "value": [{ "id": "sp-new", "appId": "new-a", "displayName": "Ent A" }]
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("PATCH"))
-            .and(path("/servicePrincipals/sp-new"))
-            .and(body_partial_json(
-                serde_json::json!({ "accountEnabled": false }),
-            ))
-            .respond_with(ResponseTemplate::new(patch_status))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let client = graph_over(&server, false);
-        let session = SessionDead::new();
-        let mut report = RestoreReport::default();
-        let ent = EnterpriseAppBackup {
-            display_name: "Ent A".into(),
-            source_app_id: "src-a".into(),
-            account_enabled: Some(false),
-            ..Default::default()
-        };
-        let remap = HashMap::from([("src-a".to_string(), "new-a".to_string())]);
-
-        restore_enterprise_app(
-            &pass_ctx(&client, &session, &remap),
-            &ent,
-            false,
-            &mut report,
-            &mut HashMap::new(),
-            &never_cancelled(),
-        )
-        .await;
-
-        server.verify().await;
-        let enabled_notice = report
-            .manual_items
-            .iter()
-            .any(|m| m.reason.contains("ENABLED in this tenant"));
-        assert_eq!(
-            enabled_notice,
-            patch_status == 403,
-            "{:?}",
-            report.manual_items
-        );
-    }
 }
 
 fn tagged_app_a() -> AppRegistrationBackup {
@@ -898,6 +839,11 @@ async fn mount_tagged_fics(server: &wiremock::MockServer, fics: serde_json::Valu
         .with_priority(priority)
         .mount(server)
         .await;
+}
+
+/// A run whose source had no app's sign-in disabled.
+fn none_disabled() -> SourceDisabled {
+    SourceDisabled::from_backup(&manifest(Vec::new()))
 }
 
 /// A cancel token nothing ever cancels.
@@ -1361,6 +1307,7 @@ async fn wire_with(
         &mut PrincipalMemo::new(),
         &never_cancelled(),
         withhold,
+        &none_disabled(),
     )
     .await
 }
@@ -1996,6 +1943,7 @@ async fn a_cancel_inside_the_secret_loop_marks_the_app_incomplete() {
         &mut PrincipalMemo::new(),
         &cancel,
         false,
+        &none_disabled(),
     )
     .await;
 
@@ -2168,6 +2116,7 @@ async fn a_session_that_dies_in_a_patch_marks_the_app_incomplete() {
         &mut PrincipalMemo::new(),
         &never_cancelled(),
         false,
+        &none_disabled(),
     )
     .await;
 
@@ -2918,6 +2867,7 @@ async fn a_withheld_app_joins_no_group() {
         &pass_ctx(&client, &SessionDead::new(), &remap),
         &ent,
         true,
+        &mut none_disabled(),
         &mut report,
         &mut PrincipalMemo::new(),
         &never_cancelled(),
@@ -4527,4 +4477,506 @@ async fn an_identity_of_another_subtype_is_not_matched_by_name() {
         assert_eq!(report.managed_identities.len(), 1, "{subtype:?}");
     }
     assert_eq!(requests(&server, "POST", GRANTS).await.len(), 2);
+}
+
+/// The apps `backup` had switched off are the ones Pass 4 replays: an own
+/// (non-foreign) enterprise app recorded as disabled, with its app
+/// registration in the file. An unknown state is not "disabled", and a source
+/// appId spelled in another case is still that app.
+#[test]
+fn source_disabled_reads_only_own_apps_recorded_as_disabled() {
+    let ent = |src: &str, enabled: Option<bool>, foreign: bool| EnterpriseAppBackup {
+        source_app_id: src.into(),
+        account_enabled: enabled,
+        is_foreign_tenant: foreign,
+        ..Default::default()
+    };
+    let mut backup = plain_apps(&[(SRC_A, "App A"), (SRC_B, "App B"), (SRC_C, "App C")]);
+    backup.enterprise_apps = vec![
+        ent(&SRC_A.to_ascii_uppercase(), Some(false), false),
+        ent(SRC_B, None, false),
+        ent(SRC_C, Some(false), true),
+        ent("no-app-registration", Some(false), false),
+    ];
+    let disabled = SourceDisabled::from_backup(&backup);
+    assert!(disabled.contains(SRC_A));
+    // Held from the start: nothing has disabled it here yet.
+    assert!(disabled.holds(SRC_A));
+    for other in [SRC_B, SRC_C, "no-app-registration"] {
+        assert!(
+            !disabled.contains(other) && !disabled.holds(other),
+            "{other}"
+        );
+    }
+}
+
+/// A backup of `apps`, each with everything a restore can give an app to sign
+/// in or act with: a secret, a federated credential, an owner, admin consent
+/// and a group. `enabled` is each one's sign-in state in the source.
+fn apps_with_access(apps: &[(&str, &str, bool)]) -> TenantBackup {
+    let mut backup = manifest(
+        apps.iter()
+            .map(|(src, name, _)| AppRegistrationBackup {
+                has_service_principal: true,
+                secrets: vec![CredentialMeta {
+                    display_name: Some("ci".into()),
+                    ..Default::default()
+                }],
+                federated_credentials: vec![FederatedIdentityCredential {
+                    name: "gh-main".into(),
+                    issuer: "https://token.actions.githubusercontent.com".into(),
+                    subject: Some("repo:contoso/app:ref:refs/heads/main".into()),
+                    ..Default::default()
+                }],
+                owners: vec![PrincipalRef {
+                    user_principal_name: Some("alice@contoso.com".into()),
+                    ..Default::default()
+                }],
+                ..consenting_app(src, name)
+            })
+            .collect(),
+    );
+    backup.enterprise_apps = apps
+        .iter()
+        .map(|(src, name, enabled)| EnterpriseAppBackup {
+            source_app_id: (*src).into(),
+            display_name: (*name).into(),
+            account_enabled: Some(*enabled),
+            group_memberships: vec![named("Ops", Some("#microsoft.graph.group"))],
+            ..Default::default()
+        })
+        .collect();
+    backup
+}
+
+/// What [`apps_with_access`] reads in the destination: `app-x`'s service
+/// principal is `sp-x`, and the owner and the group resolve.
+async fn mount_access_targets(server: &MockServer) {
+    mount_graph_sp(server).await;
+    mount_live_apps(server).await;
+    Mock::given(method("GET"))
+        .and(path("/servicePrincipals"))
+        .respond_with(|req: &Request| {
+            let filter = req
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "$filter")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let found = filter
+                .strip_prefix("appId eq 'app-")
+                .and_then(|rest| rest.strip_suffix('\''))
+                .map(|tag| {
+                    serde_json::json!({
+                        "id": format!("sp-{tag}"),
+                        "appId": format!("app-{tag}"),
+                        "displayName": format!("App {tag}")
+                    })
+                });
+            ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "value": found.into_iter().collect::<Vec<_>>() }),
+            )
+        })
+        .with_priority(6)
+        .mount(server)
+        .await;
+    for (url_path, value) in [
+        (
+            "/users",
+            serde_json::json!({ "id": "alice-oid", "userPrincipalName": "alice@contoso.com" }),
+        ),
+        (
+            "/groups",
+            serde_json::json!({ "id": "g-ops", "displayName": "Ops" }),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(url_path))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [value] })),
+            )
+            .mount(server)
+            .await;
+    }
+}
+
+/// A client that may add group members, so a missing membership is a decision
+/// and not a missing token.
+fn graph_with_groups(server: &MockServer) -> GraphClient {
+    graph_over(server, false)
+        .with_group_member_token(azapptoolkit_core::token::StaticTokenProvider::new("tok"))
+}
+
+/// The writes that gave the app tagged `tag` something to sign in or act with,
+/// each with its place in the run: secrets, federated credentials and owners
+/// on its registration, app roles on its service principal, and groups joined.
+async fn access_writes(server: &MockServer, tag: &str) -> Vec<(usize, String)> {
+    let (app, sp) = (format!("/applications/obj-{tag}/"), format!("sp-{tag}"));
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.method.as_str() == "POST")
+        .filter(|(_, r)| {
+            let url_path = r.url.path();
+            url_path.starts_with(&app)
+                || (url_path.starts_with("/servicePrincipals/") || url_path.starts_with("/groups/"))
+                    && String::from_utf8_lossy(&r.body).contains(&sp)
+        })
+        .map(|(at, r)| (at, r.url.path().to_string()))
+        .collect()
+}
+
+/// Where in the run `sp` was sent `accountEnabled: false`, once per time.
+async fn disabled_at(server: &MockServer, sp: &str) -> Vec<usize> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            r.method.as_str() == "PATCH"
+                && r.url.path() == format!("/servicePrincipals/{sp}")
+                && serde_json::from_slice::<serde_json::Value>(&r.body)
+                    .is_ok_and(|b| b["accountEnabled"] == serde_json::json!(false))
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The runbook reasons that speak of the source having disabled `name`.
+fn sign_in_items<'r>(report: &'r RestoreReport, name: &str) -> Vec<&'r str> {
+    report
+        .manual_items
+        .iter()
+        .filter(|m| m.display_name == name && m.reason.contains("Sign-in was disabled"))
+        .map(|m| m.reason.as_str())
+        .collect()
+}
+
+/// An app the source had disabled is disabled as soon as its service principal
+/// exists, before it gets anything to sign in or act with — whether this run
+/// created it, adopted it, or adopted it once Pass 1 had settled every app. It
+/// was once Pass 4's first step, after the secrets and the consent.
+#[tokio::test]
+async fn a_source_disabled_app_is_disabled_before_it_gets_any_access() {
+    for how in ["created", "adopted", "adopted late"] {
+        let server = MockServer::start().await;
+        let mut backup = apps_with_access(&[(SRC_A, "App A", false)]);
+        let tag = if how == "created" {
+            mount_create(&server).await;
+            "a"
+        } else {
+            let mut settings = serde_json::json!({});
+            if how == "adopted late" {
+                settings = serde_json::json!({
+                    "api": { "preAuthorizedApplications": [
+                        { "appId": "foreign-client", "delegatedPermissionIds": ["scope-1"] }
+                    ]}
+                });
+                backup.app_registrations[0].pre_authorized_applications =
+                    vec![pre_authorized("foreign-client", &["scope-1"])];
+            }
+            mount_tagged_hit_with(
+                &server,
+                serde_json::json!([{ "id": "operator-oid" }]),
+                settings,
+            )
+            .await;
+            "1"
+        };
+        mount_access_targets(&server).await;
+        mount_fallback(&server).await;
+        let client = graph_with_groups(&server);
+
+        let (report, effects) = restore(&client, &backup, never_cancelled(), &[SRC_A]).await;
+
+        assert_eq!(report.apps.len(), 1, "{how}: {report:?}");
+        assert_eq!(report.apps[0].adopted, how != "created", "{how}");
+        let disabled = disabled_at(&server, &format!("sp-{tag}")).await;
+        assert_eq!(disabled.len(), 1, "{how}: once is enough");
+        let access = access_writes(&server, tag).await;
+        for part in [
+            "/addPassword",
+            "/federatedIdentityCredentials",
+            "/owners/",
+            "/appRoleAssign",
+            "/groups/g-ops/members/",
+        ] {
+            assert!(
+                access.iter().any(|(_, p)| p.contains(part)),
+                "{how}: a disabled app still gets its {part}: {access:?}"
+            );
+        }
+        assert!(
+            access.iter().all(|(at, _)| *at > disabled[0]),
+            "{how}: disabled at {}, but {access:?}",
+            disabled[0]
+        );
+        assert!(sign_in_items(&report, "App A").is_empty(), "{report:?}");
+        // `accountEnabled` is on the service-principal index, so the write
+        // needs the list tier, which `created_any` drops.
+        assert!(effects.created_any, "{how}");
+    }
+}
+
+/// The finding: a cancel while Pass 2 issues a source-disabled app's secret
+/// stopped the run before Pass 4 disabled it.
+#[tokio::test]
+async fn a_cancel_in_pass_2_leaves_no_source_disabled_app_enabled() {
+    let server = MockServer::start().await;
+    mount_create(&server).await;
+    let flag = crate::state::CancelFlag::new();
+    let cancel = flag.claim();
+    Mock::given(method("POST"))
+        .and(path("/applications/obj-a/addPassword"))
+        .respond_with(move |_: &Request| {
+            flag.cancel();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "keyId": "key-1", "displayName": "ci", "secretText": "s3cr3t"
+            }))
+        })
+        .mount(&server)
+        .await;
+    mount_access_targets(&server).await;
+    mount_fallback(&server).await;
+    let client = graph_with_groups(&server);
+    let backup = apps_with_access(&[(SRC_A, "App A", false)]);
+
+    let (report, _) = restore(&client, &backup, cancel, &[SRC_A]).await;
+
+    assert!(report.cancelled);
+    assert_eq!(report.apps[0].regenerated_secrets.len(), 1);
+    assert_eq!(disabled_at(&server, "sp-a").await.len(), 1);
+    assert!(sign_in_items(&report, "App A").is_empty(), "{report:?}");
+}
+
+/// Fails closed: a source-disabled app that cannot be disabled here — the
+/// write refused, or no service principal to write to — gets no secret,
+/// federated credential, owner, consent or group, is left unfinished, and is
+/// named with the reason. The next app is restored as usual.
+#[tokio::test]
+async fn an_app_that_cannot_be_disabled_gets_no_access_and_is_named() {
+    for (refused, why) in [
+        ("the disable", "disabling it here failed ("),
+        ("the service principal", "service principal: "),
+    ] {
+        let server = MockServer::start().await;
+        mount_create(&server).await;
+        if refused == "the disable" {
+            Mock::given(method("PATCH"))
+                .and(path("/servicePrincipals/sp-a"))
+                .respond_with(ResponseTemplate::new(403))
+                .mount(&server)
+                .await;
+        } else {
+            Mock::given(method("GET"))
+                .and(path("/servicePrincipals"))
+                .and(query_param("$filter", "appId eq 'app-a'"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [] })),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/servicePrincipals"))
+                .respond_with(ResponseTemplate::new(403))
+                .mount(&server)
+                .await;
+        }
+        mount_access_targets(&server).await;
+        mount_fallback(&server).await;
+        let client = graph_with_groups(&server);
+        let backup = apps_with_access(&[(SRC_A, "App A", false), (SRC_B, "App B", true)]);
+
+        let (report, _) = restore(&client, &backup, never_cancelled(), &[SRC_A, SRC_B]).await;
+
+        let access = access_writes(&server, "a").await;
+        assert!(
+            access.is_empty(),
+            "{refused}: no access for an app that may be enabled: {access:?}"
+        );
+        assert!(report.apps[0].incomplete, "{refused}: {:?}", report.apps[0]);
+        assert!(!report.apps[0].consent_granted);
+        let items = sign_in_items(&report, "App A");
+        assert_eq!(items.len(), 1, "{refused}: {:?}", report.manual_items);
+        assert!(
+            items[0].contains("Treat it as ENABLED") && items[0].contains(why),
+            "{refused}: {}",
+            items[0]
+        );
+        assert!(!report.cancelled && !report.session_expired);
+
+        assert_eq!(access_writes(&server, "b").await.len(), 5, "{refused}");
+        assert!(!report.apps[1].incomplete, "{:?}", report.apps[1]);
+        assert!(sign_in_items(&report, "App B").is_empty());
+        assert!(disabled_at(&server, "sp-b").await.is_empty());
+    }
+}
+
+/// Pass 4 tries once more. When that works the app is disabled, so it may join
+/// its group, but it stays unfinished: Pass 2 and 3 have already gone by.
+#[tokio::test]
+async fn an_app_disabled_on_the_second_try_is_reported_as_disabled_and_unfinished() {
+    let server = MockServer::start().await;
+    mount_create(&server).await;
+    Mock::given(method("PATCH"))
+        .and(path("/servicePrincipals/sp-a"))
+        .respond_with(ResponseTemplate::new(403))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount_access_targets(&server).await;
+    mount_fallback(&server).await;
+    let client = graph_with_groups(&server);
+    let backup = apps_with_access(&[(SRC_A, "App A", false)]);
+
+    let (report, _) = restore(&client, &backup, never_cancelled(), &[SRC_A]).await;
+
+    let disabled = disabled_at(&server, "sp-a").await;
+    assert_eq!(disabled.len(), 2);
+    let access = access_writes(&server, "a").await;
+    assert_eq!(
+        access.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(),
+        ["/groups/g-ops/members/$ref"]
+    );
+    assert!(access[0].0 > disabled[1]);
+    assert!(report.apps[0].incomplete);
+    let items = sign_in_items(&report, "App A");
+    assert_eq!(items.len(), 1, "{:?}", report.manual_items);
+    assert!(items[0].contains("It is disabled now"), "{}", items[0]);
+}
+
+/// The service principal is disabled moments after its create, when Graph may
+/// not know it everywhere yet: a "not found" is waited out, not reported.
+#[tokio::test]
+async fn disabling_a_new_service_principal_waits_out_replication() {
+    let server = MockServer::start().await;
+    mount_create(&server).await;
+    Mock::given(method("PATCH"))
+        .and(path("/servicePrincipals/sp-a"))
+        .respond_with(ResponseTemplate::new(404))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount_access_targets(&server).await;
+    mount_fallback(&server).await;
+    let client = graph_with_groups(&server);
+    let backup = apps_with_access(&[(SRC_A, "App A", false)]);
+
+    let (report, _) = restore(&client, &backup, never_cancelled(), &[SRC_A]).await;
+
+    assert_eq!(access_writes(&server, "a").await.len(), 5);
+    assert!(!report.apps[0].incomplete, "{:?}", report.apps[0]);
+    assert!(sign_in_items(&report, "App A").is_empty(), "{report:?}");
+}
+
+/// A run cancelled in Pass 1 disables the app it was creating all the same,
+/// and names the source-disabled app it never reached: an earlier run may have
+/// created that one.
+#[tokio::test]
+async fn a_cancel_in_pass_1_disables_what_it_created_and_names_the_rest() {
+    let server = MockServer::start().await;
+    let flag = crate::state::CancelFlag::new();
+    let cancel = flag.claim();
+    mount_create_then(&server, move |name| {
+        if name == "App B" {
+            flag.cancel();
+        }
+    })
+    .await;
+    mount_access_targets(&server).await;
+    mount_fallback(&server).await;
+    let client = graph_with_groups(&server);
+    let backup = apps_with_access(&[
+        (SRC_A, "App A", false),
+        (SRC_B, "App B", false),
+        (SRC_C, "App C", false),
+    ]);
+
+    let (report, _) = restore(&client, &backup, cancel, &[SRC_A, SRC_B, SRC_C]).await;
+
+    assert!(report.cancelled);
+    assert_reported_unwired(&report, &["a", "b"]);
+    for sp in ["sp-a", "sp-b"] {
+        assert_eq!(disabled_at(&server, sp).await.len(), 1, "{sp}");
+    }
+    assert!(sign_in_items(&report, "App A").is_empty());
+    assert!(sign_in_items(&report, "App B").is_empty());
+    let unreached = sign_in_items(&report, "App C");
+    assert_eq!(unreached.len(), 1, "{:?}", report.manual_items);
+    assert!(
+        unreached[0].contains("the restore stopped before disabling it here"),
+        "{}",
+        unreached[0]
+    );
+}
+
+/// A session that dies on the disable itself names that app, with the failure,
+/// and the one after it that the run never reached.
+#[tokio::test]
+async fn a_session_that_dies_on_the_disable_names_every_unproved_app() {
+    let server = MockServer::start().await;
+    mount_create(&server).await;
+    mount_access_targets(&server).await;
+    mount_fallback(&server).await;
+    // The one write that lands is App A's create.
+    let client = GraphClient::with_base_url(
+        "tenant-test",
+        azapptoolkit_core::token::StaticTokenProvider::new("tok"),
+        crate::commands::test_support::dies_after(1),
+        azapptoolkit_core::cache::Cache::new(),
+        server.uri(),
+    );
+    let backup = apps_with_access(&[(SRC_A, "App A", false), (SRC_B, "App B", false)]);
+
+    let (report, _) = restore(&client, &backup, never_cancelled(), &[SRC_A, SRC_B]).await;
+
+    assert!(report.session_expired);
+    assert_reported_unwired(&report, &["a"]);
+    let failed = sign_in_items(&report, "App A");
+    assert!(
+        failed.len() == 1 && failed[0].contains("Treat it as ENABLED"),
+        "{:?}",
+        report.manual_items
+    );
+    let unreached = sign_in_items(&report, "App B");
+    assert!(
+        unreached.len() == 1 && unreached[0].contains("the restore stopped before"),
+        "{:?}",
+        report.manual_items
+    );
+}
+
+/// An app Pass 1 refuses to adopt is not touched, so its own item says that
+/// its sign-in was not disabled either.
+#[tokio::test]
+async fn a_refused_adoption_says_the_app_was_not_disabled() {
+    let server = MockServer::start().await;
+    mount_tagged_hit(&server, serde_json::json!([{ "id": "mallory-oid" }])).await;
+    mount_access_targets(&server).await;
+    mount_fallback(&server).await;
+    let client = graph_with_groups(&server);
+    let backup = apps_with_access(&[(SRC_A, "App A", false)]);
+
+    let (report, _) = restore(&client, &backup, never_cancelled(), &[SRC_A]).await;
+
+    assert!(report.apps.is_empty(), "{report:?}");
+    let items = sign_in_items(&report, "App A");
+    assert_eq!(
+        items.len(),
+        1,
+        "one item, not two: {:?}",
+        report.manual_items
+    );
+    assert!(
+        items[0].contains("owners this restore did not set")
+            && items[0].contains("this run did not disable it here"),
+        "{}",
+        items[0]
+    );
+    assert!(disabled_at(&server, "sp-1").await.is_empty());
 }

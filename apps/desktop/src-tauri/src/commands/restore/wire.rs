@@ -28,6 +28,7 @@ use crate::state::CancelToken;
 use super::adoption::{FicKey, LiveSecret, fic_key};
 use super::plan::Withheld;
 use super::principals::{PrincipalMemo, owner_label, resolve_principal};
+use super::sign_in::SourceDisabled;
 use super::{PassCtx, RestoreProgress};
 
 /// Keeps only the redirect URIs that pass `core::redirect`, recording each
@@ -141,6 +142,11 @@ pub(super) fn restorable_fic_subject(fic: &FederatedIdentityCredential) -> Resul
 /// it: it is wired as usual, but gains no federated credential and no owner
 /// from the file — each withheld set is one runbook item.
 ///
+/// An app `source_disabled` [holds](SourceDisabled::holds) gets no federated
+/// credential, owner or secret either, and is flagged unfinished: the source
+/// had its sign-in disabled and Pass 1 could not disable it here. The run's
+/// one runbook item for it ([`SourceDisabled::report`]) says why.
+///
 /// `backup_apps` is every app registration the backup owns: a pre-authorized
 /// client among them that `ctx.app_id_remap` lacks (Pass 1 failed or refused
 /// it) is left out with a warning rather than written under its appId from the
@@ -152,6 +158,7 @@ pub(super) async fn wire_application(
     principals: &mut PrincipalMemo,
     cancel: &CancelToken,
     withhold: bool,
+    source_disabled: &SourceDisabled,
 ) -> (RestoredApp, Vec<ManualItem>) {
     let PassCtx {
         client,
@@ -163,6 +170,7 @@ pub(super) async fn wire_application(
         dest_tenant_id,
     } = *ctx;
     let app = &c.backup;
+    let held = source_disabled.holds(&app.source_app_id);
     // Sign-in trusts this app gained from the manifest. Reported separately
     // from `warnings`, because these are the steps that *succeeded* — and a
     // secretless trust the operator did not intend is not visible any other way.
@@ -346,6 +354,8 @@ pub(super) async fn wire_application(
             });
         }
         &[]
+    } else if held {
+        &[]
     } else {
         &app.federated_credentials
     };
@@ -446,6 +456,8 @@ pub(super) async fn wire_application(
             });
         }
         &[]
+    } else if held {
+        &[]
     } else {
         &app.owners
     };
@@ -481,10 +493,11 @@ pub(super) async fn wire_application(
     // for one already expired when the backup was taken, and not for one an
     // earlier run of this restore already issued on an adopted app (matched by
     // name, as a multiset, so two same-named secrets still count as two).
+    let secrets: &[CredentialMeta] = if held { &[] } else { &app.secrets };
     let mut already_issued = c.live_secrets.clone();
-    for (i, meta) in app.secrets.iter().enumerate() {
+    for (i, meta) in secrets.iter().enumerate() {
         if cancel.is_cancelled() || session.is_dead() {
-            stopped_before(&mut out, app.secrets.len() - i, app.secrets.len(), "secret");
+            stopped_before(&mut out, secrets.len() - i, secrets.len(), "secret");
             break;
         }
         let name = meta
@@ -536,6 +549,14 @@ pub(super) async fn wire_application(
         out.warnings.push(
             "stopped before finishing: the sign-in session ended while this app was being wired \
              — run the restore again with the same backup to finish it"
+                .into(),
+        );
+    }
+    if held {
+        out.incomplete = true;
+        out.warnings.push(
+            "no secrets, federated credentials or owners restored: sign-in was disabled for this \
+             app in the source, and disabling it here failed"
                 .into(),
         );
     }
@@ -613,13 +634,14 @@ fn not_wired(c: &CreatedApp) -> RestoredApp {
 /// Pass 2 of [`run_restore`](super::run_restore): wire every app Pass 1 created
 /// or adopted ([`wire_application`]), in order, into the report — its entry,
 /// and the sign-in trusts it gained as runbook items. `withheld` holds the apps
-/// the plan's approvals left out.
+/// the plan's approvals left out; `source_disabled` the ones that get no
+/// credential or owner until their sign-in is disabled.
 ///
 /// Stops at the next app on `cancel` (flagging the report) and on a dead
 /// session — and still reports every app it did not reach ([`not_wired`]), so
 /// `report.apps` stays index-aligned with `created`, which Pass 3 relies on.
 /// Ticks `progress` once per app it wires.
-// Eight, not a struct: `PassCtx` holds what every pass shares, and the token
+// Nine, not a struct: `PassCtx` holds what every pass shares, and the token
 // stays a parameter so the repo invariants find this as a cancel runner.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn pass2_wire(
@@ -627,6 +649,7 @@ pub(super) async fn pass2_wire(
     created: &[CreatedApp],
     backup_apps: &BackupApps,
     withheld: &HashMap<String, Withheld>,
+    source_disabled: &SourceDisabled,
     principals: &mut PrincipalMemo,
     cancel: &CancelToken,
     report: &mut RestoreReport,
@@ -653,6 +676,7 @@ pub(super) async fn pass2_wire(
             principals,
             cancel,
             withheld.contains_key(&c.backup.source_app_id),
+            source_disabled,
         )
         .await;
         report.apps.push(restored);

@@ -64,7 +64,7 @@ use claims::build_claims_definition;
 /// retrying right after `instantiate`, where the freshly created app/SP may not
 /// have replicated yet. Backs off 500ms → 1s → 2s → 4s (5 attempts total). Any
 /// other error returns immediately.
-async fn with_replication_retry<F, Fut, T>(mut op: F) -> Result<T, GraphError>
+pub(crate) async fn with_replication_retry<F, Fut, T>(mut op: F) -> Result<T, GraphError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, GraphError>>,

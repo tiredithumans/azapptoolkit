@@ -8,7 +8,10 @@
 //! 1. **Create shells** — create every app (+ paired SP) and build the
 //!    `source_app_id → new_app_id` remap, or adopt the app an earlier run of
 //!    this restore already created (see below). Reuses
-//!    `create_application_core_with`.
+//!    `create_application_core_with`. An app the source had sign-in disabled
+//!    for is disabled here as soon as its service principal exists; until that
+//!    has worked, no later pass gives it a secret, federated credential, owner,
+//!    admin consent or group membership.
 //! 2. **Wire references** — declared permissions (remapped), identifier URIs
 //!    (every `api://` segment naming the source appId / source tenant →
 //!    the new appId / destination tenant), Expose-an-API scopes + pre-authorized
@@ -20,7 +23,8 @@
 //!    covering a high-risk or unidentifiable application permission is granted
 //!    only to apps the operator approved in the plan.
 //! 4. **Enterprise applications** — re-apply settings, app-role assignments and
-//!    group memberships to the SPs recreated in pass 1.
+//!    group memberships to the SPs recreated in pass 1, after a second try at
+//!    disabling an app pass 1 could not.
 //! 5. **Managed identities** — re-bind Graph app-roles to MIs already recreated
 //!    in the destination (high-risk ones only when approved); everything else
 //!    becomes a runbook item.
@@ -56,7 +60,8 @@
 //! Split by phase: this file holds the commands and `run_restore`, which runs
 //! the passes in order; `manifest` (schema and shape checks, echo bounds),
 //! `plan` (the dry run and the approval classification), `adoption` (Pass 1:
-//! create or adopt),
+//! create or adopt), `sign_in` (the apps the source had disabled, through
+//! every pass),
 //! `wire` (Pass 2), `reconsent` (Pass 3), `enterprise` (Pass 4),
 //! `managed_identities` (Pass 5) and `principals` (the per-run principal
 //! resolution every pass shares).
@@ -68,6 +73,7 @@ mod manifest;
 mod plan;
 mod principals;
 mod reconsent;
+mod sign_in;
 mod wire;
 
 use std::collections::{HashMap, HashSet};
@@ -292,7 +298,7 @@ async fn run_restore(
     let withheld = unapproved_apps(client, backup, approved, &session).await;
 
     // ---- Pass 1: create shells ----
-    let (app_id_remap, created) = pass1_create_or_adopt(
+    let (app_id_remap, created, mut source_disabled) = pass1_create_or_adopt(
         client,
         &mut progress,
         &cancel,
@@ -323,6 +329,7 @@ async fn run_restore(
         &created,
         &backup_apps,
         &withheld,
+        &source_disabled,
         &mut principals,
         &cancel,
         &mut report,
@@ -337,6 +344,7 @@ async fn run_restore(
         &ctx,
         &created,
         &withheld,
+        &source_disabled,
         &cancel,
         &mut report,
         &mut progress,
@@ -352,6 +360,7 @@ async fn run_restore(
         &ctx,
         &backup.enterprise_apps,
         approved,
+        &mut source_disabled,
         &mut principals,
         &cancel,
         &mut report,
@@ -386,6 +395,9 @@ async fn run_restore(
     // or adopted — one Pass 2 did not finish (or never reached) marked
     // `incomplete` — and the front end pairs the flag with the re-auth prompt.
     report.session_expired = session.is_dead();
+    // However the run ended: every app the source had disabled that is not
+    // proved disabled here is named.
+    source_disabled.report(backup, &mut report);
     // Every text field echoes the file somewhere; bound them all once, here.
     bound_report_text(&mut report);
     progress.finish();

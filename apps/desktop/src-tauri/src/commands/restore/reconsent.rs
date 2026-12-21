@@ -11,6 +11,7 @@ use crate::dto::backup::{ManualItem, RestoreReport, RestoredApp};
 use crate::state::CancelToken;
 
 use super::plan::Withheld;
+use super::sign_in::SourceDisabled;
 use super::wire::CreatedApp;
 use super::{PassCtx, RestoreProgress};
 
@@ -24,12 +25,25 @@ use super::{PassCtx, RestoreProgress};
 /// consent proceeds only when it equals the remapped backup list, using that
 /// same read (never a second one that could change in between). Anything else
 /// is a runbook item, never a consent.
+///
+/// An app the source had disabled and this run could not is never consented
+/// ([`SourceDisabled::holds`]): it is left unfinished for a re-run.
 pub(super) async fn reconsent(
     ctx: &PassCtx<'_>,
     c: &CreatedApp,
     out: &mut RestoredApp,
     manual: &mut Vec<ManualItem>,
+    source_disabled: &SourceDisabled,
 ) {
+    if source_disabled.holds(&c.backup.source_app_id) {
+        out.incomplete = true;
+        out.warnings.push(
+            "admin consent skipped: sign-in was disabled for this app in the source, and \
+             disabling it here failed"
+                .into(),
+        );
+        return;
+    }
     let PassCtx {
         client,
         session,
@@ -131,7 +145,8 @@ fn rra_fingerprint(
 /// ([`reconsent`]) for each created or adopted app that had it — after Pass 2
 /// wired every app, so a custom resource's SP and scopes already exist. An app
 /// in `withheld` (not approved in the plan, or made to need approval by a read
-/// that failed during the run) gets a warning and a runbook item instead.
+/// that failed during the run) gets a warning and a runbook item instead, and
+/// one `source_disabled` holds gets a warning.
 /// `report.apps` holds Pass 2's entries, index-aligned with `created` (Pass 2
 /// reports an app it did not reach as well).
 ///
@@ -143,6 +158,7 @@ pub(super) async fn pass3_reconsent(
     ctx: &PassCtx<'_>,
     created: &[CreatedApp],
     withheld: &HashMap<String, Withheld>,
+    source_disabled: &SourceDisabled,
     cancel: &CancelToken,
     report: &mut RestoreReport,
     progress: &mut RestoreProgress<'_, impl ProgressSink>,
@@ -201,7 +217,14 @@ pub(super) async fn pass3_reconsent(
             progress.tick(&c.backup.display_name);
             continue;
         }
-        reconsent(ctx, c, &mut report.apps[idx], &mut report.manual_items).await;
+        reconsent(
+            ctx,
+            c,
+            &mut report.apps[idx],
+            &mut report.manual_items,
+            source_disabled,
+        )
+        .await;
         progress.tick(&c.backup.display_name);
     }
 }

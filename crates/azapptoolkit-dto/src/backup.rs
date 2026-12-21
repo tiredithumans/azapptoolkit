@@ -578,8 +578,7 @@ pub struct RestoreReport {
     /// True when the run stopped early — either cancelled by the operator or
     /// aborted because the session died (see [`Self::session_expired`]). Every
     /// app the run created or adopted is still in [`Self::apps`] with its new
-    /// ids; one it stopped before wiring fully is flagged
-    /// [`RestoredApp::incomplete`].
+    /// ids; one it did not wire fully is flagged [`RestoredApp::incomplete`].
     pub cancelled: bool,
     /// True when the run stopped because the sign-in session died mid-restore
     /// (a re-auth-fatal error), rather than the operator cancelling.
@@ -655,8 +654,10 @@ pub struct RestoredApp {
     /// this run recognised it and finished wiring it instead of duplicating it.
     #[serde(default)]
     pub adopted: bool,
-    /// The run stopped (a cancel, or a dead session) before this app was fully
-    /// wired: it exists in the tenant, but some of its configuration,
+    /// The run did not fully wire this app: it stopped first (a cancel, or a
+    /// dead session), or the source had the app's sign-in disabled and
+    /// disabling it here failed, so its credentials and consent were left out.
+    /// The app exists in the tenant, but some of its configuration,
     /// credentials, owners or secrets — or all of them — were not restored;
     /// its warnings say which. Running the restore again with the same backup
     /// adopts it by its restore tag and finishes it.
