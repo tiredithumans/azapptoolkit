@@ -790,10 +790,13 @@ pub fn audit_run_result() -> AuditRunResult {
     let second_over = audit_item(
         "Wingtip Toys Connector",
         RiskLevel::Medium,
-        &[format!(
-            "{} Directory.ReadWrite.All",
-            issue::HIGH_RISK_APP_PERMS
-        )],
+        &[
+            format!("{} Directory.ReadWrite.All", issue::HIGH_RISK_APP_PERMS),
+            format!(
+                "{} secret \"wingtip-sync\" (no expiry)",
+                issue::DIRECT_SP_CREDENTIALS
+            ),
+        ],
     );
     // Scoped (well-configured) counterparts to the org-wide findings above —
     // demonstrate mailbox access confined via Exchange RBAC and SharePoint

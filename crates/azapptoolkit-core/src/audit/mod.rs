@@ -10,7 +10,7 @@
 //! corresponding test in the owning submodule. Net-new rules, weights and list
 //! entries say so where they are defined.
 //!
-//! The numbered rules (1–27) with their helper, weight, issue marker, finding
+//! The numbered rules (1–28) with their helper, weight, issue marker, finding
 //! key, remediation and provenance are catalogued in
 //! `docs/architecture/audit-findings-and-remediation.md` ("Rule catalog").
 //!
@@ -27,6 +27,7 @@ mod permissions;
 mod posture;
 mod privileged_roles;
 mod scoring;
+mod sp_credentials;
 mod types;
 mod unscopable;
 mod usage;
@@ -59,6 +60,10 @@ pub use privileged_roles::{
 pub use scoring::{
     SpAuditInput, apply_service_principal_risk, disable_sign_in_remediation,
     scope_directory_write_remediation, score_application, score_service_principal,
+};
+pub use sp_credentials::{
+    DirectSpCredential, SpCredential, SpCredentialRow, apply_direct_sp_credentials,
+    direct_sp_credentials,
 };
 pub use types::{
     AppPermissions, AuditItem, AuditPrincipalKind, CredentialKind, CredentialStatus,

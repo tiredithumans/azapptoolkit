@@ -20,7 +20,7 @@ use crate::scoping::SelectedScopeLevel;
 /// pair it with this helper by default: `Paged<T>` deserializes as one
 /// document, so a single literal `null` on one item fails the whole page.
 /// `every_defaulted_vec_field_tolerates_null` pins this for `Vec` fields.
-fn null_to_default<'de, D, T>(de: D) -> Result<T, D::Error>
+pub(crate) fn null_to_default<'de, D, T>(de: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de> + Default,

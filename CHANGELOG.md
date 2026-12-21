@@ -9,6 +9,7 @@ After 0.34.1, each change is one line written for the person using the app.
 ### Added
 
 - The security audit now flags apps holding an admin role such as Global Administrator, and scores them for it.
+- The security audit now flags and scores secrets and certificates hidden on a service principal.
 
 ### Changed
 

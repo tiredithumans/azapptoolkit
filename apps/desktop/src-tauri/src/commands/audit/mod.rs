@@ -157,6 +157,11 @@ pub(crate) struct ScoreCtx {
     /// still shows.
     pub(crate) directory_roles:
         Option<Arc<HashMap<String, Vec<azapptoolkit_core::audit::HeldDirectoryRole>>>>,
+    /// Active credentials added directly to each service principal, by object
+    /// id (Rule 28). Holders only; a failed read leaves it empty and the run
+    /// degraded.
+    pub(crate) direct_sp_credentials:
+        Arc<HashMap<String, Vec<azapptoolkit_core::audit::DirectSpCredential>>>,
 }
 
 /// The service principals the run's tenant-wide SP index read
@@ -362,6 +367,18 @@ impl ScoreCtx {
             return None;
         }
         self.risky.flag_for(sp_object_id, app_id)
+    }
+
+    /// The active credentials added directly to this service principal
+    /// (Rule 28); none when it has none.
+    pub(crate) fn direct_credentials_for(
+        &self,
+        sp_object_id: &str,
+    ) -> &[azapptoolkit_core::audit::DirectSpCredential] {
+        self.direct_sp_credentials
+            .get(sp_object_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     /// Per-credential last-used activity for one of an app's credentials.

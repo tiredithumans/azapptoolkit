@@ -8,8 +8,8 @@ use super::prefetch::{
     GraphUsage, UsagePrefetch, ca_pre_acquire_outcome, conditional_access_outcome,
     directory_roles_refused, graph_usage_from_tables, held_directory_roles,
     prefetch_admin_consent_grants, prefetch_directory_roles, prefetch_office365_role_grants,
-    risky_pre_acquire_outcome, risky_service_principals_outcome, sign_in_activity_outcome,
-    sign_in_pre_acquire_outcome,
+    prefetch_sp_credentials, risky_pre_acquire_outcome, risky_service_principals_outcome,
+    sign_in_activity_outcome, sign_in_pre_acquire_outcome,
 };
 use super::run::await_usage;
 use super::score::{
@@ -977,6 +977,7 @@ fn score_ctx(client: Arc<GraphClient>, cache: Arc<Cache>) -> ScoreCtx {
         ca_available: false,
         ca_policies: Arc::default(),
         directory_roles: None,
+        direct_sp_credentials: Arc::default(),
     }
 }
 
@@ -3137,6 +3138,143 @@ async fn a_global_administrator_with_no_grant_is_admitted_and_critical() {
     );
     // Unreadable roles admit nobody and claim nothing.
     assert!(sp_audit_candidates(&index, &HashSet::new(), &SpAdmission::default(), now).is_empty());
+}
+
+/// Rule 28: a secret on the service principal itself was invisible to the
+/// audit, on an app registered here and on one from another tenant alike. The
+/// secret is the documented response of `servicePrincipal: addPassword`; the
+/// signing set has the shape of the SAML tutorial's
+/// (`/graph/application-saml-sso-configure-api`).
+#[tokio::test]
+async fn a_credential_on_the_service_principal_is_found_on_both_row_kinds() {
+    use wiremock::matchers::{method, path, query_param};
+    let server = wiremock::MockServer::start().await;
+    let secret = serde_json::json!({
+        "customKeyIdentifier": null,
+        "endDateTime": "2099-09-09T19:50:29.3086381Z",
+        "keyId": "f0b0b335-1d71-4883-8f98-567911bfdca6",
+        "startDateTime": "2019-09-09T19:50:29.3086381Z",
+        "secretText": null,
+        "hint": "[6g",
+        "displayName": "Password friendly name"
+    });
+    let half = |usage: &str, key_id: &str, key_type: &str| {
+        serde_json::json!({
+            "customKeyIdentifier": "5214D6BA9438F984A0CC2C856CCEA6A76EDCEC3A",
+            "endDateTime": "2099-01-22T00:00:00Z",
+            "keyId": key_id,
+            "type": key_type,
+            "usage": usage,
+            "displayName": "CN=AWSContoso"
+        })
+    };
+    wiremock::Mock::given(method("GET"))
+        .and(path("/v1.0/servicePrincipals"))
+        .and(query_param(
+            "$select",
+            "id,appId,servicePrincipalType,passwordCredentials,keyCredentials",
+        ))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "value": [
+                    { "id": "sp-foreign", "appId": "vendor-app", "servicePrincipalType": "Application",
+                      "passwordCredentials": [secret], "keyCredentials": [] },
+                    { "id": "sp-paired", "appId": "app-1", "servicePrincipalType": "Application",
+                      "passwordCredentials": [secret], "keyCredentials": [] },
+                    { "id": "sp-saml", "appId": "gallery-app", "servicePrincipalType": "Application",
+                      "passwordCredentials": [],
+                      "keyCredentials": [
+                          half("Sign", "4c266507-3e74-4b91-aeba-18a25b450f6e", "X509CertAndPassword"),
+                          half("Verify", "e35a7d11-fef0-49ad-9f3e-aacbe0a42c42", "AsymmetricX509Cert")
+                      ] },
+                    { "id": "sp-mi", "appId": "mi-app", "servicePrincipalType": "ManagedIdentity",
+                      "passwordCredentials": [],
+                      "keyCredentials": [
+                          half("Verify", "e35a7d11-fef0-49ad-9f3e-aacbe0a42c42", "AsymmetricX509Cert")
+                      ] }
+                ]
+            })),
+        )
+        .mount(&server)
+        .await;
+    let client = crate::commands::test_support::mock_graph(&server);
+    let (rows, gap) = prefetch_sp_credentials(&client).await;
+    assert_eq!(gap, None);
+    let now = jiff::Timestamp::now();
+    let held = Arc::new(azapptoolkit_core::audit::direct_sp_credentials(&rows, now));
+
+    let index = vec![
+        sp("sp-foreign", "vendor-app", Some("Application")),
+        sp("sp-paired", "app-1", Some("Application")),
+        sp("sp-saml", "gallery-app", Some("Application")),
+        sp("sp-mi", "mi-app", Some("ManagedIdentity")),
+    ];
+    let candidates = sp_audit_candidates(
+        &index,
+        &HashSet::from(["app-1".to_string()]),
+        &SpAdmission {
+            direct_credentials: held.clone(),
+            ..Default::default()
+        },
+        now,
+    );
+    let ids: Vec<&str> = candidates.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["sp-foreign"], "admitted on the credential alone");
+
+    let line = format!(
+        "{} secret \"Password friendly name\" (expires 2099-09-09)",
+        issue::DIRECT_SP_CREDENTIALS
+    );
+    let mut ctx = server_less_ctx();
+    ctx.run_sps = RunSps::new(Arc::new(index.clone()));
+    let bare = score_one(&ctx, &bare_app(), None).await.expect("scores");
+    ctx.direct_sp_credentials = held;
+    let foreign = score_sp_only(&candidates[0], &ctx, &HashMap::new(), now);
+    assert_eq!(foreign.issues, std::slice::from_ref(&line));
+    assert_eq!(
+        (foreign.risk_score, foreign.risk_level),
+        (10, RiskLevel::Medium)
+    );
+
+    // The app registered here, whose own credential list is empty.
+    let paired = score_one(&ctx, &bare_app(), None).await.expect("scores");
+    assert!(paired.issues.contains(&line), "{:?}", paired.issues);
+    assert_eq!(paired.risk_score, bare.risk_score + 10);
+    assert!(paired.secrets.is_empty());
+}
+
+/// Any failure of the credential read is a gap, a refusal included, and so is
+/// a scan that hit its cap (which keeps the rows it read).
+#[tokio::test]
+async fn an_incomplete_credential_read_is_a_gap() {
+    use wiremock::matchers::{method, path};
+    for (response, kept) in [
+        (wiremock::ResponseTemplate::new(403), 0),
+        (
+            wiremock::ResponseTemplate::new(503).insert_header("Retry-After", "0"),
+            0,
+        ),
+        (
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "value": (0..10_001)
+                    .map(|i| serde_json::json!({ "id": format!("sp-{i}") }))
+                    .collect::<Vec<_>>()
+            })),
+            10_000,
+        ),
+    ] {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("GET"))
+            .and(path("/v1.0/servicePrincipals"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        let client = crate::commands::test_support::mock_graph(&server);
+        let (rows, gap) = prefetch_sp_credentials(&client).await;
+        assert_eq!(rows.len(), kept);
+        assert_eq!(gap, Some(AuditCoverageGap::ServicePrincipalCredentials));
+        assert!(!run_is_cacheable(false, false, &[gap.unwrap()]));
+    }
 }
 
 /// A transient roles read is a coverage gap: without it an app's unit-scoped

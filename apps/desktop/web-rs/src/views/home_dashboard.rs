@@ -636,7 +636,7 @@ fn card_skeleton() -> impl IntoView {
 /// an app that reaches every mailbox or site must not leave the card reading
 /// "the tenant looks healthy" — and neither may the org-wide Files finding,
 /// which describes the same kind of blind tenant-wide reach, nor an app that
-/// is a tenant-wide admin. The counts
+/// is a tenant-wide admin or has a credential of its own nobody sees. The counts
 /// themselves come from the summary's `PostureCounts`, the one shared source,
 /// so the card and the Security workbench can't disagree.
 fn card_lists(key: &str) -> bool {
@@ -651,6 +651,7 @@ fn card_lists(key: &str) -> bool {
             | "orgwide_files"
             | "high_risk_perms"
             | "privileged_directory_roles"
+            | "direct_sp_credentials"
             | "ownership"
             | "unused"
     )

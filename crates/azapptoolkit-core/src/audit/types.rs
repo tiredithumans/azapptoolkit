@@ -813,6 +813,10 @@ pub mod issue {
     /// whole tenant (`audit::PRIVILEGED_DIRECTORY_ROLES`). No remediation:
     /// removing a role is admin-judged.
     pub const PRIVILEGED_DIRECTORY_ROLES: &str = "Tenant-wide admin roles:";
+    /// Rule 28 (net-new): active credentials added to the service principal
+    /// itself (`audit::direct_sp_credentials`). No remediation: whether
+    /// something still signs in with one is the admin's call.
+    pub const DIRECT_SP_CREDENTIALS: &str = "Credentials added directly to the service principal:";
 }
 
 #[cfg(test)]

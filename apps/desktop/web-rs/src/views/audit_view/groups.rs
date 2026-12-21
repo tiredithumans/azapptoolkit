@@ -135,6 +135,17 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
         tab: "permissions",
         section: GroupSection::Actionable,
     },
+    // Rule 28 — credentials on the service principal itself, which neither the
+    // app's Credentials tab nor the Entra admin center shows. Its own group,
+    // not folded into `expired` / `unused_credential`, which judge the
+    // registration's. Advisory: only the admin knows what signs in with one.
+    GroupSpec {
+        key: "direct_sp_credentials",
+        title: "Credentials on the service principal",
+        blurb: "Secrets and certificates added to the service principal itself, not to the app registration. The Entra admin center doesn't list them, and they keep working after the app's own credentials are replaced, so they are a known way to keep access. Check what signs in with each one (for an app registered here, move it to a credential on the app registration), then remove it with Microsoft Graph PowerShell: Remove-MgServicePrincipalPassword for a secret, Remove-MgServicePrincipalKey for a certificate. The second needs a private key the service principal already trusts; the exported report has the alternative.",
+        tab: "overview",
+        section: GroupSection::Actionable,
+    },
     // Rule 23 — roles granted to the app's service principal that its
     // manifest never requested. The grants are already weighted under
     // `high_risk_perms`; this group names where they hide. Advisory: revoking
@@ -237,7 +248,7 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
     GroupSpec {
         key: "no_local_app",
         title: "No local app registration",
-        blurb: "Foreign-tenant enterprise apps, managed identities, and orphaned service principals — scored from their granted permissions. Credentials and manifest live in their home tenant; their scope fixes are offered in the mailbox and SharePoint findings, which list these principals too.",
+        blurb: "Foreign-tenant enterprise apps, managed identities, and orphaned service principals — scored from their granted permissions. Their app registration, with its manifest and credentials, isn't in this tenant; credentials added to the service principal here have their own finding. Their scope fixes are offered in the mailbox and SharePoint findings, which list these principals too.",
         tab: "overview",
         section: GroupSection::Actionable,
     },
@@ -698,6 +709,7 @@ mod tests {
             marker(issue::ORG_WIDE_FILES),
             marker(issue::SCOPED_SHAREPOINT),
             marker(issue::PRIVILEGED_DIRECTORY_ROLES),
+            marker(issue::DIRECT_SP_CREDENTIALS),
             marker(issue::NO_OWNERS),
             marker(issue::SINGLE_OWNER),
             AuditItem {
@@ -842,6 +854,7 @@ mod tests {
             issue::GRANTED_NOT_DECLARED,
             issue::UNSCOPABLE_PRIVILEGED,
             issue::PRIVILEGED_DIRECTORY_ROLES,
+            issue::DIRECT_SP_CREDENTIALS,
         ] {
             let item = with_issue(format!("{marker}: x"), 0, RiskLevel::Low);
             assert!(
@@ -915,6 +928,7 @@ mod tests {
             "unused_credential",
             "granted_undeclared",
             "privileged_directory_roles",
+            "direct_sp_credentials",
         ] {
             assert!(group_remediation_kinds(key).is_empty(), "advisory {key}");
             assert!(group_bulk_actions(key).is_empty(), "advisory {key}");

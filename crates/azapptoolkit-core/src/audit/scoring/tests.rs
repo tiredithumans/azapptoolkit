@@ -284,8 +284,8 @@ fn sp_disabled_and_consent_rules_apply() {
 #[test]
 fn sp_scoring_never_emits_credential_or_manifest_findings() {
     // Old SP + a redundant permission pair — the app path would raise the
-    // stale-app and Rule-18 findings; the SP path must not (credentials and
-    // the manifest live on the application in its home tenant).
+    // stale-app and Rule-18 findings; the SP path must not (those judge the
+    // application, in its home tenant; the SP's own credentials are Rule 28).
     let old = SpAuditInput {
         created_date_time: Some(now() - SignedDuration::from_hours(2000 * 24)),
         ..base_sp()

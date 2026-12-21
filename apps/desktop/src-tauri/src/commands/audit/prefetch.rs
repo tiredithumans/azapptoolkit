@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use azapptoolkit_core::audit::{
-    CredentialActivity, MailPermissionScope, ResourcePermission, USAGE_FAMILIES, USAGE_WINDOW_DAYS,
-    UsageUnknownReason, graph_usage_kql, graph_usage_window_kql,
+    CredentialActivity, MailPermissionScope, ResourcePermission, SpCredentialRow, USAGE_FAMILIES,
+    USAGE_WINDOW_DAYS, UsageUnknownReason, graph_usage_kql, graph_usage_window_kql,
 };
 use azapptoolkit_core::models::{
     ConditionalAccessPolicy, ServicePrincipal, ServicePrincipalSignInActivity,
@@ -925,6 +925,27 @@ pub(crate) async fn prefetch_app_management_policy(
             by_target,
         }),
     )
+}
+
+/// Rule 28: every service principal's own credentials. A failure is always a
+/// gap, a refusal included: the sign-in scope covers this read, so there is no
+/// consent or license that could make it merely unavailable. A truncated read
+/// is the same gap and keeps the rows it found. Only the code is logged; the
+/// rows carry no key material to begin with.
+pub(crate) async fn prefetch_sp_credentials(
+    client: &GraphClient,
+) -> (Vec<SpCredentialRow>, Option<AuditCoverageGap>) {
+    const GAP: AuditCoverageGap = AuditCoverageGap::ServicePrincipalCredentials;
+    match client.list_service_principal_credentials().await {
+        Ok((rows, truncated)) => (rows, truncated.then_some(GAP)),
+        Err(err) => {
+            tracing::warn!(
+                code = err.ui_code(),
+                "service principal credentials unreadable; none are judged this run"
+            );
+            (Vec::new(), Some(GAP))
+        }
+    }
 }
 
 /// Rules 26 and 27: each principal's direct, active directory roles, keyed by

@@ -893,3 +893,89 @@ async fn get_service_principal_tags_selects_tags() {
         Err(GraphError::Protocol(_))
     ));
 }
+
+/// The audit's credential scan: one plain paged read, no filter, slice or
+/// `$count` that would spend the documented 150 requests a minute. Property
+/// names are the live schema's
+/// (<https://graph.microsoft.com/v1.0/$metadata>: `servicePrincipal`,
+/// `passwordCredential`, `keyCredential`).
+#[tokio::test]
+async fn service_principal_credential_scan_pages_serially_and_says_when_partial() {
+    let server = MockServer::start().await;
+    let next = format!("{}/servicePrincipals?page=2", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/servicePrincipals"))
+        .and(query_param(
+            "$select",
+            "id,appId,servicePrincipalType,passwordCredentials,keyCredentials",
+        ))
+        .and(query_param("$top", MAX_PAGE_SIZE))
+        .and(query_param_is_missing("$filter"))
+        .and(query_param_is_missing("$count"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "@odata.nextLink": next,
+            "value": [{
+                "id": "sp-1", "appId": "app-1", "servicePrincipalType": "Application",
+                "keyCredentials": [],
+                "passwordCredentials": [{
+                    "customKeyIdentifier": null, "displayName": "planted",
+                    "endDateTime": "2027-01-22T00:00:00Z", "hint": "[6g",
+                    "keyId": "f0b0b335-1d71-4883-8f98-567911bfdca6",
+                    "secretText": null, "startDateTime": "2026-01-22T00:00:00Z"
+                }]
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/servicePrincipals"))
+        .and(query_param("page", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "value": [{ "id": "sp-2", "keyCredentials": null }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (rows, truncated) = make_client(&server.uri())
+        .list_service_principal_credentials()
+        .await
+        .unwrap();
+    assert!(!truncated);
+    let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["sp-1", "sp-2"]);
+    assert_eq!(
+        rows[0].password_credentials[0].display_name.as_deref(),
+        Some("planted")
+    );
+    server.verify().await;
+
+    // Past the row cap the scan stops, keeps what it read and says so.
+    let server = MockServer::start().await;
+    let full: Vec<_> = (0..SP_INDEX_MAX)
+        .map(|i| serde_json::json!({ "id": format!("sp-{i}") }))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/servicePrincipals"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "@odata.nextLink": format!("{}/servicePrincipals?page=2", server.uri()),
+            "value": full
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (rows, truncated) = make_client(&server.uri())
+        .list_service_principal_credentials()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), SP_INDEX_MAX);
+    assert!(truncated);
+
+    // In the index they would make every credential write bust it, and its
+    // parallel slices would spend the credential read's request limit.
+    assert!(
+        !service_principals::SP_INDEX_SELECT
+            .iter()
+            .any(|field| field.contains("Credentials"))
+    );
+}

@@ -33,6 +33,7 @@ tests cite — the legacy PowerShell module is not vendored here (see `audit/mod
 | 25 | the runner's `apply_grant_expiries_with` post-pass (names from `resolve_expiry_names`) | advisory | `GRANT_EXPIRED` (structured `expired_grants`) | `expired_grants` | `RevokeExpiredGrants` → `remediate_revoke_expired_grants` | net-new; see [Expiring grants](#expiring-grants-b3) |
 | 26 | `rule_directory_write` (+ the runner's `prefetch_directory_roles`) | advisory for the org-wide line; the limited line scores `PTS_SCOPED_HIGH_RISK_DIRECTORY` (3) per role | `ORG_WIDE_DIRECTORY_WRITE` / `SCOPED_DIRECTORY_WRITE` | `orgwide_directory_write` / `scoped_directory_write` (healthy) | `ScopeDirectoryWrite` → `scope_directory_write` | net-new; see [Admin-unit scoping](#admin-unit-scoping-c1) |
 | 27 | `rule_privileged_directory_roles` (roles from `prefetch_directory_roles`) | per role held tenant-wide: +25 tier 0, +10 other write role, +5 read-only (`PRIVILEGED_DIRECTORY_ROLES`) | `PRIVILEGED_DIRECTORY_ROLES` | `privileged_directory_roles` | — (removing a role is admin-judged) | net-new; see [Tenant-wide admin roles](#tenant-wide-admin-roles-rule-27) |
+| 28 | `apply_direct_sp_credentials` (runner post-pass; holders from `direct_sp_credentials`) | +10 once per principal (`PTS_DIRECT_SP_CREDENTIAL`), however many credentials | `DIRECT_SP_CREDENTIALS` | `direct_sp_credentials` | — (what signs in with one is admin-judged) | net-new; see [Credentials on the service principal](#credentials-on-the-service-principal-rule-28) |
 | 14 | `rule_app_hygiene` | advisory | `NO_OWNERS`, `SINGLE_OWNER` | `ownership` | `AddOwner` | not cited |
 | 15–17 | same | advisory | `INSTANCE_LOCK_DISABLED`, `PUBLIC_CLIENT_CREDENTIALS`, `PREFER_CERT_OVER_SECRET` | — | — | net-new (tests' "Tier-2 advisory rules") |
 | 18 | `rule_redundant_permissions` | advisory (the narrower grant keeps its Rule 1/2 weight) | `REDUNDANT_APP_PERMS` | `redundant_perms` | `RemoveRedundantPermissions` | not cited |
@@ -71,8 +72,8 @@ scoring but never labelled undeclared (its declarations were what failed — the
 carries `PermissionResolution`).
 
 SP-only rows run
-Rules 1–4, 11–13, 21–22, 24 and 26–27 plus the risky-SP and sign-in post-passes (not the credential-usage
-one: a service principal carries no local credentials to judge; see
+Rules 1–4, 11–13, 21–22, 24 and 26–27 plus the risky-SP, direct-credential (28) and sign-in
+post-passes (not the credential-usage one, which judges an app registration's credentials; see
 [SP-only principals](#sp-only-principals-in-the-audit-no-local-application)).
 
 ## Scope-aware audit risk
@@ -457,7 +458,7 @@ nothing it reports is a scope.
 - **The checklist** (`views/audit_view/unscopable_checklist.rs`) is the group's Detail cell:
   per grant the lock line and any Microsoft mechanism, then credentials, owners and the instance
   property lock (application
-  rows only — an SP-only row's live in its home tenant) and the last sign-in. No line says
+  rows only — an SP-only row's registration is in its home tenant) and the last sign-in. No line says
   "scoped", "confined" or "limited to" (the lock, usage, mechanism and expiry lines are pinned by
   test). Not a posture bucket.
 
@@ -665,6 +666,40 @@ Rule 26, on both row kinds, and one of them admits an SP-only row by itself.
 - **Advice only.** Removing a role somebody assigned on purpose is admin-judged; Open lands on the
   Permissions tab, whose Directory roles section lists them.
 
+## Credentials on the service principal (Rule 28)
+
+A secret or certificate can be added to a service principal directly. It signs in as the app, the
+Entra admin center doesn't list it, and it keeps working after the app registration's own
+credentials are replaced, so it is a known way to keep access. This applies to apps registered here,
+to other tenants' apps and to Microsoft's own, which are **not** excluded: that is where an attacker
+puts one.
+
+- **One audit-only read** (`list_service_principal_credentials`), never cached and kept out of
+  `SP_INDEX_SELECT`, where it would make every SP credential write bust the index. It pages one
+  request at a time: Microsoft limits a `$select` of `keyCredentials` to
+  [150 requests a minute per tenant](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-list)
+  and serves at most 100 rows a page, so `SP_INDEX_MAX` rows cost about 100 requests, while the
+  index's 16 parallel slices with their serial fallback could pass the limit.
+- **Any failure, a refusal included, is `AuditCoverageGap::ServicePrincipalCredentials`**, and so is
+  a scan that stopped at the cap (its rows still count).
+- **The row types hold no key material:** `key`, `hint` and `secretText` have no field to land in.
+- **Not findings** (`audit::sp_credentials`): a managed identity's credentials (Azure rotates them),
+  expired ones (the shared whole-day rule), `Encrypt` keys
+  ([token encryption](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/howto-saml-token-encryption)),
+  and a SAML signing set: the `Sign` key plus the one `Verify` key and the one password that share its
+  `customKeyIdentifier` (the password also shares its `keyId`), as
+  [addTokenSigningCertificate](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-addtokensigningcertificate)
+  and the
+  [SAML tutorial](https://learn.microsoft.com/en-us/graph/application-saml-sso-configure-api) write
+  it. When two credentials claim one set, neither is excused. A `Verify` certificate with no `Sign`
+  twin signs in, so it is a finding, and so is a key whose usage is missing or unknown.
+- **Limitation:** a whole signing set is excused whoever made it, and the SSO certificates lens lists
+  it only when the app is set up for SAML.
+- **Advice only.** `Remove-MgServicePrincipalPassword` needs just the key id.
+  `Remove-MgServicePrincipalKey` needs a proof signed with the private key of a certificate already
+  on the service principal, which an admin cleaning up rarely has, so the advice also names
+  `Update-MgServicePrincipal -KeyCredentials` with the certificates to keep.
+
 ## The risky-service-principal signal (Rule 22)
 
 The run's tenant-wide Identity Protection read — ONE `GET /identityProtection/riskyServicePrincipals`
@@ -789,7 +824,7 @@ same way: `available: false`, `Ok` never `Err`.
   start, cap)` is the ONE over-cap predicate, shared by the audit advisory and the Credentials-tab markers
   (expiry-state filtering stays with the caller: expired secrets keep their single Expired signal), so the
   two surfaces can never name different secrets for one app. `None` is "no verdict", never "compliant".
-  Application rows only — a service principal carries no local secrets, and the join starts from
+  Application rows only — it judges the registration's own secrets, and the join starts from
   `app.password_credentials`.
 - **Recommendation-only.** The audit emits one per-app recommendation line when a cap is knowable — no
   issue marker, no finding key, no score, no `groups.rs` entry; the 365-day Rule 7 floor is untouched and
@@ -928,7 +963,8 @@ foreign-tenant (OIDC/multi-tenant) enterprise apps, managed identities, orphaned
   audit's classifier and the one Rule 13 reads for an AllPrincipals scope, so an admitted row always
   names the scope that admitted it; `User.Read`, a Selected scope or a scope one user consented to
   never admits. The fourth is a grant-expiry tag that has passed or can't be read (Rule 25), the
-  fifth a privileged directory role held tenant-wide (Rule 27). Each path is a field of
+  fifth a privileged directory role held tenant-wide (Rule 27), the sixth an active credential on
+  the service principal itself (Rule 28). Each path is a field of
   `SpAdmission` (tags come from the index row). Requiring one of them is the noise
   filter (grantless first-party Microsoft SPs vanish); disabled SPs stay in (Rule 4). The risky
   admission path is deliberate: a compromised managed identity or foreign SP often holds no
@@ -951,7 +987,8 @@ foreign-tenant (OIDC/multi-tenant) enterprise apps, managed identities, orphaned
 - **Applicable rules only**: permission risk (1 & 2), admin consent (3), disabled SP (4),
   mailbox/SharePoint advisories (11, 12), high-risk delegated (13), plus the sign-in post-pass.
   Credential rules (5–9) and manifest rules (10, 14–18, downgrades) are deliberately absent —
-  those objects live in the app's home tenant. No **RBAC** verdict is resolved, **on purpose**: a
+  they judge the app registration, in its home tenant. Credentials on the service principal itself
+  are visible here and are Rule 28's. No **RBAC** verdict is resolved, **on purpose**: a
   held mail value here IS an un-stripped org-wide Entra grant, so the reconciliation would force
   `OrgWide` regardless of any RBAC probe — skipping it scores identically without the 1–5s Exchange
   probe per SP. (A properly scoped principal no longer holds the grant and drops out of the

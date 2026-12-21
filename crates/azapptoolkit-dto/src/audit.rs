@@ -443,6 +443,12 @@ pub enum AuditCoverageGap {
     /// "unavailable" instead, never this gap: see
     /// [`AuditRunResult::directory_roles_unavailable`].
     DirectoryRoles,
+    /// The tenant-wide read of the credentials added directly to service
+    /// principals failed, or stopped at its row cap. Rule 28 then judged only
+    /// the rows it got: a second way to sign in may be hidden, and a service
+    /// principal holding nothing else is not listed. Any failure is this gap,
+    /// a refusal included: the sign-in scope always covers the read.
+    ServicePrincipalCredentials,
     /// A gap recorded by a newer build than the one reading it back.
     #[serde(other)]
     Other,
@@ -514,6 +520,11 @@ impl AuditCoverageGap {
                  Graph was throttling, failing or unreachable), so this run could not see which \
                  applications hold an admin role. One that is a Global Administrator may look \
                  clean here or be missing. Re-run to include them."
+            }
+            AuditCoverageGap::ServicePrincipalCredentials => {
+                "Not every service principal could be checked for credentials added directly to \
+                 it (the read failed, or the tenant has more service principals than one run \
+                 reads), so a hidden secret or certificate may be missing here."
             }
             AuditCoverageGap::Other => {
                 "Part of this run's tenant-wide analysis could not be completed."
@@ -603,6 +614,7 @@ mod tests {
             AuditCoverageGap::SignInActivity,
             AuditCoverageGap::ConditionalAccess,
             AuditCoverageGap::DirectoryRoles,
+            AuditCoverageGap::ServicePrincipalCredentials,
             AuditCoverageGap::Other,
         ] {
             let json = serde_json::to_string(&gap).expect("serialize");

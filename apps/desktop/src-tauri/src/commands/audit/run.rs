@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{AppHandle, Manager, State};
 
-use azapptoolkit_core::audit::{AuditItem, UsageUnknownReason, families_for_permission};
+use azapptoolkit_core::audit::{
+    AuditItem, UsageUnknownReason, direct_sp_credentials, families_for_permission,
+};
 use azapptoolkit_core::cache::CacheKind;
 use azapptoolkit_graph::client::AppListQuery;
 use jiff::Timestamp;
@@ -26,7 +28,8 @@ use super::prefetch::{
     prefetch_app_management_policy, prefetch_conditional_access, prefetch_credential_activity,
     prefetch_directory_roles, prefetch_graph_app_roles, prefetch_graph_usage,
     prefetch_legacy_access_policies, prefetch_office365_role_grants,
-    prefetch_risky_service_principals, prefetch_sign_in_activity, prefetch_sp_index,
+    prefetch_risky_service_principals, prefetch_sign_in_activity, prefetch_sp_credentials,
+    prefetch_sp_index,
 };
 use super::score::{
     SpAdmission, apply_grant_expiries_with, apply_graph_usage, combine_granted_roles,
@@ -113,18 +116,18 @@ pub async fn run_audit(
         },
     );
 
-    // These ten tenant-wide reads are INDEPENDENT — every join between them
+    // These tenant-wide reads are INDEPENDENT — every join between them
     // (`RunSps::new`, `derive_orgwide_mail_scopes`, `sp_audit_candidates`) is
-    // synchronous and runs below, after all ten land.
+    // synchronous and runs below, after they all land.
     // Awaiting them serially made a large tenant wait out eight full page-walks
     // before the progress bar left 0/N; overlapped, that is one wait instead of
-    // the sum. Nine of the ten are best-effort (they swallow errors and
+    // the sum. All but one are best-effort (they swallow errors and
     // return empty), so overlapping changes no failure semantics, and the
     // `ThrottleGuard` attached above plus the transport's Retry-After handling
     // already absorb the extra concurrent 429 pressure.
     //
     // Keep this a `join!`, not a `try_join!`: only the app listing is fallible,
-    // and short-circuiting it would abandon the other nine mid-flight.
+    // and short-circuiting it would abandon the others mid-flight.
     let (
         apps,
         sp_index,
@@ -138,6 +141,7 @@ pub async fn run_audit(
         legacy_policies,
         conditional_access,
         directory_roles,
+        sp_credentials,
     ) = futures_util::join!(
         client.list_applications_all(
             // `$expand=owners` brings owner ids inline so the ownership audit
@@ -220,6 +224,10 @@ pub async fn run_audit(
         // also admit a grantless SP to phase 2). Unreadable leaves them
         // unknown; only a transient failure is a gap.
         prefetch_directory_roles(&client),
+        // ONE tenant-wide read of the credentials on service principals
+        // themselves → Rule 28, which also admits a grantless SP to phase 2.
+        // Any failure is a gap.
+        prefetch_sp_credentials(&client),
     );
 
     // The audit is the one caller that CANNOT swallow truncation: it caches its
@@ -236,6 +244,7 @@ pub async fn run_audit(
     let (legacy_policies, legacy_read_failed) = legacy_policies;
     let (ca_available, ca_policies, ca_gap) = conditional_access;
     let (directory_roles, roles_gap) = directory_roles;
+    let (sp_credentials, sp_credentials_gap) = sp_credentials;
     let directory_roles_unavailable = directory_roles_refused(directory_roles.as_ref(), roles_gap);
     // Third way a run can be partial, alongside `cancelled` and `truncated`:
     // the scan reached every app, but with part of the analysis switched off
@@ -254,6 +263,7 @@ pub async fn run_audit(
         sign_in_gap,
         ca_gap,
         roles_gap,
+        sp_credentials_gap,
     ]
     .into_iter()
     .flatten()
@@ -276,9 +286,10 @@ pub async fn run_audit(
     // `sp_audit_candidates` for each admission path.
     let local_app_ids: HashSet<String> = apps.iter().map(|a| a.app_id.clone()).collect();
     // One clock for every expiry judgement in the run (Rule 25's admission,
-    // the SP-only scoring and the post-pass), so a run that crosses UTC
-    // midnight gives one answer.
+    // Rule 28's, the SP-only scoring and the post-pass), so a run that crosses
+    // UTC midnight gives one answer.
     let now = Timestamp::now();
+    let direct_sp_credentials = Arc::new(direct_sp_credentials(&sp_credentials, now));
     let sp_candidates = sp_audit_candidates(
         &sp_index,
         &local_app_ids,
@@ -287,6 +298,7 @@ pub async fn run_audit(
             delegated_scopes: delegated_scopes_by_client.clone(),
             risky: risky.clone(),
             directory_roles: directory_roles.clone(),
+            direct_credentials: direct_sp_credentials.clone(),
         },
         now,
     );
@@ -353,6 +365,7 @@ pub async fn run_audit(
         ca_available,
         ca_policies,
         directory_roles,
+        direct_sp_credentials,
     });
     let mut items: Vec<AuditItem> = Vec::with_capacity(total);
     // A dead session makes every remaining app fail identically, so the run must

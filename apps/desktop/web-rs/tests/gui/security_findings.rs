@@ -448,6 +448,38 @@ async fn a_tenant_wide_admin_role_is_an_advisory_finding() {
     );
 }
 
+/// Rule 28: a credential on the service principal is named on its row, with
+/// advice and no Fix, for an app registered here and for a vendor's.
+#[wasm_bindgen_test]
+async fn a_credential_on_the_service_principal_is_an_advisory_finding() {
+    ts::reset();
+    let mut run = cached_run();
+    let line = format!(
+        "{} secret \"backdoor\" (expires 2027-01-01)",
+        issue::DIRECT_SP_CREDENTIALS
+    );
+    let paired = fixtures::audit_item("Paired App", RiskLevel::Medium, std::slice::from_ref(&line));
+    let mut vendor = fixtures::audit_item("Vendor App", RiskLevel::Medium, &[line]);
+    vendor.principal_kind = AuditPrincipalKind::ServicePrincipal;
+    run.items.extend([paired, vendor]);
+    run.total_apps = run.items.len();
+    ts::mock_ok("get_cached_audit", &run);
+    let m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("Credentials on the service principal")).await;
+    m.session
+        .tenant_ui
+        .audit_expanded_group
+        .set(Some("direct_sp_credentials".to_string()));
+    ts::wait_for(|| ts::body_contains("secret \"backdoor\"")).await;
+    let group = ts::query(".finding-group__body")
+        .and_then(|el| el.text_content())
+        .unwrap_or_default();
+    for app in ["Paired App", "Vendor App"] {
+        assert!(group.contains(app), "{group}");
+    }
+    assert!(!group.contains("Remove 1"), "advice only: {group}");
+}
+
 /// A sign-in report that failed transiently is a coverage gap, not a consent
 /// gap: the strip lists it and the unused-detection note says to re-run —
 /// never to grant a consent that is already in place. A missing consent keeps
@@ -1367,7 +1399,7 @@ async fn unscopable_group_renders_checklist() {
     );
     assert!(
         !detail.contains("Credentials"),
-        "a vendor row's credentials live in its home tenant: {detail}"
+        "a vendor row's app registration is in its home tenant: {detail}"
     );
 }
 

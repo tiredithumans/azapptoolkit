@@ -91,6 +91,9 @@ pub fn finding_issue_marker(finding: &str) -> Option<fn(&str) -> bool> {
         // finding, not folded into `high_risk_perms`: a role is assigned and
         // removed elsewhere, and its holder may hold no permission at all.
         "privileged_directory_roles" => |x| x.starts_with(issue::PRIVILEGED_DIRECTORY_ROLES),
+        // Rule 28 — active credentials on the service principal itself. Not
+        // `expired` / `unused_credential`: those judge the registration's.
+        "direct_sp_credentials" => |x| x.starts_with(issue::DIRECT_SP_CREDENTIALS),
         "scoped_sites" => |x| x.starts_with(issue::SCOPED_SHAREPOINT),
         // Rule 21 — Microsoft's own disable flag. Its own group (not folded
         // into the credential or exposure findings): the flag is about the
@@ -317,6 +320,10 @@ mod tests {
                 ),
                 "privileged_directory_roles",
             ),
+            (
+                format!("{} secret \"x\" (no expiry)", issue::DIRECT_SP_CREDENTIALS),
+                "direct_sp_credentials",
+            ),
         ];
         let marker_findings = [
             "high_risk_perms",
@@ -341,6 +348,7 @@ mod tests {
             "orgwide_directory_write",
             "scoped_directory_write",
             "privileged_directory_roles",
+            "direct_sp_credentials",
         ];
         for (text, expect) in &cases {
             let item = with_issue(text.clone());

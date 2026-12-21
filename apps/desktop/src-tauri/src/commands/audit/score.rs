@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use azapptoolkit_core::audit::{
-    AppPermissions, AuditItem, CredentialActivity, CredentialLifetime, GrantExpiry, GrantUsage,
-    HeldDirectoryRole, RemediationKind, ResourcePermission, SpAuditInput,
-    apply_service_principal_risk, expiries_in, expiry_has_passed, families_for_permission,
-    grant_usage, is_expired, is_risky_delegated_scope, score_application, score_service_principal,
-    secret_lifetime_advisory, tenant_wide_privileged_roles, unused_app_advisory,
-    unused_credential_advisory,
+    AppPermissions, AuditItem, CredentialActivity, CredentialLifetime, DirectSpCredential,
+    GrantExpiry, GrantUsage, HeldDirectoryRole, RemediationKind, ResourcePermission, SpAuditInput,
+    apply_direct_sp_credentials, apply_service_principal_risk, expiries_in, expiry_has_passed,
+    families_for_permission, grant_usage, is_expired, is_risky_delegated_scope, score_application,
+    score_service_principal, secret_lifetime_advisory, tenant_wide_privileged_roles,
+    unused_app_advisory, unused_credential_advisory,
 };
 use azapptoolkit_core::conditional_access::{
     LockIneligible, NetworkLock, lock_ineligibility_for_app, lock_ineligibility_for_sp,
@@ -234,6 +234,8 @@ pub(crate) fn score_sp_only(
         item.sp_risk_level = Some(level.to_string());
         apply_service_principal_risk(&mut item);
     }
+    // Rule 28: credentials on the service principal itself.
+    apply_direct_sp_credentials(&mut item, ctx.direct_credentials_for(&sp.id));
     apply_network_locks(
         &mut item,
         ctx,
@@ -476,6 +478,8 @@ pub(crate) struct SpAdmission {
     /// Directory roles held, by lower-cased object id; `None` = unreadable,
     /// which admits nobody (the run says it could not look).
     pub(crate) directory_roles: Option<Arc<HashMap<String, Vec<HeldDirectoryRole>>>>,
+    /// Service principals with an active credential of their own (Rule 28).
+    pub(crate) direct_credentials: Arc<HashMap<String, Vec<DirectSpCredential>>>,
 }
 
 /// The SP-only scoring candidates: service principals whose `appId` has no
@@ -484,10 +488,10 @@ pub(crate) struct SpAdmission {
 /// phase) AND that hold at least one application-permission grant, OR a
 /// high-risk delegated scope consented for every user, OR are flagged risky by
 /// Identity Protection, OR hold a privileged directory role across the whole
-/// tenant, OR carry a grant-expiry tag that has passed or can't be
-/// read. That requirement is the noise filter: it drops the hundreds of
-/// grantless first-party Microsoft SPs every tenant carries. Disabled SPs stay
-/// in (Rule 4 flags them).
+/// tenant, OR have an active credential of their own, OR carry a grant-expiry
+/// tag that has passed or can't be read. That requirement is the noise filter:
+/// it drops the hundreds of grantless first-party Microsoft SPs every tenant
+/// carries. Disabled SPs stay in (Rule 4 flags them).
 ///
 /// "Holds a grant" spans every resource the run reads ([`combine_granted_roles`]):
 /// Microsoft Graph, Office 365 Exchange Online and Office 365 SharePoint
@@ -514,7 +518,9 @@ pub(crate) struct SpAdmission {
 ///
 /// So is a directory role: a service principal that is a Global Administrator
 /// needs no grant at all to control the tenant. It admits on
-/// [`tenant_wide_privileged_roles`], the classifier Rule 27 scores with.
+/// [`tenant_wide_privileged_roles`], the classifier Rule 27 scores with. And a
+/// credential added to the SP itself is how access is kept quietly, on a
+/// Microsoft-owned app as much as any other, so it admits on its own (Rule 28).
 pub(crate) fn sp_audit_candidates(
     sp_index: &[ServicePrincipal],
     local_app_ids: &HashSet<String>,
@@ -539,6 +545,7 @@ pub(crate) fn sp_audit_candidates(
                     .as_ref()
                     .and_then(|by_sp| by_sp.get(&sp.id.to_ascii_lowercase()))
                     .is_some_and(|held| !tenant_wide_privileged_roles(held).is_empty())
+                || admission.direct_credentials.contains_key(&sp.id)
                 // Rule 25 fires on the tag alone: a vendor whose only
                 // expiring grant is on an API the matrices don't cover still
                 // gets a row.
@@ -789,6 +796,11 @@ pub(crate) async fn score_one(
         apply_service_principal_risk(&mut item);
     }
     let sp_object_id = sp.as_ref().map(|s| s.id.as_str());
+    // Rule 28: credentials on the app's service principal, which its
+    // registration's own credential list (Rules 5-9) doesn't include.
+    if let Some(id) = sp_object_id {
+        apply_direct_sp_credentials(&mut item, ctx.direct_credentials_for(id));
+    }
     apply_network_locks(
         &mut item,
         ctx,
@@ -821,8 +833,9 @@ pub(crate) async fn score_one(
                 .push(azapptoolkit_core::audit::disable_sign_in_remediation());
         }
     }
-    // Per-credential last-used advisory (SP-only rows are skipped: a
-    // service principal carries no local credentials to judge). Only
+    // Per-credential last-used advisory. Application credentials only: the
+    // report joins on the registration's key ids, and a credential on the
+    // service principal is a finding whether or not it is used (Rule 28). Only
     // still-valid credentials are considered — an expired one is the
     // expired-credential finding's job — and only ones the report actually
     // tracks can flag: everything without a report row resolves to `Unknown`

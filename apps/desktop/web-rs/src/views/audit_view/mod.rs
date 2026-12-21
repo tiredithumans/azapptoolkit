@@ -394,8 +394,9 @@ pub fn AuditAppsPane() -> impl IntoView {
                                             i.application_name,
                                         );
                                         // SP-only rows can't join the bulk selection (the
-                                        // bulk commands target app registrations) and have
-                                        // no local credentials to report a status for.
+                                        // bulk commands target app registrations), and the
+                                        // status is about a registration's credentials
+                                        // (Rule 28 reports the principal's own).
                                         let is_app_reg = i.principal_kind
                                             == AuditPrincipalKind::Application;
                                         view! {
@@ -443,7 +444,7 @@ pub fn AuditAppsPane() -> impl IntoView {
                                                         view! {
                                                             <span
                                                                 class="muted"
-                                                                title="Credentials live on the application in its home tenant"
+                                                                title="This status covers an app registration's credentials, and this principal has none in this tenant"
                                                             >
                                                                 "—"
                                                             </span>
