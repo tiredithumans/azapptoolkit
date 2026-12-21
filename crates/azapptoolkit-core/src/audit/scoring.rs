@@ -639,12 +639,25 @@ fn rule_privileged_directory_roles(perms: &AppPermissions) -> RuleContribution {
         issue::PRIVILEGED_DIRECTORY_ROLES,
         named.join(", ")
     ));
-    c.recommendations.push(
-        "Check why this application holds an admin role. Remove it in the Microsoft Entra admin \
-         center (Roles & admins) if it isn't needed; otherwise replace it with the narrowest \
-         application permission, or limit it to an administrative unit"
-            .to_string(),
-    );
+    const ADVICE: &str = "Check why this application holds an admin role. Remove it in the \
+                          Microsoft Entra admin center (Roles & admins) if it isn't needed; \
+                          otherwise replace it with the narrowest application permission";
+    // Only the roles Microsoft lets an admin unit limit. A service principal
+    // can use one there only if it can also read the directory (same page).
+    let limitable: Vec<&str> = held
+        .iter()
+        .filter(|r| r.fits_admin_unit)
+        .map(|r| r.name)
+        .collect();
+    c.recommendations.push(if limitable.is_empty() {
+        ADVICE.to_string()
+    } else {
+        format!(
+            "{ADVICE}. {} can be limited to an administrative unit instead, as long as the \
+             application can also read the directory",
+            limitable.join(", ")
+        )
+    });
     c
 }
 

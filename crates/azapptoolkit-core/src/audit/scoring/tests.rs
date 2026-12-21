@@ -3442,6 +3442,59 @@ fn the_tier_zero_roles_are_pinned() {
     );
 }
 
+/// Most of these roles can't be limited to an administrative unit, so the
+/// advice may suggest one only for those Microsoft lists as assignable there
+/// ("Assign Microsoft Entra roles", `manage-roles-portal`), by name.
+#[test]
+fn an_admin_unit_is_suggested_only_for_a_role_that_fits_one() {
+    let fits: Vec<&str> = PRIVILEGED_DIRECTORY_ROLES
+        .iter()
+        .filter(|r| r.fits_admin_unit)
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(
+        fits,
+        [
+            "Privileged Authentication Administrator",
+            "Authentication Administrator",
+            "Cloud Device Administrator",
+            "Helpdesk Administrator",
+            "Password Administrator",
+            "User Administrator",
+        ]
+    );
+    for role in PRIVILEGED_DIRECTORY_ROLES {
+        for item in scored_with_roles(Some(vec![tenant_role(role.template_id)])) {
+            let advice = item
+                .recommendations
+                .iter()
+                .find(|r| r.contains("holds an admin role"))
+                .unwrap_or_else(|| panic!("no advice for {}", role.name));
+            assert_eq!(
+                advice.contains(&format!("{} can be limited", role.name)),
+                fits.contains(&role.name),
+                "{advice}"
+            );
+            assert_eq!(
+                advice.contains("administrative unit"),
+                fits.contains(&role.name),
+                "{advice}"
+            );
+        }
+    }
+    // Held together, only the one that fits is named.
+    use crate::scoping::admin_unit::GLOBAL_ADMIN_ROLE_TEMPLATE_ID;
+    let [item, _] = scored_with_roles(Some(vec![
+        tenant_role(GLOBAL_ADMIN_ROLE_TEMPLATE_ID),
+        tenant_role(USER_ADMIN_ROLE),
+    ]));
+    let advice = item.recommendations.last().expect("advice");
+    assert!(
+        advice.contains(". User Administrator can be limited to an administrative unit"),
+        "{advice}"
+    );
+}
+
 /// Points add up per role, and a role listed twice counts once.
 #[test]
 fn privileged_roles_add_up_and_are_named_by_tier() {

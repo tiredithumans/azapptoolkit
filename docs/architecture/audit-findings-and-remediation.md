@@ -668,7 +668,10 @@ Rule 26, on both row kinds, and one of them admits an SP-only row by itself.
   the strip, the Home card and every export carry `DIRECTORY_ROLES_UNREAD`. The Home card then never
   says "the tenant looks healthy". A transient failure is `AuditCoverageGap::DirectoryRoles`.
 - **Advice only.** Removing a role somebody assigned on purpose is admin-judged; Open lands on the
-  Permissions tab, whose Directory roles section lists them.
+  Permissions tab, whose Directory roles section lists them. The advice suggests an administrative
+  unit only for a role
+  [Microsoft lets one limit](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/manage-roles-portal)
+  (`fits_admin_unit`: 6 of the 35, one of them tier 0).
 
 ## Credentials on the service principal (Rule 28)
 

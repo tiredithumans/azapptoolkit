@@ -43,6 +43,18 @@ pub struct PrivilegedDirectoryRole {
     pub template_id: &'static str,
     pub name: &'static str,
     pub tier: PrivilegedRoleTier,
+    /// Microsoft lets it be assigned over one administrative unit instead of
+    /// the whole tenant ("Roles that can be assigned with administrative unit
+    /// scope",
+    /// <https://learn.microsoft.com/entra/identity/role-based-access-control/manage-roles-portal>).
+    pub fits_admin_unit: bool,
+}
+
+impl PrivilegedDirectoryRole {
+    const fn fits_admin_unit(mut self) -> Self {
+        self.fits_admin_unit = true;
+        self
+    }
 }
 
 const fn role(
@@ -54,6 +66,7 @@ const fn role(
         template_id,
         name,
         tier,
+        fits_admin_unit: false,
     }
 }
 
@@ -92,7 +105,8 @@ pub const PRIVILEGED_DIRECTORY_ROLES: &[PrivilegedDirectoryRole] = &[
         "7be44c8a-adaf-4e2a-84d6-ab2649e08a13",
         "Privileged Authentication Administrator",
         TierZero,
-    ),
+    )
+    .fits_admin_unit(),
     // Both add a credential to any application: `Application.ReadWrite.All`.
     role(
         "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3",
@@ -175,7 +189,8 @@ pub const PRIVILEGED_DIRECTORY_ROLES: &[PrivilegedDirectoryRole] = &[
         "c4e39bd9-1100-46d3-8c65-fb160da0071f",
         "Authentication Administrator",
         Write,
-    ),
+    )
+    .fits_admin_unit(),
     role(
         "25a516ed-2fa0-40ea-a2d0-12923a21473a",
         "Authentication Extensibility Administrator",
@@ -195,7 +210,8 @@ pub const PRIVILEGED_DIRECTORY_ROLES: &[PrivilegedDirectoryRole] = &[
         "7698a772-787b-4ac8-901f-60d6b08affd2",
         "Cloud Device Administrator",
         Write,
-    ),
+    )
+    .fits_admin_unit(),
     role(
         "9360feb5-f418-4baa-8175-e2a00bac4301",
         "Directory Writers",
@@ -210,7 +226,8 @@ pub const PRIVILEGED_DIRECTORY_ROLES: &[PrivilegedDirectoryRole] = &[
         "729827e3-9c14-49f7-bb1b-9608f156bbb8",
         "Helpdesk Administrator",
         Write,
-    ),
+    )
+    .fits_admin_unit(),
     role(
         "45d8d3c5-c802-45c6-b32a-1d70b5e1e86e",
         "Identity Governance Administrator",
@@ -230,7 +247,8 @@ pub const PRIVILEGED_DIRECTORY_ROLES: &[PrivilegedDirectoryRole] = &[
         "966707d0-3269-4727-9be2-8c3a10f19b9d",
         "Password Administrator",
         Write,
-    ),
+    )
+    .fits_admin_unit(),
     role(
         "5f2222b1-57c3-48ba-8ad5-d4759f1fde6f",
         "Security Operator",
@@ -245,7 +263,8 @@ pub const PRIVILEGED_DIRECTORY_ROLES: &[PrivilegedDirectoryRole] = &[
         "fe930be7-5e62-47db-91af-98c3a49a38b1",
         "User Administrator",
         Write,
-    ),
+    )
+    .fits_admin_unit(),
     role(
         "1fe13547-53f6-408d-ac04-7f8eed167b38",
         "AI Reader",
