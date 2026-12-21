@@ -93,6 +93,16 @@ fn read(file: &Path) -> String {
         .join("\n")
 }
 
+/// The byte index just past the `"` that ends the string whose text starts at
+/// `from`.
+fn matching_quote(bytes: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i < bytes.len() && bytes[i] != b'"' {
+        i += if bytes[i] == b'\\' { 2 } else { 1 };
+    }
+    i + 1
+}
+
 /// The byte index just past the `close` that matches the `open` before `from`,
 /// skipping string literals.
 fn matching(src: &str, from: usize, open: u8, close: u8) -> usize {
@@ -101,10 +111,8 @@ fn matching(src: &str, from: usize, open: u8, close: u8) -> usize {
     while i < bytes.len() && depth > 0 {
         match bytes[i] {
             b'"' => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
+                i = matching_quote(bytes, i + 1);
+                continue;
             }
             b if b == open => depth += 1,
             b if b == close => depth -= 1,
@@ -254,33 +262,91 @@ fn app_sources() -> Vec<(String, String)> {
         .collect()
 }
 
-/// The `[start, end)` ranges of the arguments of every `.mint(…)` call.
+/// The `[start, end)` range of the call made by every `.mint(…)`: its last
+/// argument. The handlers before it run after the reply, so a call in one of
+/// them is a second one that nothing holds a view for.
 fn mint_ranges(src: &str) -> Vec<(usize, usize)> {
     src.match_indices(".mint(")
         .map(|(at, call)| {
             let start = at + call.len();
-            (start, matching(src, start, b'(', b')'))
+            let end = matching(src, start, b'(', b')') - 1;
+            (last_argument(src, start, end), end)
         })
         .collect()
 }
 
-/// `(line, inside a mint)` of every call of `binding` in `src`, by its bare name
-/// or any module path.
-fn calls(src: &str, binding: &str) -> Vec<(usize, bool)> {
-    let minted = mint_ranges(src);
-    src.match_indices(binding)
+/// Where the last of the comma-separated arguments in `src[start..end]` begins,
+/// skipping what is nested and a trailing comma.
+fn last_argument(src: &str, start: usize, end: usize) -> usize {
+    let bytes = src.as_bytes();
+    let (mut i, mut last) = (start, start);
+    while i < end {
+        i = match bytes[i] {
+            b'"' => matching_quote(bytes, i + 1),
+            b'(' => matching(src, i + 1, b'(', b')'),
+            b'{' => matching(src, i + 1, b'{', b'}'),
+            b'[' => matching(src, i + 1, b'[', b']'),
+            b',' => {
+                if !src[i + 1..end].trim().is_empty() {
+                    last = i + 1;
+                }
+                i + 1
+            }
+            _ => i + 1,
+        };
+    }
+    last
+}
+
+/// The `[start, end)` ranges of every `use …;`.
+fn use_ranges(src: &str) -> Vec<(usize, usize)> {
+    src.match_indices("use ")
         .filter(|(at, _)| {
-            let word_start = !src[..*at]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_');
-            word_start && src[at + binding.len()..].starts_with('(')
+            let line = src[..*at].rfind('\n').map_or(0, |n| n + 1);
+            let before = src[line..*at].trim();
+            before.is_empty() || (before.starts_with("pub") && !before.contains(['=', ';']))
         })
-        .map(|(at, _)| {
-            (
-                src[..at].matches('\n').count() + 1,
-                minted.iter().any(|(s, e)| (*s..*e).contains(&at)),
-            )
+        .map(|(at, _)| (at, at + src[at..].find(';').unwrap_or(src.len() - at)))
+        .collect()
+}
+
+/// How a minting function's name is used at one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// Called in the last argument of a `.mint(…)`.
+    Minted,
+    /// Called anywhere else.
+    Unheld,
+    /// Not called by its name: passed or stored as a value, or renamed on
+    /// import. The scan cannot see where such a call ends up.
+    Hidden,
+}
+
+/// `(line, use)` of every mention of `binding` in `src`, by its bare name or any
+/// module path. A plain import is no use.
+fn uses(src: &str, binding: &str) -> Vec<(usize, Use)> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let minted = mint_ranges(src);
+    let imports = use_ranges(src);
+    let within = |ranges: &[(usize, usize)], at| ranges.iter().any(|(s, e)| (*s..*e).contains(&at));
+    src.match_indices(binding)
+        .filter_map(|(at, _)| {
+            let after = &src[at + binding.len()..];
+            if src[..at].ends_with(is_word) || after.starts_with(is_word) {
+                return None;
+            }
+            let found = if after.trim_start().starts_with("as ") {
+                Use::Hidden
+            } else if within(&imports, at) {
+                return None;
+            } else if !after.starts_with('(') {
+                Use::Hidden
+            } else if within(&minted, at) {
+                Use::Minted
+            } else {
+                Use::Unheld
+            };
+            Some((src[..at].matches('\n').count() + 1, found))
         })
         .collect()
 }
@@ -302,11 +368,13 @@ fn a_call_that_returns_a_one_time_value_goes_through_mint() {
             continue;
         }
         for (rel, src) in &sources {
-            for (line, inside) in calls(src, binding) {
-                if inside {
-                    minted += 1;
-                } else {
-                    offenders.push(format!("src/{rel}:{line}: `{binding}(`"));
+            for (line, found) in uses(src, binding) {
+                match found {
+                    Use::Minted => minted += 1,
+                    Use::Unheld => offenders.push(format!("src/{rel}:{line}: `{binding}(`")),
+                    Use::Hidden => offenders.push(format!(
+                        "src/{rel}:{line}: `{binding}` not called by its name"
+                    )),
                 }
             }
         }
@@ -315,7 +383,8 @@ fn a_call_that_returns_a_one_time_value_goes_through_mint() {
         offenders.is_empty(),
         "these calls return a secret Entra shows once, outside `OneTimeValue::mint`: a reload or \
          a close while one runs loses the value and leaves the credential live. Create it through \
-         `hooks::one_time::use_one_time_value`, or say in NOT_ONE_TIME why nothing is lost:\n{}",
+         `hooks::one_time::use_one_time_value`, called by its own name in the last argument of \
+         `mint`, or say in NOT_ONE_TIME why nothing is lost:\n{}",
         offenders.join("\n")
     );
     assert!(
@@ -329,9 +398,16 @@ fn a_call_that_returns_a_one_time_value_goes_through_mint() {
 /// first secret: the create dialog closes on success and would drop the value.
 #[test]
 fn no_view_asks_a_plain_create_for_a_secret() {
+    const ASKS: &str = "initial_secret_display_name";
+    // A renamed field would leave nothing to find, and the exemption unguarded.
+    let dto = read(&web_root().join("../../../crates/azapptoolkit-dto/src/applications.rs"));
+    assert!(
+        words(&dto).any(|w| w == ASKS),
+        "the create DTO no longer has `{ASKS}`; name the field that asks for a first secret here"
+    );
     let askers: Vec<String> = app_sources()
         .into_iter()
-        .filter(|(_, src)| words(src).any(|w| w == "initial_secret_display_name"))
+        .filter(|(_, src)| words(src).any(|w| w == ASKS))
         .map(|(rel, _)| format!("src/{rel}"))
         .collect();
     assert!(
@@ -353,6 +429,44 @@ fn the_scanner_reads_the_shapes_the_tree_uses() {
             ("C".to_string(), " y: T }".to_string()),
         ]
     );
-    let src = "secret.mint(\n    Minted::client_secret(\"a)\", app),\n    move |t| async move { api::add_password(&t).await },\n);\ncmd.run(ok, |t| api::add_password(&t));\nre_add_password(1);";
-    assert_eq!(calls(src, "add_password"), [(3, true), (5, false)]);
+}
+
+/// The ways round the rule that a scan for `name(` inside `mint(` missed.
+#[test]
+fn the_scanner_sees_through_the_ways_round_mint() {
+    let found = |src: &str| -> Vec<Use> {
+        uses(src, "add_password")
+            .into_iter()
+            .map(|(_, found)| found)
+            .collect()
+    };
+    let minted = "secret.mint(\n    Minted::client_secret(\"a),\", app),\n    move |c| secret.show(c),\n    secret.fail_into(error),\n    move |t| async move { api::add_password(&t, &[1, 2]).await },\n);";
+    assert_eq!(uses(minted, "add_password"), [(5, Use::Minted)]);
+    // The last argument with no trailing comma, and two mints in a row.
+    let short = "s.mint(m, ok, err, |t| add_password(&t));";
+    assert_eq!(found(&short.repeat(2)), [Use::Minted, Use::Minted]);
+
+    // A plain runner, and a second call from inside mint's own handlers.
+    assert_eq!(found("cmd.run(ok, |t| add_password(&t));"), [Use::Unheld]);
+    assert_eq!(
+        found("s.mint(m, move |c| { spawn(add_password(&c)); }, err, |t| add_password(&t));"),
+        [Use::Unheld, Use::Minted]
+    );
+    assert_eq!(
+        found("s.mint(m, ok, |e| retry(add_password(&e)), |t| add_password(&t));"),
+        [Use::Unheld, Use::Minted]
+    );
+
+    // Handed on as a value, or under another name.
+    assert_eq!(found("let create = api::add_password;"), [Use::Hidden]);
+    assert_eq!(found("cmd.run(ok, api::add_password);"), [Use::Hidden]);
+    assert_eq!(found("use api::add_password as create;"), [Use::Hidden]);
+    assert_eq!(
+        found("pub use api::{\n    list,\n    add_password as create,\n};"),
+        [Use::Hidden]
+    );
+
+    // An import under its own name is no use, nor is a longer word.
+    assert_eq!(found("use api::{\n    add_password,\n    list,\n};"), []);
+    assert_eq!(found("re_add_password(1); add_password_policy(2);"), []);
 }
