@@ -34,9 +34,10 @@ jobs:
   # Detect whether anything that affects a build/test/lint actually changed.
   # Docs-only changes (Markdown, docs/, LICENSE, .claude/) set code=false, EXCEPT
   # the files a repo_invariants test reads via `include_str!` (AGENTS.md,
-  # CHANGELOG.md, README.md, docs/architecture/caching-and-search.md and
-  # .claude/hooks/), which count as code — a change to one can break `just test`
-  # (pinned by docs_only_ci_detector_runs_the_tests_that_pin_docs). Every required
+  # CHANGELOG.md, README.md, docs/architecture/caching-and-search.md,
+  # docs/operator-rbac/OPERATOR-ROLES.md and .claude/hooks/), which count as code
+  # — a change to one can break `just test` (pinned by
+  # docs_only_ci_detector_runs_the_tests_that_pin_docs). Every required
   # status check must still report on code=false (a path-filtered *workflow*
   # would instead leave required checks pending forever and block the merge), so
   # the downstream jobs skip in one of two ways:
@@ -83,7 +84,7 @@ jobs:
                 if [ -z "$f" ]; then continue; fi
                 case "$f" in
                   # Pinned by a repo_invariants test (include_str!): a change can break `just test`.
-                  AGENTS.md|CHANGELOG.md|README.md|docs/architecture/caching-and-search.md|.claude/hooks/*) code=true ;;
+                  AGENTS.md|CHANGELOG.md|README.md|docs/architecture/caching-and-search.md|docs/operator-rbac/OPERATOR-ROLES.md|.claude/hooks/*) code=true ;;
                   *.md|docs/*|LICENSE|LICENSE.*|.claude/*) : ;;  # docs / non-build
                   *) code=true ;;                               # anything else → build
                 esac

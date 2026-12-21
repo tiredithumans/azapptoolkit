@@ -29,7 +29,8 @@
 //!   keys, return types, and the single door to the IPC bridge
 //! - [`logging`] — tracing macros set their target with `target:`, not a field
 //! - [`release`] — version identity, CHANGELOG format, mirrored lint block, the
-//!   update gate, the Linux glibc floor and the NSIS install mode
+//!   update gate, the Linux glibc floor, the NSIS install mode, and the scopes
+//!   the docs tell an admin to approve
 //! - [`trust`] — every path that mints an authentication trust validates it,
 //!   every signing-certificate mint bounds its lifetime, and every id a client
 //!   splices into a request path is shape-checked

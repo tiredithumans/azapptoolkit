@@ -814,6 +814,192 @@ fn the_linux_release_leg_is_pinned_to_its_glibc_floor() {
     );
 }
 
+/// Every permission the auth crate's scope catalog names, or what in it cannot
+/// be read.
+///
+/// Read: each string literal whose last `/` segment is shaped like a permission
+/// (words joined by dots), and the members of each `*_SCOPES` constant the
+/// catalog uses. Refused, so that a scope is not missed quietly: a
+/// `graph_scopes` argument that is neither a list of literals nor such a
+/// constant, such a constant that is not a list of literals, and a `format!`
+/// outside the three functions that put a resource in front of a name.
+fn catalog_scopes(
+    catalog: &str,
+    constants: &str,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    const BUILDERS: [&str; 3] = [
+        "graph_scopes",
+        "default_exchange_scopes",
+        "resource_default_scopes",
+    ];
+    fn permissions(code: &str) -> impl Iterator<Item = String> {
+        let word = |part: &str| {
+            !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        };
+        code.split('"')
+            .skip(1)
+            .step_by(2)
+            .filter_map(|literal| literal.rsplit('/').next())
+            .filter(move |name| name.contains('.') && name.split('.').all(word))
+            .map(str::to_string)
+    }
+    /// The list opening at the start of `code`, if it holds only literals.
+    fn literal_list(code: &str) -> Option<&str> {
+        let (list, _) = code.strip_prefix("&[")?.split_once(']')?;
+        list.split('"')
+            .step_by(2)
+            .all(|between| between.chars().all(|c| c.is_whitespace() || c == ','))
+            .then_some(list)
+    }
+    let without_comments =
+        |src: &str| super::sources::code_lines(src).fold(String::new(), |out, l| out + l + "\n");
+    let catalog = without_comments(&super::sources::strip_tests(catalog));
+    let constants = without_comments(constants);
+
+    let mut scopes: std::collections::BTreeSet<String> = permissions(&catalog).collect();
+    let named: std::collections::BTreeSet<&str> = catalog
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| word.ends_with("_SCOPES"))
+        .collect();
+    for name in &named {
+        let list = constants
+            .split_once(&format!("const {name}: &[&str] = "))
+            .and_then(|(_, value)| literal_list(value))
+            .ok_or(format!("{name} is not a list of literals in constants.rs"))?;
+        scopes.extend(permissions(list));
+    }
+    for (at, call) in catalog.match_indices("graph_scopes(") {
+        if catalog[..at].ends_with("fn ") {
+            continue;
+        }
+        let argument = catalog[at + call.len()..].trim_start();
+        let word = argument.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+        if literal_list(argument).is_none() && !word.take(1).any(|w| named.contains(w)) {
+            let argument = argument.lines().next().unwrap_or_default();
+            return Err(format!("graph_scopes is called with `{argument}`"));
+        }
+    }
+    let in_builders: usize = super::sources::functions_in(&catalog)
+        .iter()
+        .filter(|f| BUILDERS.contains(&f.name.as_str()))
+        .map(|f| f.body.matches("format!(").count())
+        .sum();
+    if catalog.matches("format!(").count() != in_builders {
+        return Err(format!("a `format!` outside {BUILDERS:?}"));
+    }
+    Ok(scopes)
+}
+
+/// [`catalog_scopes`] reads the forms the catalog uses, and refuses the ones
+/// that would hide a scope from it.
+#[test]
+fn the_scope_scan_refuses_what_it_cannot_read() {
+    const BUILDER: &str = r#"
+fn graph_scopes(&self, permissions: &[&str]) -> Vec<String> {
+    permissions.iter().map(|s| format!("{resource}/{s}")).collect()
+}
+"#;
+    let constants = r#"
+pub const READ_SCOPES: &[&str] = &["Directory.Read.All"];
+pub const OPAQUE_SCOPES: &[&str] = &[DIRECTORY_READ];
+"#;
+    let scan = |body: &str| {
+        catalog_scopes(
+            &format!("{BUILDER}\npub fn feature(&self) -> Vec<String> {{\n    {body}\n}}\n"),
+            constants,
+        )
+        .map(|scopes| scopes.into_iter().collect::<Vec<_>>())
+    };
+    for (body, scope) in [
+        (
+            r#"self.graph_scopes(&["User-Mail.Read.All"])"#,
+            "User-Mail.Read.All",
+        ),
+        ("self.graph_scopes(READ_SCOPES)", "Directory.Read.All"),
+        (
+            r#"vec!["https://graph.microsoft.com/Sites.Read.All".to_string()]"#,
+            "Sites.Read.All",
+        ),
+    ] {
+        assert_eq!(scan(body), Ok(vec![scope.to_string()]), "{body}");
+    }
+    for hidden in [
+        r#"vec![format!("{resource}/{}", self.extra())]"#,
+        "self.graph_scopes(&[SITES_READ])",
+        r#"self.graph_scopes(&["Sites.Read.All", SITES_READ])"#,
+        "self.graph_scopes(&extra)",
+        "self.graph_scopes(OPAQUE_SCOPES)",
+        "self.graph_scopes(UNKNOWN_SCOPES)",
+    ] {
+        assert!(scan(hidden).is_err(), "{hidden}: {:?}", scan(hidden));
+    }
+}
+
+/// The README's Permissions table and OPERATOR-ROLES.md's scope list are what
+/// an admin reads before approving the app. Three scopes shipped without a row,
+/// among them `RoleManagement.ReadWrite.Directory`, which can assign any Entra
+/// role. Every scope [`catalog_scopes`] finds in the auth crate's catalog must
+/// be in both, so a new one there fails here until they say what it is for. The
+/// `.default` audiences (Key Vault, Azure, Log Analytics) are asked for from
+/// other files and are not checked.
+#[test]
+fn the_docs_an_admin_approves_from_name_every_scope_in_the_catalog() {
+    let scopes = catalog_scopes(
+        include_str!("../../../../../crates/azapptoolkit-auth/src/service/scopes.rs"),
+        include_str!("../../../../../crates/azapptoolkit-core/src/constants.rs"),
+    )
+    .unwrap_or_else(|why| panic!("scopes.rs builds a scope set this test cannot read: {why}"));
+    assert!(
+        scopes.len() >= 15
+            && ["Directory.Read.All", "Exchange.Manage"]
+                .iter()
+                .all(|s| scopes.contains(*s)),
+        "the scan no longer sees the catalog: {scopes:?}"
+    );
+
+    let readme = include_str!("../../../../../README.md");
+    let table = readme
+        .split_once("\n### Permissions\n")
+        .and_then(|(_, rest)| rest.split_once("\n### "))
+        .expect("README.md has a Permissions section")
+        .0;
+    let requested: Vec<&str> = table
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .filter_map(|row| row.split('|').nth(2))
+        .collect();
+    let undocumented: Vec<&String> = scopes
+        .iter()
+        .filter(|scope| {
+            let scope = format!("`{scope}`");
+            !requested.iter().any(|cell| cell.contains(&scope))
+        })
+        .collect();
+    assert!(
+        undocumented.is_empty(),
+        "README.md's Permissions table has no row for {undocumented:?}: an admin approves the app \
+         from it, so say what each is for"
+    );
+
+    let roles = include_str!("../../../../../docs/operator-rbac/OPERATOR-ROLES.md");
+    let consented = roles
+        .split_once("**Delegated OAuth scopes still required**")
+        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .expect("OPERATOR-ROLES.md lists the delegated scopes")
+        .0;
+    let unlisted: Vec<&String> = scopes
+        .iter()
+        // Exchange's is written with its resource in front.
+        .filter(|scope| {
+            !consented.contains(&format!("`{scope}`")) && !consented.contains(&format!("/{scope}`"))
+        })
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "OPERATOR-ROLES.md's list of delegated OAuth scopes lacks {unlisted:?}"
+    );
+}
+
 /// Tauri's default NSIS `installMode` is `currentUser`: per-user, no prompt, no
 /// admin rights — what the README and release body promise, and what keeps the
 /// passive `/P /UPDATE` relaunch UAC-free. Parsed, not string-matched:
