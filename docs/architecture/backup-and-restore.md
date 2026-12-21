@@ -545,7 +545,9 @@ the role remapped by `map_assignee_role_id` — the default-access role passes
 through, a custom role is matched by `value` on the new SP), and **group
 memberships** (each group remapped by display name). Foreign/gallery apps and
 paired apps that weren't restored become `ManualItem` runbook entries
-(re-consent / re-instantiate from the gallery). Custom app-role *definitions*
+(re-consent / re-instantiate from the gallery). So does an app whose service
+principal is missing here; its item says the backup had none only when that is
+so, and otherwise that creating it failed. Custom app-role *definitions*
 aren't restored, so an assignment to an unmatched custom role is reported, not
 applied. The backup captures this detail in its batched Pass 2
 (`backup_enterprise_chunk`, above).

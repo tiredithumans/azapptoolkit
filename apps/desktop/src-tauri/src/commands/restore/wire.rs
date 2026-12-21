@@ -168,6 +168,7 @@ pub(super) async fn wire_application(
         taken_at,
         source_tenant_id,
         dest_tenant_id,
+        ..
     } = *ctx;
     let app = &c.backup;
     let held = source_disabled.holds(&app.source_app_id);

@@ -868,6 +868,7 @@ fn pass_ctx<'a>(
     PassCtx {
         client,
         session,
+        apps: &[],
         app_id_remap,
         cloud: CloudEnvironment::Commercial,
         taken_at: "2026-01-01T00:00:00Z".parse().unwrap(),
@@ -4990,6 +4991,60 @@ async fn a_source_disabled_app_with_no_recorded_service_principal_gets_one_disab
             "{how}: the plan counts what Pass 4 did"
         );
     }
+}
+
+/// An enterprise app with no service principal here says why: "the app had
+/// none in the backup" only when that is so, never when Pass 1 tried to create
+/// one and could not.
+#[tokio::test]
+async fn a_service_principal_that_could_not_be_created_is_not_called_absent() {
+    let server = MockServer::start().await;
+    mount_create(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/servicePrincipals"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    mount_fallback(&server).await;
+    let client = graph_over(&server, false);
+    let mut backup = plain_apps(&[(SRC_A, "App A"), (SRC_B, "App B"), (SRC_C, "App C")]);
+    // App A's entry records one, App B's is only listed as disabled, and
+    // App C has none.
+    backup.app_registrations[0].has_service_principal = true;
+    backup.enterprise_apps = [(SRC_A, "App A"), (SRC_B, "App B"), (SRC_C, "App C")]
+        .map(|(src, name)| EnterpriseAppBackup {
+            source_app_id: src.into(),
+            display_name: name.into(),
+            account_enabled: Some(src != SRC_B),
+            ..Default::default()
+        })
+        .to_vec();
+
+    let (report, _) = restore(&client, &backup, never_cancelled(), &[]).await;
+
+    assert!(report.enterprise_apps.is_empty(), "{report:?}");
+    let reasons = |name: &str| -> Vec<&str> {
+        report
+            .manual_items
+            .iter()
+            .filter(|m| m.display_name == name && m.reason.contains("ervice principal"))
+            .map(|m| m.reason.as_str())
+            .collect()
+    };
+    for name in ["App A", "App B"] {
+        let told = reasons(name);
+        assert!(
+            told.iter()
+                .any(|r| r.contains("could not create its service principal"))
+                && !told.iter().any(|r| r.contains("had none in the backup")),
+            "{name}: {told:?}"
+        );
+    }
+    let told = reasons("App C");
+    assert!(
+        told.len() == 1 && told[0].contains("had none in the backup"),
+        "App C: {told:?}"
+    );
 }
 
 /// The finding: a cancel while Pass 2 issues a source-disabled app's secret

@@ -10,6 +10,7 @@ use crate::dto::backup::{
 };
 use crate::state::CancelToken;
 
+use super::adoption::needs_service_principal;
 use super::plan::app_approval;
 use super::principals::{PrincipalMemo, owner_label, resolve_principal};
 use super::sign_in::SourceDisabled;
@@ -67,11 +68,22 @@ pub(super) async fn restore_enterprise_app(
     // The SP is created alongside its app registration in Pass 1.
     let sp = match client.get_service_principal_by_app_id(&new_app_id).await {
         Ok(Some(sp)) => sp,
+        // "Had none in the backup" is true only of an app Pass 1 creates none
+        // for. For any other it tried.
         Ok(None) => {
+            let tried = ctx.apps.iter().any(|a| {
+                a.source_app_id == ent.source_app_id && needs_service_principal(a, source_disabled)
+            });
+            let reason = if tried {
+                "This restore could not create its service principal, or it is not visible yet, so \
+                 its settings, role assignments and group memberships were not re-applied. Run \
+                 the restore again with the same backup to finish it."
+            } else {
+                "Service principal was not created (the app had none in the backup)."
+            };
             report.manual_items.push(ManualItem {
                 display_name: ent.display_name.clone(),
-                reason: "Service principal was not created (the app had none in the backup)."
-                    .into(),
+                reason: reason.into(),
             });
             return;
         }

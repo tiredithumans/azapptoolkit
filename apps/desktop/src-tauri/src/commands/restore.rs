@@ -88,7 +88,9 @@ use crate::commands::applications::invalidate_app_lists;
 use crate::commands::dispatch::SessionDead;
 use crate::commands::progress::{ProgressSink, emit_progress};
 use crate::dto::UiError;
-use crate::dto::backup::{RestoreApproval, RestorePlan, RestoreReport, TenantBackup};
+use crate::dto::backup::{
+    AppRegistrationBackup, RestoreApproval, RestorePlan, RestoreReport, TenantBackup,
+};
 use crate::dto::bulk::BulkProgress;
 use crate::state::{AppState, CancelToken};
 
@@ -234,6 +236,8 @@ struct PassCtx<'a> {
     client: &'a GraphClient,
     /// The run's one dead-session latch; every failure is noted through it.
     session: &'a SessionDead,
+    /// The backup's app registrations, restored or not.
+    apps: &'a [AppRegistrationBackup],
     /// `source_app_id → new app id`, final once Pass 1 ends.
     app_id_remap: &'a HashMap<String, String>,
     cloud: CloudEnvironment,
@@ -318,6 +322,7 @@ async fn run_restore(
     let ctx = PassCtx {
         client,
         session: &session,
+        apps: &backup.app_registrations,
         app_id_remap: &app_id_remap,
         cloud,
         taken_at: backup.created_at,
