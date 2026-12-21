@@ -1000,6 +1000,11 @@ poll it, emit `bulk-progress` (no `in_flight_cap`), and degrade to a per-app `er
 aborting; each per-app core busts its own cache (or the command busts once after the loop). The
 scope targets (mailbox groups / site URLs + role) are **uniform across the selection**.
 
+The two scoping commands build their rows through `bulk::scoped_outcome`: a core that answered `Ok`
+with warnings did not confine the app as asked, so its row carries them under
+`SCOPED_WITH_WARNINGS`. The bulk bar counts those rows as "not fully scoped", apart from the scoped
+apps and the failures, and its "Select only the N …" button names both kinds it selects.
+
 ## SP-only principals in the audit (no local application)
 
 The audit run has **two phases**. Phase 1 scores every `/applications` entry

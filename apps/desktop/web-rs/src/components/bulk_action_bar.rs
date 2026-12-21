@@ -107,6 +107,39 @@ fn failures_of<T: BulkRow>(outcomes: &[T], label_for: impl Fn(&str) -> String) -
         .collect()
 }
 
+/// How many of `rows` failed outright, and how many are apps a scoping run
+/// changed without confining them as asked ([`bulk::SCOPED_WITH_WARNINGS`]).
+/// Both need the operator, so both are listed and re-selectable, but calling
+/// the second kind failed denied the access that did land.
+fn row_counts(rows: &[BulkFailure]) -> (usize, usize) {
+    let partly = rows
+        .iter()
+        .filter(|f| f.code.as_deref() == Some(bulk::SCOPED_WITH_WARNINGS))
+        .count();
+    (rows.len() - partly, partly)
+}
+
+/// The title over the listed rows.
+fn rows_title(rows: &[BulkFailure]) -> String {
+    let items = |n| count_noun(n, "item", "items");
+    match row_counts(rows) {
+        (failed, 0) => format!("{} failed:", items(failed)),
+        (0, partly) => format!("{} not fully scoped:", items(partly)),
+        (failed, partly) => format!("{} failed, {partly} not fully scoped:", items(failed)),
+    }
+}
+
+/// The label of the button that narrows the selection to `rows`: it names every
+/// kind of row it selects.
+fn narrow_label(rows: &[BulkFailure]) -> String {
+    let n = rows.len();
+    match row_counts(rows) {
+        (_, 0) => format!("Select only the {n} failed"),
+        (0, _) => format!("Select only the {n} not fully scoped"),
+        _ => format!("Select only the {n} failed or not fully scoped"),
+    }
+}
+
 /// The first failure that means the session died rather than the item failing.
 /// The backend already stops the run on one of these, so at most the tail of the
 /// selection is unprocessed — the UI's job is to offer re-auth instead of
@@ -728,8 +761,8 @@ pub fn BulkActionBar(
     ///
     /// The bar writes to it twice: a Delete drops the ids the backend confirmed
     /// gone (only those — a cancelled run's untouched tail stays checked), and
-    /// "Select only the N failed" narrows it to the failures so the operator can
-    /// re-run without rebuilding the set by hand.
+    /// "Select only the N failed" narrows it to the listed rows so the operator
+    /// can re-run without rebuilding the set by hand.
     selection: RwSignal<HashSet<String>>,
     /// The actions to offer, in display order. Reactive so the audit can derive
     /// it from the active finding filter; static hosts pass a constant.
@@ -1057,15 +1090,20 @@ pub fn BulkActionBar(
                             // instruction while re-checking six rows out of two
                             // hundred is manual work. Absent only when the run's
                             // failures carry no ids to select (the Create flow).
-                            let retry: Vec<String> = fs
+                            let retry_rows: Vec<BulkFailure> = fs
+                                .iter()
+                                .filter(|f| f.object_id.is_some())
+                                .cloned()
+                                .collect();
+                            let retry: Vec<String> = retry_rows
                                 .iter()
                                 .filter_map(|f| f.object_id.clone())
                                 .collect();
-                            let retry_n = retry.len();
+                            let label = narrow_label(&retry_rows);
                             view! {
                                 <div class="bulk-failures">
                                     <span class="ui-text bulk-failures__title">
-                                        {format!("{} failed:", count_noun(fs.len(), "item", "items"))}
+                                        {rows_title(&fs)}
                                     </span>
                                     <ul class="bulk-failures__list">
                                         {fs
@@ -1081,7 +1119,7 @@ pub fn BulkActionBar(
                                             })
                                             .collect_view()}
                                     </ul>
-                                    {(retry_n > 0)
+                                    {(!retry.is_empty())
                                         .then(|| {
                                             view! {
                                                 <div class="actions-row">
@@ -1093,7 +1131,7 @@ pub fn BulkActionBar(
                                                             selection.set(retry.iter().cloned().collect())
                                                         })
                                                     >
-                                                        {format!("Select only the {retry_n} failed")}
+                                                        {label}
                                                     </Button>
                                                 </div>
                                             }
@@ -1517,15 +1555,23 @@ fn parse_redundant(
     )
 }
 
+/// Counts the apps confined as asked, the ones the run changed or tried
+/// without confining them (their row says what is left), and the failures.
+/// "Not fully scoped" rather than "changed": with every site mistyped, nothing
+/// on the app may have changed.
 fn parse_scope(noun: &str, r: bulk::BulkScopeResult, label_for: impl Fn(&str) -> String) -> Parsed {
     let fails = failures_of(&r.outcomes, label_for);
     let reached = r.outcomes.len();
     let scoped = reached - fails.len();
+    let (failed, partly) = row_counts(&fails);
+    let partly_note = match partly {
+        0 => String::new(),
+        n => format!("; {n} not fully scoped"),
+    };
     Parsed::new(
         format!(
-            "Scoped {noun} access on {}; {} failed{}.",
+            "Scoped {noun} access on {}{partly_note}; {failed} failed{}.",
             count_noun(scoped, "app", "apps"),
-            fails.len(),
             cancelled_suffix(r.cancelled)
         ),
         fails,
@@ -2323,6 +2369,54 @@ mod tests {
             "a completed run must not claim it was cancelled: {summary}"
         );
         assert_eq!(p.reached, Some(3));
+    }
+
+    /// An app confined to one of two groups is neither scoped as asked nor a
+    /// failure, and the title and the button name what they list and select.
+    #[test]
+    fn an_app_not_fully_scoped_is_counted_apart_from_the_failures() {
+        let partly = || Some(err(bulk::SCOPED_WITH_WARNINGS));
+        for (outcomes, summary, title, button) in [
+            (
+                vec![
+                    scope_outcome("a", None),
+                    scope_outcome("b", partly()),
+                    scope_outcome("c", partly()),
+                    scope_outcome("d", Some(err("forbidden"))),
+                ],
+                "Scoped mailbox access on 1 app; 2 not fully scoped; 1 failed.",
+                "1 item failed, 2 not fully scoped:",
+                "Select only the 3 failed or not fully scoped",
+            ),
+            (
+                vec![scope_outcome("a", partly()), scope_outcome("b", partly())],
+                "Scoped mailbox access on 0 apps; 2 not fully scoped; 0 failed.",
+                "2 items not fully scoped:",
+                "Select only the 2 not fully scoped",
+            ),
+            (
+                vec![
+                    scope_outcome("a", None),
+                    scope_outcome("b", Some(err("forbidden"))),
+                ],
+                "Scoped mailbox access on 1 app; 1 failed.",
+                "1 item failed:",
+                "Select only the 1 failed",
+            ),
+        ] {
+            let p = parse_scope(
+                "mailbox",
+                bulk::BulkScopeResult {
+                    outcomes,
+                    cancelled: false,
+                },
+                upper,
+            );
+            assert_eq!(p.summary, summary);
+            assert_eq!(rows_title(&p.failures), title);
+            assert_eq!(narrow_label(&p.failures), button);
+            assert!(!p.is_clean(p.reached.unwrap()), "{summary}");
+        }
     }
 
     #[test]

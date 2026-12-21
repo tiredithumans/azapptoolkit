@@ -19,11 +19,13 @@ use azapptoolkit_core::models::DirectoryObject;
 use azapptoolkit_dto::audit::{AuditCoverageGap, AuditRunResult, DIRECTORY_ROLES_UNREAD};
 use azapptoolkit_dto::bulk::{
     BulkAddOwnerResult, BulkDeleteFailure, BulkDeleteResult, BulkDisableOutcome,
-    BulkDisableSignInResult, BulkOwnerOutcome,
+    BulkDisableSignInResult, BulkError, BulkOwnerOutcome, BulkScopeOutcome, BulkScopeResult,
+    SCOPED_WITH_WARNINGS,
 };
 use azapptoolkit_dto::exchange::{AapItemStatus, AapMigrationItem, AapMigrationReport};
 use azapptoolkit_dto::remediation::RemediationOutcome;
-use azapptoolkit_web_rs::state::SecurityTab;
+use azapptoolkit_web_rs::components::bulk_action_bar::{BulkAction, BulkActionBar};
+use azapptoolkit_web_rs::state::{SecurityTab, use_session};
 use azapptoolkit_web_rs::test_support::{self as ts, fixtures};
 use azapptoolkit_web_rs::views::security_view::SecurityView;
 
@@ -1075,6 +1077,70 @@ async fn bulk_delete_fires_only_after_the_exact_keyword() {
     ts::wait_for(|| ts::body_contains("1 item failed:")).await;
     assert!(ts::body_contains("Insufficient privileges"));
     assert!(ts::body_contains("Deleted 0 apps; 1 failed."));
+}
+
+/// A bulk scoping run counts three kinds of app apart: scoped, not fully scoped
+/// (one of two groups mistyped, or a grant that still reaches every mailbox)
+/// and failed. The rows say why, and the button that narrows the selection
+/// names and selects both kinds that need another look.
+#[wasm_bindgen_test]
+async fn a_bulk_scope_counts_the_apps_not_fully_scoped_apart() {
+    ts::reset();
+    let outcome = |id: &str, error: Option<(&str, &str)>| BulkScopeOutcome {
+        object_id: id.into(),
+        error: error.map(|(code, message)| BulkError {
+            code: code.into(),
+            message: message.into(),
+            retryable: false,
+        }),
+    };
+    ts::mock_ok(
+        "bulk_scope_mailbox_access",
+        &BulkScopeResult {
+            outcomes: vec![
+                outcome("a", None),
+                outcome("b", None),
+                outcome(
+                    "c",
+                    Some((SCOPED_WITH_WARNINGS, "group 'Sales' not found in Exchange")),
+                ),
+                outcome("d", Some(("forbidden", "Not an Exchange admin"))),
+            ],
+            cancelled: false,
+        },
+    );
+    let m = ts::mount_view(|| {
+        let selection = use_session().tenant_ui.selected_audit_ids;
+        selection.set(["a", "b", "c", "d"].map(String::from).into());
+        view! {
+            <BulkActionBar
+                selection=selection
+                actions=Signal::derive(|| vec![BulkAction::ScopeMailbox])
+            />
+        }
+    });
+    // The bar disarms itself in its first effect; a click before that is lost.
+    ts::tick().await;
+    ts::wait_for(|| ts::has_button_labelled("Scope mailbox access")).await;
+    ts::click_button_labelled("Scope mailbox access");
+    ts::wait_for(|| ts::query(".bulk-action-bar__confirm textarea").is_some()).await;
+    ts::set_textarea_value(".bulk-action-bar__confirm textarea", "Finance\nSales");
+    let confirm = || ts::button_labelled_in(".bulk-action-bar__confirm", "Scope mailbox").unwrap();
+    ts::wait_for(|| !confirm().has_attribute("disabled")).await;
+    confirm().click();
+
+    ts::wait_for(|| {
+        ts::body_contains("Scoped mailbox access on 2 apps; 1 not fully scoped; 1 failed.")
+    })
+    .await;
+    assert!(ts::body_contains("1 item failed, 1 not fully scoped:"));
+    assert!(ts::body_contains("group 'Sales' not found in Exchange"));
+    assert!(ts::body_contains("Not an Exchange admin"));
+
+    ts::click_button_labelled("Select only the 2 failed or not fully scoped");
+    ts::wait_for(|| ts::body_contains("2 selected")).await;
+    let selected = m.session.tenant_ui.selected_audit_ids.get_untracked();
+    assert_eq!(selected, ["c", "d"].map(String::from).into());
 }
 
 /// The legacy-policy migration Fix is plan-first: opening it must run a **dry

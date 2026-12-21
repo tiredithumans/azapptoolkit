@@ -40,9 +40,8 @@ use crate::dto::bulk::{
     BulkDisableSignInResult, BulkError, BulkGrantOutcome, BulkGrantResult, BulkOwnerOutcome,
     BulkProgress, BulkRemoveExpiredResult, BulkRemoveRedundantOutcome, BulkRemoveRedundantResult,
     BulkRestoreOutcome, BulkRestoreResult, BulkScopeOutcome, BulkScopeResult, BulkStageCertOutcome,
-    BulkStageCertResult, INTERRUPTED, LOST_TASK,
+    BulkStageCertResult, INTERRUPTED, LOST_TASK, SCOPED_WITH_WARNINGS,
 };
-use crate::dto::exchange::ExchangeAccessResult;
 use crate::dto::permissions::PermissionKind;
 use crate::state::{AppState, CancelToken};
 
@@ -1165,20 +1164,18 @@ pub async fn bulk_remove_redundant_permissions(
     })
 }
 
-/// One app's row from a bulk mailbox-scoping run. A grant that came back with
-/// warnings is not a scoped app (`error: None`): they are where the core says
-/// the app still reaches every mailbox, or that a group was not applied. The
-/// single-app dialogs hold such a result on screen and keep the Fix; here the
-/// row carries the warnings and stays in the list to act on.
-fn mailbox_scope_outcome(
-    object_id: String,
-    result: Result<ExchangeAccessResult, UiError>,
-) -> BulkScopeOutcome {
+/// One app's row from a bulk scoping run, from the warnings its core returned.
+/// Both cores answer `Ok` with warnings when the app is not confined as asked:
+/// it still reaches every mailbox or site, or a group or site was not applied.
+/// The single-app dialogs hold such a result on screen and keep the Fix; here
+/// the row carries the warnings under [`SCOPED_WITH_WARNINGS`], so the run
+/// never lists the app as scoped (`error: None`).
+fn scoped_outcome(object_id: String, result: Result<Vec<String>, UiError>) -> BulkScopeOutcome {
     let error = match result {
-        Ok(r) if r.warnings.is_empty() => None,
-        Ok(r) => Some(BulkError {
-            code: "scoped_with_warnings".into(),
-            message: format!("Scoping ran with problems: {}", r.warnings.join(" ")),
+        Ok(warnings) if warnings.is_empty() => None,
+        Ok(warnings) => Some(BulkError {
+            code: SCOPED_WITH_WARNINGS.into(),
+            message: format!("Scoping ran with problems: {}", warnings.join(" ")),
             retryable: false,
         }),
         Err(err) => Some(BulkError::from(err)),
@@ -1189,12 +1186,12 @@ fn mailbox_scope_outcome(
 /// Confines each selected app's org-wide mailbox permissions to the supplied
 /// `groups` via Exchange RBAC, reusing the shared scoping core
 /// ([`exchange::grant_exchange_mailbox_access`]) with `permissions: None` so
-/// **every** mail permission the app holds is scoped (the bulk semantic — one
+/// **every** mail permission the app declares is scoped (the bulk semantic — one
 /// uniform group set across the whole selection). Grant-before-strip keeps each
 /// app reachable; the core busts caches per app. Sequential + cancel-aware;
 /// degrades to a per-app `error` (e.g. the signed-in user isn't an Exchange
-/// admin, or the app still reaches every mailbox: [`mailbox_scope_outcome`])
-/// instead of aborting the run.
+/// admin, or the app is not confined as asked: [`scoped_outcome`]) instead of
+/// aborting the run.
 #[tauri::command]
 pub async fn bulk_scope_mailbox_access(
     app_handle: AppHandle,
@@ -1224,7 +1221,7 @@ pub async fn bulk_scope_mailbox_access(
                     true,
                 )
                 .await;
-                mailbox_scope_outcome(object_id, result)
+                scoped_outcome(object_id, result.map(|r| r.warnings))
             }
         },
     )
@@ -1241,7 +1238,8 @@ pub async fn bulk_scope_mailbox_access(
 /// single-app remediation ([`remediation::remediate_scope_sharepoint_access`])
 /// so the SP resolution, grant-before-strip, and cache busting match the
 /// one-click fix. Sequential + cancel-aware; per-app `error` on failure (e.g.
-/// `consent_required` when the SharePoint scope isn't consented).
+/// `consent_required` when the SharePoint scope isn't consented) and when the
+/// app still reaches every site or a site was not granted ([`scoped_outcome`]).
 #[tauri::command]
 pub async fn bulk_scope_sharepoint_access(
     app_handle: AppHandle,
@@ -1264,17 +1262,15 @@ pub async fn bulk_scope_sharepoint_access(
             let site_urls = site_urls.clone();
             let role = role.clone();
             async move {
-                let error = super::remediation::remediate_scope_sharepoint_access(
+                let result = super::remediation::remediate_scope_sharepoint_access(
                     state,
                     tenant_id,
                     object_id.clone(),
                     site_urls,
                     role,
                 )
-                .await
-                .err()
-                .map(BulkError::from);
-                BulkScopeOutcome { object_id, error }
+                .await;
+                scoped_outcome(object_id, result.map(|r| r.warnings))
             }
         },
     )
@@ -1922,63 +1918,67 @@ mod tests {
         }
     }
 
-    /// A mailbox-scoping run lists an app as scoped only when the grant came
-    /// back without warnings: one that still reaches every mailbox carries the
-    /// reason, and doesn't stop the run.
+    /// A scoping run lists an app as scoped only when its core came back
+    /// without warnings: one that still reaches every mailbox or site carries
+    /// the reason, and doesn't stop the run.
     #[test]
-    fn a_mailbox_scoping_that_is_not_effective_is_never_a_scoped_row() {
-        let granted = |warnings: &[&str]| {
-            Ok(ExchangeAccessResult {
-                app_id: "app-1".into(),
-                service_principal_object_id: None,
-                scope_name: "app_scope_app-1".into(),
-                scope_filter: String::new(),
-                groups: Vec::new(),
-                roles_assigned: Vec::new(),
-                roles_skipped: Vec::new(),
-                removed_entra_grants: Vec::new(),
-                warnings: warnings.iter().map(|w| w.to_string()).collect(),
-            })
-        };
-        let clean = mailbox_scope_outcome("a".into(), granted(&[]));
+    fn a_scoping_that_is_not_effective_is_never_a_scoped_row() {
+        let clean = scoped_outcome("a".into(), Ok(Vec::new()));
         assert_eq!(clean.object_id, "a");
         assert!(clean.error.is_none());
 
-        let warned = mailbox_scope_outcome(
+        let warned = scoped_outcome(
             "b".into(),
-            granted(&["Scoping is NOT effective: x.", "group 'y' not found"]),
+            Ok(vec![
+                "Scoping is NOT effective: x.".into(),
+                "group 'y' not found".into(),
+            ]),
         );
         assert!(!warned.session_fatal());
         let error = warned.error.expect("a warned grant is not a scoped app");
-        assert_eq!(error.code, "scoped_with_warnings");
+        assert_eq!(error.code, SCOPED_WITH_WARNINGS);
         assert_eq!(
             error.message,
             "Scoping ran with problems: Scoping is NOT effective: x. group 'y' not found"
         );
 
-        let failed = mailbox_scope_outcome(
+        let failed = scoped_outcome(
             "c".into(),
             Err(UiError::new("refresh_missing", "sign in again", false)),
         );
         assert!(failed.session_fatal(), "a dead session still stops the run");
     }
 
-    /// The command builds its rows through [`mailbox_scope_outcome`]; mapping
-    /// the grant's error alone dropped every warning it returned.
+    /// Both scoping commands build their rows through [`scoped_outcome`];
+    /// mapping the core's error alone dropped every warning it returned, so an
+    /// app whose sites were all mistyped read as scoped.
     #[test]
-    fn the_bulk_mailbox_scope_keeps_the_grants_warnings() {
-        let source = include_str!("bulk.rs");
-        let body = source
-            .split_once("pub async fn bulk_scope_mailbox_access(")
-            .and_then(|(_, rest)| rest.split_once("\n}\n"))
-            .expect("the command")
-            .0;
-        assert!(body.contains("grant_exchange_mailbox_access("));
-        assert!(
-            body.contains("mailbox_scope_outcome(object_id, result)"),
-            "{body}"
-        );
-        assert!(!body.contains(".err()"), "{body}");
+    fn the_bulk_scoping_commands_keep_their_cores_warnings() {
+        // A Windows checkout ends its lines in CRLF, which the split below
+        // would never find.
+        let source = include_str!("bulk.rs").replace("\r\n", "\n");
+        for (command, core) in [
+            (
+                "bulk_scope_mailbox_access",
+                "grant_exchange_mailbox_access(",
+            ),
+            (
+                "bulk_scope_sharepoint_access",
+                "remediate_scope_sharepoint_access(",
+            ),
+        ] {
+            let body = source
+                .split_once(&format!("pub async fn {command}("))
+                .and_then(|(_, rest)| rest.split_once("\n}\n"))
+                .expect(command)
+                .0;
+            assert!(body.contains(core), "{command}: {body}");
+            assert!(
+                body.contains("scoped_outcome(object_id, result.map(|r| r.warnings))"),
+                "{command}: {body}"
+            );
+            assert!(!body.contains(".err()"), "{command}: {body}");
+        }
     }
 
     /// `(done, current_app)` per `bulk-progress` event, in order.

@@ -64,6 +64,13 @@ pub const LOST_TASK: &str = "lost_task";
 /// [`BulkError::code`].
 pub const INTERRUPTED: &str = "interrupted";
 
+/// The code on a bulk scoping row whose core ran but did not confine the app
+/// as asked: it still reaches every mailbox or site, or a group or site was
+/// not applied (the message says which). Not a failure, since some of the
+/// change may be in place, and not a scoped app, so the bulk bar counts it on
+/// its own. Never re-auth-fatal. Carried by [`BulkError::code`].
+pub const SCOPED_WITH_WARNINGS: &str = "scoped_with_warnings";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BulkProgress {
     pub done: usize,
@@ -315,7 +322,8 @@ pub struct BulkRemoveRedundantResult {
 
 // ---------------- Bulk scope access (Exchange mailbox / SharePoint) ----------
 
-/// One app's outcome from a bulk scoping run. `error: None` = scoped OK.
+/// One app's outcome from a bulk scoping run. `error: None` = scoped OK;
+/// [`SCOPED_WITH_WARNINGS`] = it ran, but the app is not confined as asked.
 /// Shared by the mailbox and SharePoint bulk commands (same shape).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BulkScopeOutcome {
