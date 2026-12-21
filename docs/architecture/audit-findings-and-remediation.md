@@ -652,8 +652,12 @@ Rule 26, on both row kinds, and one of them admits an SP-only row by itself.
   [Microsoft Entra built-in roles](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference)
   (template id, name, tier). `tenant_wide_privileged_roles` is the one classifier; admission and
   scoring both call it, so no role can admit a row that then says nothing.
-- **Tiers follow the permissions of the same reach.** Tier 0 = the role's documented actions include
-  what a `TIER0_APP_PERMISSIONS` entry grants; the reason for each is in the table's doc comment.
+- **Tiers follow the permissions of the same reach.** Tier 0 = Microsoft documents that the role can
+  do what a `TIER0_APP_PERMISSIONS` entry grants; the reason for each is in the table's comments.
+  The role page alone is not enough: it gives External Identity Provider Administrator only a
+  federation update, while
+  [Create internalDomainFederation](https://learn.microsoft.com/en-us/graph/api/domain-post-federationconfiguration)
+  lists it as a role that can federate a domain.
   Points add up per role, as they do per permission.
 - **Not scored:** a role outside the table (custom roles included), a role limited to an admin unit
   (Rule 26's) or to one object, and the two kinds the read never returns: roles inherited through a

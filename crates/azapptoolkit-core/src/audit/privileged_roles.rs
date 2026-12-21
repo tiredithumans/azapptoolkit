@@ -59,12 +59,11 @@ const fn role(
 
 use PrivilegedRoleTier::{ReadOnly, TierZero, Write};
 
-/// Every role the page labels privileged. A role is tier 0 when its documented
-/// actions include what a tier-0 permission grants; the comment names it.
+/// Every role the page labels privileged. A role is tier 0 when Microsoft
+/// documents that it can do what a tier-0 permission grants; the comment names
+/// it.
 ///
 /// Kept at [`PrivilegedRoleTier::Write`] on purpose:
-/// - External Identity Provider Administrator can only update a domain's
-///   federation property, so it needs a domain that is already federated.
 /// - Authentication, Helpdesk, Password and User Administrator reset sign-in
 ///   methods of non-administrators and a few minor roles, never a privileged
 ///   administrator's.
@@ -112,10 +111,19 @@ pub const PRIVILEGED_DIRECTORY_ROLES: &[PrivilegedDirectoryRole] = &[
         "Domain Name Administrator",
         TierZero,
     ),
-    // Creates a domain's federation configuration, the same path.
+    // Both create a domain's federation configuration, the same path. The role
+    // page gives External Identity Provider Administrator only the federation
+    // update, but "Create internalDomainFederation"
+    // (`/graph/api/domain-post-federationconfiguration`) lists it beside Domain
+    // Name, Hybrid Identity and Security Administrator.
     role(
         "8ac3fc64-6eca-42ea-9e69-59f4c7b60eb2",
         "Hybrid Identity Administrator",
+        TierZero,
+    ),
+    role(
+        "be2f45a1-457d-42af-a067-6ec1fa63bc45",
+        "External Identity Provider Administrator",
         TierZero,
     ),
     // Creates and deletes Conditional Access policies:
@@ -196,11 +204,6 @@ pub const PRIVILEGED_DIRECTORY_ROLES: &[PrivilegedDirectoryRole] = &[
     role(
         "58f930cc-fcf4-4152-852c-1d7dbf502139",
         "Entra SOC Identity Responder",
-        Write,
-    ),
-    role(
-        "be2f45a1-457d-42af-a067-6ec1fa63bc45",
-        "External Identity Provider Administrator",
         Write,
     ),
     role(

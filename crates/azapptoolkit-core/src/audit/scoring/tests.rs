@@ -3433,6 +3433,7 @@ fn the_tier_zero_roles_are_pinned() {
             "Cloud Application Administrator",
             "Domain Name Administrator",
             "Hybrid Identity Administrator",
+            "External Identity Provider Administrator",
             "Conditional Access Administrator",
             "Security Administrator",
             "Partner Tier1 Support",
