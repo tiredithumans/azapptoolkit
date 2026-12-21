@@ -30,7 +30,7 @@ use crate::commands::exchange::resolve_mail_scopes_audit_cached;
 use crate::dto::UiError;
 
 use super::prefetch::UsagePrefetch;
-use super::{ResourceIndex, ResourceResolver, ScoreCtx};
+use super::{ResourceIndex, ResourceResolver, RiskyPrincipals, ScoreCtx};
 
 /// The org-wide-granted mailbox permissions `score_one` reconciles against a
 /// scoped RBAC verdict: the mail-scopable subset of each SP's granted Graph roles,
@@ -226,9 +226,9 @@ pub(crate) fn score_sp_only(
         service_principal_type: sp.service_principal_type.clone(),
     };
     let mut item = score_service_principal(&input, &perms, now);
-    // Rule 22: join the run's tenant-wide risky-SP map before the unused
+    // Rule 22: join the run's tenant-wide risky-SP report before the unused
     // post-pass so the DisableSignIn dedupe in core sees one Fix per row.
-    if let Some((state, level)) = ctx.risk_for(&sp.id) {
+    if let Some((state, level)) = ctx.risk_for(Some(&sp.id), &sp.app_id) {
         item.sp_risk_state = Some(state.to_string());
         item.sp_risk_level = Some(level.to_string());
         apply_service_principal_risk(&mut item);
@@ -461,7 +461,7 @@ pub(crate) fn apply_network_locks(
 }
 
 /// The run's tenant-wide evidence that admits a service principal to the
-/// SP-only phase, each map keyed by the SP's object id. One struct, so an
+/// SP-only phase. The two maps are keyed by the SP's object id. One struct, so an
 /// admission path is a field here plus a line in [`sp_audit_candidates`].
 #[derive(Debug, Default)]
 pub(crate) struct SpAdmission {
@@ -469,8 +469,9 @@ pub(crate) struct SpAdmission {
     pub(crate) granted_roles: Arc<HashMap<String, Vec<ResourcePermission>>>,
     /// Delegated scopes consented for every user (AllPrincipals grants).
     pub(crate) delegated_scopes: Arc<HashMap<String, Vec<String>>>,
-    /// Principals Identity Protection flags as risky.
-    pub(crate) risky: Arc<HashMap<String, (String, String)>>,
+    /// Principals Identity Protection flags as risky, matched by object id or
+    /// `appId`.
+    pub(crate) risky: Arc<RiskyPrincipals>,
 }
 
 /// The SP-only scoring candidates: service principals whose `appId` has no
@@ -523,7 +524,7 @@ pub(crate) fn sp_audit_candidates(
                     .delegated_scopes
                     .get(&sp.id)
                     .is_some_and(|scopes| scopes.iter().any(|s| is_risky_delegated_scope(s)))
-                || admission.risky.contains_key(&sp.id)
+                || admission.risky.flag_for(Some(&sp.id), &sp.app_id).is_some()
                 // Rule 25 fires on the tag alone: a vendor whose only
                 // expiring grant is on an API the matrices don't cover still
                 // gets a row.
@@ -764,10 +765,11 @@ pub(crate) async fn score_one(
     let now = Timestamp::now();
     let mut item = score_application(app, sp_enabled, &perms, now);
     // Rule 22: the risky-SP report is tenant-wide; join it onto this row by
-    // the SP's object id (the same key the grant matrices use), then let the
-    // core post-pass fold in the +20, the marker and the DisableSignIn fix.
-    // Runs BEFORE the unused post-pass, which must not stack a second Fix.
-    if let Some((state, level)) = sp.as_ref().and_then(|s| ctx.risk_for(&s.id)) {
+    // the SP's object id or the app's `appId` (known even when the SP is not),
+    // then let the core post-pass fold in the +20, the marker and the
+    // DisableSignIn fix. Runs BEFORE the unused post-pass, which must not stack
+    // a second Fix.
+    if let Some((state, level)) = ctx.risk_for(sp.as_ref().map(|s| s.id.as_str()), &app.app_id) {
         item.sp_risk_state = Some(state.to_string());
         item.sp_risk_level = Some(level.to_string());
         apply_service_principal_risk(&mut item);

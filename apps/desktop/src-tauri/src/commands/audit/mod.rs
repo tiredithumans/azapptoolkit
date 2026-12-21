@@ -33,7 +33,8 @@ use azapptoolkit_core::audit::{
 };
 use azapptoolkit_core::cache::Cache;
 use azapptoolkit_core::models::{
-    AppManagementPolicy, ConditionalAccessPolicy, ServicePrincipal, TenantAppManagementPolicy,
+    AppManagementPolicy, ConditionalAccessPolicy, RiskyServicePrincipal, ServicePrincipal,
+    TenantAppManagementPolicy,
 };
 use azapptoolkit_exchange::ExchangeClient;
 use azapptoolkit_graph::GraphClient;
@@ -122,10 +123,9 @@ pub(crate) struct ScoreCtx {
     /// `RiskyServicePrincipals` coverage gap (failed read); it never silently
     /// pretends the check ran.
     pub(crate) risky_available: bool,
-    /// `sp_objectId -> (riskState, riskLevel)` for principals flagged
-    /// `confirmedCompromised`/`atRisk`. Joined onto audit rows by the SP's
-    /// **object** id — the same join key the grant matrices use.
-    pub(crate) risky_by_sp: Arc<HashMap<String, (String, String)>>,
+    /// The principals flagged `confirmedCompromised`/`atRisk`, joined onto
+    /// audit rows through [`ScoreCtx::risk_for`].
+    pub(crate) risky: Arc<RiskyPrincipals>,
     /// Whether the beta `appCredentialSignInActivities` report was readable
     /// for this run (`AuditLog.Read.All` + the **global** cloud only). `false`
     /// skips the unused-credential advisory entirely — and even when `true`,
@@ -196,6 +196,124 @@ impl RunSps {
     }
 }
 
+/// The principals the risky-service-principal report flags, matched to a
+/// principal by the row's `id` (its object id) OR its `appId`, ignoring case.
+///
+/// Two keys because Microsoft never says the row's `id` is the directory object
+/// id, and because an app registration's `appId` is known even when the SP
+/// index failed or stopped at its cap.
+#[derive(Debug, Default)]
+pub(crate) struct RiskyPrincipals {
+    /// Worst first, so of the rows that reach one principal the lowest index is
+    /// the one to report.
+    rows: Vec<RiskyPrincipal>,
+    by_id: HashMap<String, usize>,
+    by_app_id: HashMap<String, usize>,
+}
+
+/// One flagged row. Ids are lower-cased, empty when the report omits them.
+#[derive(Debug)]
+struct RiskyPrincipal {
+    id: String,
+    app_id: String,
+    state: String,
+    level: String,
+}
+
+impl RiskyPrincipal {
+    /// A confirmed compromise outranks "at risk"; within a state the higher
+    /// level wins, and a level Microsoft hides or omits ranks last.
+    fn severity(&self) -> (bool, u8) {
+        let level = match self.level.as_str() {
+            "high" => 3,
+            "medium" => 2,
+            "low" => 1,
+            _ => 0,
+        };
+        (self.state == "confirmedCompromised", level)
+    }
+}
+
+impl RiskyPrincipals {
+    /// Keeps the two risky states. `none`, `confirmedSafe`, `remediated` and
+    /// `dismissed` are not findings.
+    pub(crate) fn new(report: Vec<RiskyServicePrincipal>) -> Self {
+        let key = |id: Option<String>| id.unwrap_or_default().to_ascii_lowercase();
+        let mut rows: Vec<RiskyPrincipal> = report
+            .into_iter()
+            .filter_map(|r| {
+                let state = r
+                    .risk_state
+                    .filter(|s| matches!(s.as_str(), "confirmedCompromised" | "atRisk"))?;
+                Some(RiskyPrincipal {
+                    id: key(r.id),
+                    app_id: key(r.app_id),
+                    state,
+                    level: r.risk_level.unwrap_or_else(|| "unknown".to_string()),
+                })
+            })
+            .collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.severity()));
+        // An empty id is no key: it would match a principal without an `appId`.
+        let index = |id_of: fn(&RiskyPrincipal) -> &str| {
+            let mut by: HashMap<String, usize> = HashMap::new();
+            for (at, r) in rows.iter().enumerate() {
+                if !id_of(r).is_empty() {
+                    by.entry(id_of(r).to_string()).or_insert(at);
+                }
+            }
+            by
+        };
+        let (by_id, by_app_id) = (index(|r| &r.id), index(|r| &r.app_id));
+        Self {
+            rows,
+            by_id,
+            by_app_id,
+        }
+    }
+
+    /// `(riskState, riskLevel)` of the worst row for this principal.
+    /// `sp_object_id` is `None` for an app whose service principal the run has
+    /// not got; its `appId` still matches.
+    pub(crate) fn flag_for(
+        &self,
+        sp_object_id: Option<&str>,
+        app_id: &str,
+    ) -> Option<(&str, &str)> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let by_id = sp_object_id.and_then(|id| self.by_id.get(&id.to_ascii_lowercase()));
+        let by_app_id = self.by_app_id.get(&app_id.to_ascii_lowercase());
+        let row = &self.rows[*by_id.into_iter().chain(by_app_id).min()?];
+        Some((&row.state, &row.level))
+    }
+
+    /// How many flagged rows match none of the run's service principals or app
+    /// registrations, so no audit row can show them.
+    pub(crate) fn unmatched<'a>(
+        &self,
+        sps: &'a [ServicePrincipal],
+        app_ids: impl Iterator<Item = &'a str>,
+    ) -> usize {
+        if self.rows.is_empty() {
+            return 0;
+        }
+        let ids: HashSet<String> = sps.iter().map(|sp| sp.id.to_ascii_lowercase()).collect();
+        let app_ids: HashSet<String> = sps
+            .iter()
+            .map(|sp| sp.app_id.as_str())
+            .chain(app_ids)
+            .filter(|id| !id.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect();
+        self.rows
+            .iter()
+            .filter(|r| !ids.contains(&r.id) && !app_ids.contains(&r.app_id))
+            .count()
+    }
+}
+
 /// The run's app-management policy state. Overrides are indexed by the
 /// `appliesTo` object id — application OR service principal, since a policy
 /// can be assigned to either and credential mirrors ride both.
@@ -217,16 +335,19 @@ impl ScoreCtx {
         }
     }
 
-    /// The Identity Protection risk flag for a service-principal object id.
-    /// `None` when the report was unavailable (Rule 22 must not fire on an
-    /// unchecked assumption) or the principal is absent/unflagged.
-    pub(crate) fn risk_for(&self, sp_object_id: &str) -> Option<(&str, &str)> {
+    /// The Identity Protection risk flag for one principal
+    /// ([`RiskyPrincipals::flag_for`]). `None` when the report was unavailable
+    /// (Rule 22 must not fire on an unchecked assumption) or the principal is
+    /// absent/unflagged.
+    pub(crate) fn risk_for(
+        &self,
+        sp_object_id: Option<&str>,
+        app_id: &str,
+    ) -> Option<(&str, &str)> {
         if !self.risky_available {
             return None;
         }
-        self.risky_by_sp
-            .get(sp_object_id)
-            .map(|(state, level)| (state.as_str(), level.as_str()))
+        self.risky.flag_for(sp_object_id, app_id)
     }
 
     /// Per-credential last-used activity for one of an app's credentials.

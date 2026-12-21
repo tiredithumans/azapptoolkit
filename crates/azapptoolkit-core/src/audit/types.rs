@@ -678,7 +678,8 @@ pub struct AuditItem {
     /// not confuse with [`Self::risk_level`], this app's computed level.
     #[serde(default)]
     pub sp_risk_state: Option<String>,
-    /// The report's `riskLevel` (`low`/`medium`/`high`) for the same flag.
+    /// The report's `riskLevel` (`low`/`medium`/`high`, or `hidden` when
+    /// Microsoft withholds it) for the same flag.
     #[serde(default)]
     pub sp_risk_level: Option<String>,
     /// Rule 24: the held Microsoft Graph application permissions Microsoft

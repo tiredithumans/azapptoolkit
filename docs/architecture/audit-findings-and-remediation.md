@@ -641,11 +641,22 @@ per audit, paged with `$top = MAX_PAGE_SIZE`, each page on `scoped_get_retried` 
 sign-in reports (a 429/5xx/network failure is replayed with `Retry-After` honored, a 403 or 404 is
 terminal, and a first-page 404 is an empty answer). It was the one-shot `scoped_get`, so a single
 throttled page cost the whole run its risky-SP check. Only
-`confirmedCompromised` / `atRisk` rows are kept, keyed by `servicePrincipalId` — the SP **object**
-id, the same join key the grant matrices use — and joined onto audit rows in BOTH phases
-(`score_one` and `score_sp_only`), never via a per-principal read. Deliberately **uncached**: a
-compromise flag must be re-read by every run, and the payload is one row per flagged principal.
+`confirmedCompromised` / `atRisk` rows are kept (`RiskyPrincipals`) and joined onto audit rows in
+BOTH phases (`score_one` and `score_sp_only`), never via a per-principal read. Deliberately
+**uncached**: a compromise flag must be re-read by every run, and the payload is one row per flagged
+principal.
 
+- **Join:** a row matches a principal when its `id` is the SP's object id OR its `appId` is the
+  principal's, ignoring case. The resource has no `servicePrincipalId`; the model read one until this
+  was found, so every row was dropped and the rule never fired. Microsoft calls `id` "the unique
+  identifier assigned to the service principal at risk" and never says it is the directory object id,
+  hence the second key, which also keeps an app registration's flag when the SP index failed or was
+  capped. Of several rows for one principal the worse wins: `confirmedCompromised` over `atRisk`,
+  then the higher level (`hidden` or absent last).
+- **Rows that match nothing** are counted in the log, never named, and are not a coverage gap: with
+  the whole index read, that is a principal deleted since it was flagged or created after the index
+  was cached, and a gap would mark every run of the tenant incomplete. A failed or capped index is
+  its own gap. A `riskState` this build doesn't know is logged the same way and not flagged.
 - **Auth:** an on-demand `ScopedTokenAdapter` token for `IdentityRiskyServicePrincipal.Read.All`
   (CAE), capability `identity_protection_risk`. Audit surfaces carry no Grant-consent button, so
   consent arrives only through the readiness checklist's silent probe of every `scope_feature`.
@@ -659,7 +670,7 @@ compromise flag must be re-read by every run, and the payload is one row per fla
   read as "unavailable" like every other token failure. `prefetch::pre_acquire_gap` is the one
   classifier of a failed pre-acquire, shared with the sign-in report and Conditional Access, and
   `repo_invariants/cache.rs` holds every audit pre-acquire to it.
-  While unavailable, `ScoreCtx::risk_for` answers `None` even for a principal present in the map;
+  While unavailable, `ScoreCtx::risk_for` answers `None` even for a principal the report flagged;
   Rule 22 never fires on an unchecked assumption. The sign-in report follows the same split
   (`prefetch_sign_in_activity` → `sign_in_activity_outcome`): no consent / license / role is
   unavailable; a transient failure — the report throttled, failing (5xx) or unreachable once

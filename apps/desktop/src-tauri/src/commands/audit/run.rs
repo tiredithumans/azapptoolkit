@@ -203,7 +203,7 @@ pub async fn run_audit(
         // ONE tenant-wide Identity Protection risky-service-principal read
         // (needs IdentityRiskyServicePrincipal.Read.All + a Workload Identities
         // premium license). Feeds Rule 22 for BOTH phases: risky grantless SPs
-        // are admitted to the SP-only candidate set by this map, not by grants.
+        // are admitted to the SP-only candidate set by this report, not by grants.
         prefetch_risky_service_principals(&state, &client, &tenant_id),
         // ONE tenant-wide `Get-ApplicationAccessPolicy` read → the legacy-policy
         // verdict per appId. The per-app RBAC probe deliberately skips the AAP
@@ -231,7 +231,7 @@ pub async fn run_audit(
     let (sign_in_available, sign_in_consent_required, sign_in_map, sign_in_gap) = sign_in;
     let (credential_usage_available, credential_activity_map) = credential_usage;
     let (app_policy_available, app_policy) = app_policy;
-    let (risky_available, risky_by_sp, risky_gap) = risky_sps;
+    let (risky_available, risky, risky_gap) = risky_sps;
     let (legacy_policies, legacy_read_failed) = legacy_policies;
     let (ca_available, ca_policies, ca_gap) = conditional_access;
     let (directory_roles, roles_gap) = directory_roles;
@@ -283,11 +283,24 @@ pub async fn run_audit(
         &SpAdmission {
             granted_roles: granted_roles_by_sp.clone(),
             delegated_scopes: delegated_scopes_by_client.clone(),
-            risky: risky_by_sp.clone(),
+            risky: risky.clone(),
         },
         now,
     );
     let total = apps.len() + sp_candidates.len();
+    // A flagged principal no row can show. Logged, not a coverage gap: with the
+    // whole index read it is a principal deleted since Identity Protection
+    // flagged it, or one created after the index was cached, and a gap would
+    // mark every run of that tenant incomplete. An incomplete index already is
+    // one (`ServicePrincipalIndex`).
+    let unmatched_risky = risky.unmatched(&sp_index, apps.iter().map(|a| a.app_id.as_str()));
+    if unmatched_risky > 0 {
+        tracing::warn!(
+            unmatched_risky,
+            sp_index_complete = !degraded.contains(&AuditCoverageGap::ServicePrincipalIndex),
+            "audit: Identity Protection flags principals that match nothing in this run"
+        );
+    }
 
     // Exchange circuit breaker: a genuine auth failure (401 / 403) from the
     // admin API recurs for every app in the run, so the first one opens the
@@ -332,7 +345,7 @@ pub async fn run_audit(
         app_policy_available,
         app_policy: app_policy.clone(),
         risky_available,
-        risky_by_sp,
+        risky,
         ca_available,
         ca_policies,
         directory_roles,

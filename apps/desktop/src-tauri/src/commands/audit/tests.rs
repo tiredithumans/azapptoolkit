@@ -409,6 +409,30 @@ fn ews_holders_are_read_off_the_resource_carrying_map() {
     );
 }
 
+/// One risky-service-principal row in the shape Microsoft documents: `id` and
+/// `appId`, no `servicePrincipalId`.
+fn risky_row(id: &str, app_id: &str, state: &str, level: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "isEnabled": true,
+        "isProcessing": false,
+        "riskLastUpdatedDateTime": "2021-08-14T13:06:51.0451374Z",
+        "riskLevel": level,
+        "riskState": state,
+        "riskDetail": "none",
+        "displayName": "Contoso App",
+        "appId": app_id,
+        "servicePrincipalType": "Application"
+    })
+}
+
+/// The flagged principals of a report holding `rows`.
+fn flagged(rows: Vec<serde_json::Value>) -> Arc<RiskyPrincipals> {
+    Arc::new(RiskyPrincipals::new(
+        serde_json::from_value(serde_json::Value::Array(rows)).unwrap(),
+    ))
+}
+
 #[test]
 fn a_risky_grantless_sp_is_a_candidate_without_any_grant() {
     // Identity Protection flags a managed identity that holds no enumerable
@@ -419,16 +443,17 @@ fn a_risky_grantless_sp_is_a_candidate_without_any_grant() {
         sp("sp-clean-gallery", "gallery-app", Some("Application")),
         sp("sp-risky-mi", "mi-app", Some("ManagedIdentity")),
     ];
-    let risky: HashMap<String, (String, String)> = [(
-        "sp-risky-mi".to_string(),
-        ("confirmedCompromised".to_string(), "high".to_string()),
-    )]
-    .into();
+    let risky = flagged(vec![risky_row(
+        "sp-risky-mi",
+        "mi-app",
+        "confirmedCompromised",
+        "high",
+    )]);
     let got: Vec<String> = sp_audit_candidates(
         &index,
         &HashSet::new(),
         &SpAdmission {
-            risky: Arc::new(risky),
+            risky,
             ..Default::default()
         },
         jiff::Timestamp::now(),
@@ -881,7 +906,7 @@ fn score_ctx(client: Arc<GraphClient>, cache: Arc<Cache>) -> ScoreCtx {
         credential_usage_available: false,
         credential_activity_map: Arc::default(),
         risky_available: false,
-        risky_by_sp: Arc::default(),
+        risky: Arc::default(),
         app_policy_available: false,
         app_policy: Arc::default(),
         ca_available: false,
@@ -1183,8 +1208,8 @@ fn a_failed_pre_acquire_is_a_gap_only_when_entra_never_answered() {
 
         // The compromised-principal check used to read every one of these as
         // "not available in this tenant", so the run cached itself as complete.
-        let (available, risky, gap) = risky_pre_acquire_outcome(&ui);
-        assert!(!available && risky.is_empty(), "{}", ui.code);
+        let (available, _, gap) = risky_pre_acquire_outcome(&ui);
+        assert!(!available, "{}", ui.code);
         assert_eq!(
             gap,
             Some(AuditCoverageGap::RiskyServicePrincipals),
@@ -1295,8 +1320,8 @@ async fn a_throttled_risky_report_is_retried_and_leaves_no_gap() {
         &server,
         wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "value": [
-                { "id": "r-1", "servicePrincipalId": "sp-1", "riskState": "atRisk", "riskLevel": "medium" },
-                { "id": "r-2", "servicePrincipalId": "sp-2", "riskState": "dismissed" }
+                risky_row("sp-1", "app-1", "atRisk", "medium"),
+                risky_row("sp-2", "app-2", "dismissed", "none"),
             ]
         })),
     )
@@ -1309,10 +1334,198 @@ async fn a_throttled_risky_report_is_retried_and_leaves_no_gap() {
     assert!(available);
     assert_eq!(gap, None, "a throttle the retries rode out is not a gap");
     assert_eq!(
-        risky.get("sp-1"),
-        Some(&("atRisk".to_string(), "medium".to_string()))
+        risky.flag_for(Some("sp-1"), "app-1"),
+        Some(("atRisk", "medium"))
     );
-    assert!(!risky.contains_key("sp-2"), "only flagged states are kept");
+    assert_eq!(
+        risky.flag_for(Some("sp-2"), "app-2"),
+        None,
+        "only flagged states are kept"
+    );
+}
+
+/// Microsoft's own example response, from the wire to the finding. The model
+/// used to read a `servicePrincipalId` Graph never sends, so every row lost its
+/// key and Rule 22 fired for nobody while the run said the check had run; the
+/// fixtures here invented the same field, so nothing noticed.
+#[tokio::test]
+async fn microsofts_documented_risky_row_becomes_a_finding_on_both_kinds_of_row() {
+    // https://learn.microsoft.com/graph/api/identityprotectionroot-list-riskyserviceprincipals
+    const DOCUMENTED: &str = r##"{
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#riskyServicePrincipal",
+      "value": [
+        {
+          "id": "9089a539-a539-9089-39a5-899039a58990",
+          "isEnabled": true,
+          "isProcessing": false,
+          "riskLastUpdatedDateTime": "2021-08-14T13:06:51.0451374Z",
+          "riskLevel": "high",
+          "riskState": "atRisk",
+          "riskDetail": "none",
+          "displayName": "Contoso App",
+          "appId": "b55552fe-a272-4b56-990b-95038d917878",
+          "servicePrincipalType": "Application"
+        }
+      ]
+    }"##;
+    const SP_ID: &str = "9089a539-a539-9089-39a5-899039a58990";
+    const APP_ID: &str = "b55552fe-a272-4b56-990b-95038d917878";
+    let server = wiremock::MockServer::start().await;
+    mock_risky_report(
+        &server,
+        wiremock::ResponseTemplate::new(200).set_body_raw(DOCUMENTED, "application/json"),
+    )
+    .await;
+    let (available, risky, gap) = risky_service_principals_outcome(
+        risky_client(&server).list_risky_service_principals().await,
+    );
+    assert!(available);
+    assert_eq!(gap, None);
+
+    // No app registration here: the flag alone admits the principal.
+    let now = Timestamp::now();
+    let candidates = sp_audit_candidates(
+        &[
+            sp(SP_ID, APP_ID, Some("Application")),
+            sp("sp-clean", "app-clean", Some("Application")),
+        ],
+        &HashSet::new(),
+        &SpAdmission {
+            risky: risky.clone(),
+            ..Default::default()
+        },
+        now,
+    );
+    let ids: Vec<&str> = candidates.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, [SP_ID]);
+    let mut ctx = server_less_ctx();
+    ctx.risky_available = true;
+    ctx.risky = risky;
+    let sp_row = score_sp_only(&candidates[0], &ctx, &HashMap::new(), now);
+
+    // An app registration, whose principal the run's SP index holds.
+    ctx.run_sps = RunSps::new(Arc::new(vec![sp(SP_ID, APP_ID, Some("Application"))]));
+    let app = Application {
+        app_id: APP_ID.into(),
+        ..bare_app()
+    };
+    let app_row = score_one(&ctx, &app, None).await.expect("scores");
+
+    for row in [sp_row, app_row] {
+        assert_eq!(row.sp_risk_state.as_deref(), Some("atRisk"));
+        assert_eq!(row.sp_risk_level.as_deref(), Some("high"));
+        assert!(
+            row.issues
+                .iter()
+                .any(|i| i.starts_with(issue::RISKY_SERVICE_PRINCIPAL)),
+            "{:?}: {:?}",
+            row.principal_kind,
+            row.issues
+        );
+    }
+}
+
+/// Either key is enough, in any letter case; an omitted one matches nothing,
+/// so a row without an `appId` can't flag a principal without one.
+#[test]
+fn a_risky_row_matches_by_object_id_or_app_id() {
+    let mut no_app = risky_row("SP-ONE", "", "atRisk", "low");
+    no_app["appId"] = serde_json::Value::Null;
+    let mut no_ids = risky_row("", "", "atRisk", "low");
+    no_ids.as_object_mut().unwrap().remove("id");
+    let risky = flagged(vec![
+        no_app,
+        // An `id` that is not the directory object id.
+        risky_row("some-other-id", "APP-TWO", "confirmedCompromised", "hidden"),
+        no_ids,
+    ]);
+    let hit = |id: Option<&str>, app_id: &str| risky.flag_for(id, app_id);
+    assert_eq!(hit(Some("sp-one"), "app-one"), Some(("atRisk", "low")));
+    let two = Some(("confirmedCompromised", "hidden"));
+    assert_eq!(hit(Some("sp-two"), "app-two"), two);
+    // An app registration whose principal the run never found.
+    assert_eq!(hit(None, "app-two"), two);
+    assert_eq!(hit(Some("sp-three"), ""), None);
+    assert_eq!(hit(None, ""), None);
+}
+
+/// Rows that reach one principal, by whichever key, report the worse one.
+#[test]
+fn the_worse_of_two_risky_rows_wins() {
+    let same_key = flagged(vec![
+        risky_row("sp-1", "app-1", "atRisk", "high"),
+        risky_row("sp-1", "app-1", "confirmedCompromised", "low"),
+        risky_row("sp-2", "app-2", "atRisk", "hidden"),
+        risky_row("sp-2", "app-2", "atRisk", "medium"),
+    ]);
+    assert_eq!(
+        same_key.flag_for(Some("sp-1"), "app-1"),
+        Some(("confirmedCompromised", "low"))
+    );
+    assert_eq!(
+        same_key.flag_for(Some("sp-2"), "app-2"),
+        Some(("atRisk", "medium"))
+    );
+    // One row by object id, the other by `appId`, in both orders.
+    let by_id = risky_row("sp-1", "elsewhere", "atRisk", "high");
+    let by_app = risky_row("elsewhere", "app-1", "confirmedCompromised", "high");
+    for rows in [
+        vec![by_id.clone(), by_app.clone()],
+        vec![by_app.clone(), by_id.clone()],
+    ] {
+        assert_eq!(
+            flagged(rows).flag_for(Some("sp-1"), "app-1"),
+            Some(("confirmedCompromised", "high"))
+        );
+    }
+}
+
+/// A flagged principal the run holds no row for is counted, so it can be
+/// logged instead of vanishing.
+#[test]
+fn risky_rows_that_match_nothing_are_counted() {
+    let risky = flagged(vec![
+        risky_row("SP-1", "x", "atRisk", "high"),
+        risky_row("x", "APP-2", "atRisk", "high"),
+        // Only the registration is known: the SP index missed its principal.
+        risky_row("y", "app-3", "atRisk", "high"),
+        risky_row("gone", "gone-app", "confirmedCompromised", "high"),
+        risky_row("gone-2", "", "atRisk", "low"),
+        risky_row("cleared", "cleared-app", "dismissed", "none"),
+    ]);
+    let index = [
+        sp("sp-1", "app-1", Some("Application")),
+        sp("sp-2", "app-2", Some("Application")),
+        // Graph omits `appId` for some kinds: no match for an omitted one.
+        sp("sp-3", "", Some("Application")),
+    ];
+    assert_eq!(risky.unmatched(&index, ["app-3"].into_iter()), 2);
+    assert_eq!(risky.unmatched(&[], std::iter::empty()), 5);
+    assert_eq!(flagged(vec![]).unmatched(&index, std::iter::empty()), 0);
+}
+
+/// The SP index can fail or stop at its cap. An app registration's `appId` is
+/// known anyway, so its flag survives with no service principal in hand (and
+/// with nothing to disable, no Fix).
+#[tokio::test]
+async fn a_risky_app_is_flagged_even_when_its_service_principal_is_unknown() {
+    let server = wiremock::MockServer::start().await;
+    mock_sp_lookup(
+        &server,
+        wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({"value": []})),
+    )
+    .await;
+    let mut ctx = graph_over(&server, StaticTokenProvider::new("tok"));
+    ctx.risky_available = true;
+    ctx.risky = flagged(vec![risky_row(
+        "sp-1",
+        "app-1",
+        "confirmedCompromised",
+        "high",
+    )]);
+    let item = score_one(&ctx, &bare_app(), None).await.expect("scores");
+    assert_eq!(item.sp_risk_state.as_deref(), Some("confirmedCompromised"));
+    assert!(item.remediations.is_empty(), "{:?}", item.remediations);
 }
 
 /// What the retries cannot clear is still the gap, and an unlicensed tenant's
@@ -1505,9 +1718,8 @@ async fn a_dead_session_during_the_sp_lookup_stops_the_run() {
     assert_eq!(classify_audit_failure(&err), AuditFailure::SessionDead);
 }
 
-/// Rule 22 end-to-end at the command layer: the run's tenant-wide risky map
-/// joins onto the app row by the SP's object id, and a risky AND unused SP
-/// keeps exactly one DisableSignIn fix (the risky pass attaches it first; the
+/// Rule 22 end-to-end at the command layer: the run's tenant-wide risky report
+/// joins onto the app row, and a risky AND unused SP keeps exactly one DisableSignIn fix (the risky pass attaches it first; the
 /// unused post-pass must not stack a second).
 #[tokio::test]
 async fn a_risky_sp_anchors_its_row_at_high_with_one_disable_fix() {
@@ -1521,10 +1733,7 @@ async fn a_risky_sp_anchors_its_row_at_high_with_one_disable_fix() {
     .await;
     let mut ctx = graph_over(&server, StaticTokenProvider::new("tok"));
     ctx.risky_available = true;
-    ctx.risky_by_sp = Arc::new(HashMap::from([(
-        "sp-1".to_string(),
-        ("atRisk".to_string(), "high".to_string()),
-    )]));
+    ctx.risky = flagged(vec![risky_row("sp-1", "app-1", "atRisk", "high")]);
     // Old + never signed in: the unused post-pass runs too, so this pins the
     // dedupe as well as the join.
     let app = Application {
@@ -1554,24 +1763,29 @@ async fn a_risky_sp_anchors_its_row_at_high_with_one_disable_fix() {
 }
 
 /// The `unavailable` half of the Rule 22 contract: when the report could not
-/// be read, `risk_for` answers `None` even for a principal that IS in the
-/// map — the run must not fire a security finding on an unchecked assumption.
+/// be read, `risk_for` answers `None` even for a principal that IS
+/// flagged — the run must not fire a security finding on an unchecked assumption.
 #[tokio::test]
 async fn risk_for_is_silent_while_the_report_is_unavailable() {
     // No request is ever made; the mock server just hosts the client.
     let server = wiremock::MockServer::start().await;
     let mut ctx = graph_over(&server, StaticTokenProvider::new("tok"));
-    ctx.risky_by_sp = Arc::new(HashMap::from([(
-        "sp-1".to_string(),
-        ("confirmedCompromised".to_string(), "high".to_string()),
-    )]));
+    ctx.risky = flagged(vec![risky_row(
+        "sp-1",
+        "app-1",
+        "confirmedCompromised",
+        "high",
+    )]);
     assert!(
-        ctx.risk_for("sp-1").is_none(),
+        ctx.risk_for(Some("sp-1"), "app-1").is_none(),
         "a present entry must not fire while risky_available is false"
     );
     ctx.risky_available = true;
-    assert_eq!(ctx.risk_for("sp-1"), Some(("confirmedCompromised", "high")));
-    assert!(ctx.risk_for("sp-absent").is_none());
+    assert_eq!(
+        ctx.risk_for(Some("sp-1"), "app-1"),
+        Some(("confirmedCompromised", "high"))
+    );
+    assert!(ctx.risk_for(Some("sp-absent"), "app-absent").is_none());
 }
 
 /// F259 end-to-end at the command layer: the run's tenant-wide credential

@@ -1047,23 +1047,27 @@ pub struct AppliedConditionalAccessPolicy {
 }
 
 /// One row of the Identity Protection risky-service-principal report
-/// (`GET /identityProtection/riskyServicePrincipals`). The audit joins these
-/// onto principals by `service_principal_id` (the SP **object** id, not its
-/// appId). `risk_state` is the finding (`confirmedCompromised` / `atRisk` are
-/// the risky ones); the rest is context for the operator.
+/// (`GET /identityProtection/riskyServicePrincipals`). The row names its
+/// principal by `id` and `appId` only. Microsoft documents `id` as "the unique
+/// identifier assigned to the service principal at risk" without saying it is
+/// the directory object id, so the audit matches on either. There is no
+/// `servicePrincipalId`: the model once read one, every row lost its key, and
+/// the audit never flagged anybody. `risk_state` is the finding
+/// (`confirmedCompromised` / `atRisk` are the risky ones); the rest is context
+/// for the operator.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RiskyServicePrincipal {
     #[serde(default)]
     pub id: Option<String>,
-    /// The service principal's object id — the join key onto `AuditItem`.
+    /// The `appId` of the application behind the principal, if any.
     #[serde(default)]
-    pub service_principal_id: Option<String>,
-    /// `none` | `confirmedCompromised` | `atRisk` | `remediated` |
-    /// `dismissed` | `atRiskConfirmed`.
+    pub app_id: Option<String>,
+    /// `none` | `confirmedSafe` | `remediated` | `dismissed` | `atRisk` |
+    /// `confirmedCompromised` | `unknownFutureValue`.
     #[serde(default)]
     pub risk_state: Option<String>,
-    /// `low` | `medium` | `high` | `none`.
+    /// `low` | `medium` | `high` | `hidden` | `none` | `unknownFutureValue`.
     #[serde(default)]
     pub risk_level: Option<String>,
     /// e.g. `adminGeneratedAccountCompromised`, `anonymousIP`, `maliciousIP`.

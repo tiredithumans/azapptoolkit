@@ -27,7 +27,7 @@ use crate::dto::UiError;
 use crate::dto::audit::AuditCoverageGap;
 use crate::state::{AppState, ConsentFeature};
 
-use super::AppPolicyData;
+use super::{AppPolicyData, RiskyPrincipals};
 
 /// Best-effort Exchange client for mailbox-scoping resolution. `None` (with an
 /// info log) when the Exchange client can't be built — the signed-in user isn't
@@ -696,15 +696,11 @@ pub(crate) fn conditional_access_outcome(
 }
 
 /// What the run learned from the risky-service-principal report: `(available,
-/// sp_objectId -> (riskState, riskLevel), gap)`.
-pub(crate) type RiskyPrefetch = (
-    bool,
-    Arc<HashMap<String, (String, String)>>,
-    Option<AuditCoverageGap>,
-);
+/// the flagged principals, gap)`.
+pub(crate) type RiskyPrefetch = (bool, Arc<RiskyPrincipals>, Option<AuditCoverageGap>);
 
 /// The tenant-wide Identity Protection risky-service-principal report →
-/// `(available, sp_objectId -> (riskState, riskLevel), gap)`.
+/// `(available, the flagged principals, gap)`.
 ///
 /// The availability split follows the sign-in/report precedent, NOT the
 /// grant-matrix reads: a tenant that has not consented `IdentityRiskyService
@@ -747,13 +743,13 @@ pub(crate) fn risky_pre_acquire_outcome(ui: &UiError) -> RiskyPrefetch {
     );
     (
         false,
-        Arc::new(HashMap::new()),
+        Arc::default(),
         pre_acquire_gap(ui, AuditCoverageGap::RiskyServicePrincipals),
     )
 }
 
 /// The report read's half of [`prefetch_risky_service_principals`], once the
-/// token is in hand: rows → the risky map; a 403 that says the tenant is not
+/// token is in hand: rows → the flagged principals; a 403 that says the tenant is not
 /// licensed → unavailable; any other failure → the coverage gap. The read
 /// rides the retrying transport, so a throttled or failing page reaches this
 /// only once its retries ran out.
@@ -762,25 +758,31 @@ pub(crate) fn risky_service_principals_outcome(
 ) -> RiskyPrefetch {
     match read {
         Ok(rows) => {
-            let map: HashMap<String, (String, String)> = rows
-                .into_iter()
+            // A state this build doesn't know is not proof of safety, and not a
+            // flag either: say so in the log rather than drop it unseen.
+            let unknown_state = rows
+                .iter()
                 .filter(|r| {
-                    matches!(
+                    !matches!(
                         r.risk_state.as_deref(),
-                        Some("confirmedCompromised") | Some("atRisk")
+                        Some(
+                            "none"
+                                | "confirmedSafe"
+                                | "remediated"
+                                | "dismissed"
+                                | "atRisk"
+                                | "confirmedCompromised"
+                        )
                     )
                 })
-                .filter_map(|r| {
-                    Some((
-                        r.service_principal_id?,
-                        (
-                            r.risk_state?,
-                            r.risk_level.unwrap_or_else(|| "unknown".to_string()),
-                        ),
-                    ))
-                })
-                .collect();
-            (true, Arc::new(map), None)
+                .count();
+            if unknown_state > 0 {
+                tracing::warn!(
+                    unknown_state,
+                    "audit: risky-service-principal rows carry a risk state this version doesn't know; not flagged"
+                );
+            }
+            (true, Arc::new(RiskyPrincipals::new(rows)), None)
         }
         Err(err) if matches!(&err, GraphError::Forbidden(body) if looks_like_missing_license(body)) =>
         {
@@ -791,7 +793,7 @@ pub(crate) fn risky_service_principals_outcome(
                 ?err,
                 "audit: risky-service-principal report not licensed in this tenant; skipping risky-SP check"
             );
-            (false, Arc::new(HashMap::new()), None)
+            (false, Arc::default(), None)
         }
         Err(err) => {
             tracing::warn!(
@@ -800,7 +802,7 @@ pub(crate) fn risky_service_principals_outcome(
             );
             (
                 false,
-                Arc::new(HashMap::new()),
+                Arc::default(),
                 Some(AuditCoverageGap::RiskyServicePrincipals),
             )
         }
