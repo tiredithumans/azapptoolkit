@@ -3516,8 +3516,9 @@ fn privileged_roles_add_up_and_are_named_by_tier() {
     );
 }
 
-/// A unit-scoped role is Rule 26's, a role outside the table can't be judged,
-/// and an unreadable list is unknown: none of them is this finding.
+/// A unit-scoped role doesn't reach the whole tenant, a role outside the table
+/// can't be judged, and an unreadable list is unknown: none of them is this
+/// finding.
 #[test]
 fn only_a_known_tenant_wide_role_is_a_finding() {
     for roles in [

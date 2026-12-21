@@ -617,8 +617,9 @@ fn rule_directory_write(perms: &AppPermissions) -> (RuleContribution, Vec<&Resou
 /// permission of the same reach. An app that is a Global Administrator can hold
 /// no permission at all, so no other rule sees it. Unreadable roles
 /// (`directory_roles` = `None`) raise nothing here; the run says it could not
-/// look. A role limited to an admin unit is Rule 26's, and one that is not in
-/// [`PRIVILEGED_DIRECTORY_ROLES`] (a custom role included) is not scored.
+/// look. Not scored: a role limited to an admin unit (Rule 26 names three of
+/// those, no rule the rest), and one that is not in
+/// [`PRIVILEGED_DIRECTORY_ROLES`] (a custom role included).
 fn rule_privileged_directory_roles(perms: &AppPermissions) -> RuleContribution {
     let mut c = RuleContribution::default();
     let held = tenant_wide_privileged_roles(perms.directory_roles.as_deref().unwrap_or_default());

@@ -437,6 +437,15 @@ async fn a_tenant_wide_admin_role_is_an_advisory_finding() {
         .unwrap_or_default();
     assert!(group.contains("Shadow Admin"), "{group}");
     assert!(!group.contains("Fix"), "advice only: {group}");
+    // What the read can't return, so a missing app isn't taken for a clean one.
+    assert!(
+        ts::body_contains(
+            "Not checked: roles an app gets through a group, and roles it can activate only when \
+             needed."
+        ),
+        "{}",
+        ts::body_text()
+    );
     click_row_open("Shadow Admin");
     assert_eq!(
         m.session

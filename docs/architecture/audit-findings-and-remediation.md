@@ -660,8 +660,10 @@ Rule 26, on both row kinds, and one of them admits an SP-only row by itself.
   lists it as a role that can federate a domain.
   Points add up per role, as they do per permission.
 - **Not scored:** a role outside the table (custom roles included), a role limited to an admin unit
-  (Rule 26's) or to one object, and the two kinds the read never returns: roles inherited through a
-  role-assignable group and PIM-eligible ones.
+  or to one object, and the two kinds the read never returns: roles inherited through a
+  role-assignable group and PIM-eligible ones. The finding group says on screen that the last two
+  aren't checked. Of the roles limited to an admin unit, Rule 26 names only User, Groups and Cloud
+  Device Administrator; **no rule shows the others**.
 - **A refused read is unknown, never "no roles".** It stays "unavailable" rather than a gap (a
   re-run with the same account changes nothing, so the run is cached), but it hides a finding, so
   `AuditRunResult::directory_roles_unavailable` makes `AuditExportCoverage::is_complete` false and

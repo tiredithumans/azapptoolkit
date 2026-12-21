@@ -131,7 +131,7 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
     GroupSpec {
         key: "privileged_directory_roles",
         title: "Tenant-wide admin roles",
-        blurb: "Applications holding a privileged Microsoft Entra role, such as Global Administrator, across the whole tenant. A role works without any API permission, so it never shows on the app's permission list. Check why each app holds one, and remove it in the Microsoft Entra admin center if it isn't needed.",
+        blurb: "Applications holding a privileged Microsoft Entra role, such as Global Administrator, across the whole tenant. A role works without any API permission, so it never shows on the app's permission list. Check why each app holds one, and remove it in the Microsoft Entra admin center if it isn't needed. Not checked: roles an app gets through a group, and roles it can activate only when needed.",
         tab: "permissions",
         section: GroupSection::Actionable,
     },

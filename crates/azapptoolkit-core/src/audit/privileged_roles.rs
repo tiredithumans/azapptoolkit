@@ -289,7 +289,8 @@ pub const PRIVILEGED_DIRECTORY_ROLES: &[PrivilegedDirectoryRole] = &[
 
 /// The privileged roles among `held` that apply to the whole tenant, each once,
 /// in table order (tier 0 first). A role limited to an administrative unit is
-/// Rule 26's.
+/// left out, and most are then shown by no rule: Rule 26 names only a limited
+/// User, Groups or Cloud Device Administrator.
 pub fn tenant_wide_privileged_roles(
     held: &[HeldDirectoryRole],
 ) -> Vec<&'static PrivilegedDirectoryRole> {
