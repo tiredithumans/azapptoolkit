@@ -268,7 +268,7 @@ manifest list sends none) — or on an adopted app someone pre-planted with its
 own permissions. So Pass 3 (`reconsent`) re-reads the app and consents only when
 its list equals the remapped backup list (order- and case-insensitive), through
 `grant_admin_consent_to_app_core` with that same read; a mismatch or a failed
-read is a `ManualItem`/warning, never a consent. Where the consented tokens go
+read is a warning and a `ManualItem`, never a consent. Where the consented tokens go
 is held the same way, one pass earlier: Pass 1 never adopts an app whose reply
 URLs, implicit-grant or public-client flags, identifier URIs, scopes or
 pre-authorized clients go beyond what Pass 2 writes from the backup (below), so
@@ -305,7 +305,11 @@ resolve:
 3. **Re-consent** — `grant_admin_consent_core` per app that had consent, run
    *after* all apps are wired so a custom resource's SP + scopes already exist —
    only for an approved (or approval-free) app whose live declared permissions
-   still match the backup (above).
+   still match the backup (above). `RestoredApp.consent_granted` is true only
+   when nothing was refused: the consent core collects a refused grant in
+   `GrantResult.failures` and still returns `Ok`, so `reconsent` reads those,
+   notes each one's code on the session latch (a session that died there flags
+   the app `incomplete`), and leaves a `ManualItem` naming the app.
 4. **Enterprise applications** and 5. **Managed identities** — below.
 
 **An app the source had disabled is disabled before it gets anything.** A

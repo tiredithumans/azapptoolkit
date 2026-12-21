@@ -24,7 +24,9 @@ use super::{PassCtx, RestoreProgress};
 /// carry permissions someone else declared — so the live list is re-read and
 /// consent proceeds only when it equals the remapped backup list, using that
 /// same read (never a second one that could change in between). Anything else
-/// is a runbook item, never a consent.
+/// is a runbook item, never a consent. So is a consent that did not land whole:
+/// the core collects each refused grant rather than failing, so only a run with
+/// none of them is reported as consented.
 ///
 /// An app the source had disabled and this run could not is never consented
 /// ([`SourceDisabled::holds`]): it is left unfinished for a re-run.
@@ -54,10 +56,11 @@ pub(super) async fn reconsent(
     let live = match client.get_application(&c.new_object_id).await {
         Ok(live) => live,
         Err(e) => {
-            session.note_code(e.ui_code());
+            out.incomplete |= session.note_code(e.ui_code());
             out.warnings.push(format!(
                 "admin consent skipped: couldn't re-read the app's declared permissions ({e})"
             ));
+            manual.push(consent_unfinished(c));
             return;
         }
     };
@@ -83,24 +86,37 @@ pub(super) async fn reconsent(
     // The freshly-restored app reg usually has its SP already (Pass 1),
     // and a run that created one still busts the list tier, since
     // `created` is non-empty — so `sp_created` is moot here.
-    match grant_admin_consent_to_app_core(client, &live).await {
-        Ok(run) => {
-            out.consent_granted = run.error.is_none();
-            for f in run.result.failures {
-                out.warnings
-                    .push(format!("consent: {} ({})", f.message, f.resource_app_id));
-            }
-            if let Some(e) = run.error {
-                session.note_code(&e.code);
-                out.warnings
-                    .push(format!("admin consent failed: {}", e.message));
-            }
+    let (refused, stopped) = match grant_admin_consent_to_app_core(client, &live).await {
+        Ok(run) => (run.result.failures, run.error),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    out.consent_granted = refused.is_empty() && stopped.is_none();
+    if out.consent_granted {
+        return;
+    }
+    for f in refused {
+        if let Some(code) = &f.code {
+            out.incomplete |= session.note_code(code);
         }
-        Err(e) => {
-            session.note_code(&e.code);
-            out.warnings
-                .push(format!("admin consent failed: {}", e.message));
-        }
+        out.warnings
+            .push(format!("consent: {} ({})", f.message, f.resource_app_id));
+    }
+    if let Some(e) = stopped {
+        out.incomplete |= session.note_code(&e.code);
+        out.warnings
+            .push(format!("admin consent failed: {}", e.message));
+    }
+    manual.push(consent_unfinished(c));
+}
+
+/// The runbook item for an app whose consent was tried and did not land whole.
+fn consent_unfinished(c: &CreatedApp) -> ManualItem {
+    ManualItem {
+        display_name: c.backup.display_name.clone(),
+        reason: "Admin consent was not fully granted; the app's warnings in this report say why. \
+                 Run the restore again with the same backup, or review the app's API permissions \
+                 and grant consent from its Permissions tab."
+            .into(),
     }
 }
 

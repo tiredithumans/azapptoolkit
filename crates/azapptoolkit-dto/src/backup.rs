@@ -648,6 +648,8 @@ pub struct RestoredApp {
     /// credential was rejected, a consent resource wasn't found, …). The app
     /// was still created.
     pub warnings: Vec<String>,
+    /// Every permission the app declares was consented. When some or all of
+    /// them were refused this is false, and a runbook item names the app.
     pub consent_granted: bool,
     /// The app was not created by this run: an earlier restore of the same
     /// backup had already created it (it carries that run's restore tag), and

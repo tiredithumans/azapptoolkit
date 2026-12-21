@@ -1591,6 +1591,37 @@ async fn mount_live_apps(server: &MockServer) {
         .await;
 }
 
+/// Graph's answer to each app-role grant of a consent: a 400 for a role in
+/// `refused`, the assignment for any other.
+async fn mount_role_grants(server: &MockServer, refused: &'static [&'static str]) {
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/servicePrincipals/[^/]+/appRoleAssignments$"))
+        .respond_with(move |req: &Request| {
+            let mut grant: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let role = grant["appRoleId"].as_str().unwrap_or_default().to_string();
+            if refused.contains(&role.as_str()) {
+                return ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                    "error": { "code": "Request_BadRequest", "message": "grant refused" }
+                }));
+            }
+            grant["id"] = format!("grant-{role}").into();
+            ResponseTemplate::new(201).set_body_json(grant)
+        })
+        .with_priority(6)
+        .mount(server)
+        .await;
+}
+
+/// The runbook reasons that say `name`'s consent did not land whole.
+fn consent_items<'r>(report: &'r RestoreReport, name: &str) -> Vec<&'r str> {
+    report
+        .manual_items
+        .iter()
+        .filter(|m| m.display_name == name && m.reason.contains("not fully granted"))
+        .map(|m| m.reason.as_str())
+        .collect()
+}
+
 /// Whether Pass 3 got as far as ensuring `app_id`'s service principal —
 /// the first step of an actual consent. Pass 1's live credential read of an
 /// adoption candidate's service principal (it selects `passwordCredentials`)
@@ -2085,6 +2116,158 @@ async fn a_cancel_during_pass_3_marks_the_unreached_consent_unfinished() {
         "App A was reached: {:?}",
         report.apps[0].warnings
     );
+}
+
+/// A consent is reported as granted only when every grant landed. The core
+/// collects a refused grant and carries on, so a run that refused all of them
+/// once read "consent re-granted", with no follow-up for the operator.
+#[tokio::test]
+async fn a_refused_consent_is_never_reported_as_granted() {
+    const BOTH: [&str; 2] = [APP_RW_ROLE, MAIL_SEND_ROLE];
+    let refusals: [&'static [&'static str]; 3] =
+        [&[], &[MAIL_SEND_ROLE], &[APP_RW_ROLE, MAIL_SEND_ROLE]];
+    for refused in refusals {
+        let server = MockServer::start().await;
+        let mut app = consenting_app(SRC_A, "App A");
+        app.required_resource_access[0].resource_access = BOTH
+            .map(|id| azapptoolkit_core::models::ResourceAccess {
+                id: id.into(),
+                r#type: "Role".into(),
+            })
+            .to_vec();
+        Mock::given(method("GET"))
+            .and(path("/applications/obj-a"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "obj-a",
+                "appId": "app-a",
+                "displayName": "App A",
+                "requiredResourceAccess": app.required_resource_access
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        mount_create(&server).await;
+        mount_role_grants(&server, refused).await;
+        mount_access_targets(&server).await;
+        mount_fallback(&server).await;
+        let client = graph_over(&server, false);
+
+        let (report, _) = restore(&client, &manifest(vec![app]), never_cancelled(), &[SRC_A]).await;
+
+        let grants = requests(
+            &server,
+            "POST",
+            "/servicePrincipals/sp-a/appRoleAssignments",
+        )
+        .await;
+        assert_eq!(grants.len(), 2, "{refused:?}: every grant is tried");
+        let out = &report.apps[0];
+        assert_eq!(out.consent_granted, refused.is_empty(), "{out:?}");
+        let told = out
+            .warnings
+            .iter()
+            .filter(|w| w.starts_with("consent: ") && w.contains("grant refused"));
+        assert_eq!(told.count(), refused.len(), "{:?}", out.warnings);
+        assert_eq!(
+            consent_items(&report, "App A").len(),
+            usize::from(!refused.is_empty()),
+            "{refused:?}: {:?}",
+            report.manual_items
+        );
+        // Refused is an answer: the run went on, and nothing was cut short.
+        assert!(!out.incomplete && !report.session_expired, "{report:?}");
+    }
+}
+
+/// A session that dies in the last app's consent has nothing after it to fail
+/// and give it away: the run says so itself, whether it died on the grant, on
+/// reading the API the grant is for, or on re-reading the app. The first two
+/// come back among the refused grants, whose codes were once dropped.
+#[tokio::test]
+async fn a_session_that_dies_in_the_last_consent_is_reported() {
+    use azapptoolkit_core::token::StaticTokenProvider;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Each dies as the request before it is answered.
+    for (dies_on, verb, before, answer) in [
+        (
+            "the grant",
+            "GET",
+            "/applications/obj-a",
+            serde_json::json!({
+                "id": "obj-a",
+                "appId": "app-a",
+                "displayName": "App A",
+                "requiredResourceAccess":
+                    consenting_app(SRC_A, "App A").required_resource_access
+            }),
+        ),
+        (
+            "the API's read",
+            "POST",
+            "/$batch",
+            serde_json::json!({ "responses": [] }),
+        ),
+        (
+            "the app's re-read",
+            "PATCH",
+            "/applications/obj-a",
+            serde_json::json!({}),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let dead = Arc::new(AtomicBool::new(false));
+        let dies = dead.clone();
+        Mock::given(method(verb))
+            .and(path(before))
+            .respond_with(move |_: &Request| {
+                dies.store(true, Ordering::SeqCst);
+                ResponseTemplate::new(200).set_body_json(answer.clone())
+            })
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        mount_create(&server).await;
+        mount_access_targets(&server).await;
+        mount_fallback(&server).await;
+        // The grant is a write and the other two are reads.
+        let (alive, dying) = (StaticTokenProvider::new("tok"), Arc::new(DiesWhen(dead)));
+        let client = if dies_on == "the grant" {
+            GraphClient::with_base_url(
+                "tenant-test",
+                alive,
+                dying,
+                azapptoolkit_core::cache::Cache::new(),
+                server.uri(),
+            )
+        } else {
+            GraphClient::with_base_url(
+                "tenant-test",
+                dying,
+                alive,
+                azapptoolkit_core::cache::Cache::new(),
+                server.uri(),
+            )
+        };
+        let backup = manifest(vec![consenting_app(SRC_A, "App A")]);
+
+        let (report, _) = restore(&client, &backup, never_cancelled(), &[SRC_A]).await;
+
+        assert!(report.session_expired, "{dies_on}: {report:?}");
+        let out = &report.apps[0];
+        assert!(out.incomplete && !out.consent_granted, "{dies_on}: {out:?}");
+        assert!(
+            out.warnings.iter().any(|w| w.contains("consent")),
+            "{dies_on}: {:?}",
+            out.warnings
+        );
+        assert_eq!(
+            consent_items(&report, "App A").len(),
+            1,
+            "{dies_on}: {:?}",
+            report.manual_items
+        );
+    }
 }
 
 /// A session that dies in a step that is not a loop — here the
@@ -4554,6 +4737,7 @@ fn apps_with_access(apps: &[(&str, &str, bool)]) -> TenantBackup {
 async fn mount_access_targets(server: &MockServer) {
     mount_graph_sp(server).await;
     mount_live_apps(server).await;
+    mount_role_grants(server, &[]).await;
     Mock::given(method("GET"))
         .and(path("/servicePrincipals"))
         .respond_with(|req: &Request| {
@@ -4717,6 +4901,7 @@ async fn a_source_disabled_app_is_disabled_before_it_gets_any_access() {
             disabled[0]
         );
         assert!(sign_in_items(&report, "App A").is_empty(), "{report:?}");
+        assert!(report.apps[0].consent_granted, "{how}: {report:?}");
         // `accountEnabled` is on the service-principal index, so the write
         // needs the list tier, which `created_any` drops.
         assert!(effects.created_any, "{how}");
