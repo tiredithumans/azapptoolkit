@@ -311,8 +311,10 @@ pub fn SharePointItemScopesSection(
                                         let location = entry.web_url.clone();
                                         let scope = entry.scope.clone();
                                         let action = match entry.status {
-                                            ItemScopeStatus::Granted { permission_id, .. } => {
-                                                let label = format!("{name} ({access})");
+                                            ItemScopeStatus::Granted { permission_id, roles, .. } => {
+                                                // The roles alone: Remove takes this one entry,
+                                                // not the others the row counts.
+                                                let label = format!("{name} ({})", roles.join(", "));
                                                 let aria = format!("Remove access to {name}");
                                                 view! {
                                                     <Button

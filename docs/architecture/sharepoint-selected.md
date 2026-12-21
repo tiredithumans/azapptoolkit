@@ -89,14 +89,16 @@ operator sees the same list.
   **this app's** application grant (`not_this_apps_grant` otherwise), then forgets the record.
   An app can hold several entries on one resource and only the confirmed one is deleted, so it
   reads the resource again after the delete: while an entry of this app is left, or if that read
-  fails (a 404 is "gone"), the record stays and the result's `kept` tells the operator, who can run
-  Remove again. The grant is revoked by `app_id` and the record forgotten on `object_id`, two
-  webview arguments, so it first reads the registration and refuses unless it is `app_id`'s
+  fails (a 404 is "gone"), the record stays and the result's `kept` tells the operator, who can
+  run Remove again. When the only entry left is the one just deleted, SharePoint answered from
+  before the delete: the record stays, and `kept` says to refresh rather than to remove "the
+  rest". The grant is revoked by `app_id` and the record forgotten on `object_id`, two webview
+  arguments, so it first reads the registration and refuses unless it is `app_id`'s
   (`principal_mismatch`): a mismatched pair revoked one app's grant and dropped another app's
-  record. Without a permission id it only forgets the record, but the row that showed "not granted" may be stale,
-  so it re-reads the resource first: an entry for this app keeps the record (`grant_exists`), and
-  so does an unreadable resource; only no entry or a 404 forgets it. Both paths therefore need
-  the SharePoint consent.
+  record. Without a permission id it only forgets the record, but the row that showed "not
+  granted" may be stale, so it re-reads the resource first: an entry for this app keeps the record
+  (`grant_exists`), and so does an unreadable resource; only no entry or a 404 forgets it. Both
+  paths therefore need the SharePoint consent.
 - **Grants made elsewhere** (before this version, in the Permission Tester, by script) are not in
   the record until tracked by URL (`track_app_item_scope`). The section's copy and empty state say
   so; the list is "what azapptoolkit recorded", never "everything this app can reach".

@@ -176,6 +176,15 @@ async fn removing_one_of_two_entries_says_access_remains() {
 
     ts::click("button[aria-label='Remove access to Q1 Invoices.xlsx']");
     ts::wait_for(|| ts::query(".modal").is_some()).await;
+    let confirm = ts::query(".modal")
+        .unwrap()
+        .text_content()
+        .unwrap_or_default();
+    assert!(confirm.contains("Q1 Invoices.xlsx (read)"), "{confirm}");
+    assert!(
+        !confirm.contains("more access"),
+        "the confirm names only the entry it removes: {confirm}"
+    );
     ts::click_button_labelled_in(".modal", "Remove");
 
     ts::wait_for(|| ts::body_contains("SharePoint shows this app still has access there")).await;

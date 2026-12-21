@@ -482,13 +482,31 @@ pub(crate) async fn remove_app_item_scope_with(
             }
         };
     }
-    if perms.iter().any(|p| is_apps_entry(p, app_id)) {
+    // Two different leftovers. Another entry is access to remove; the deleted
+    // entry itself is SharePoint answering from before the delete, and there
+    // is no "rest" to go after.
+    let holds_another = perms
+        .iter()
+        .any(|p| is_apps_entry(p, app_id) && p.id != permission_id);
+    let still_listed = perms
+        .iter()
+        .any(|p| is_apps_entry(p, app_id) && p.id == permission_id);
+    let kept = if holds_another {
+        Some(
+            "That access is gone, but SharePoint shows this app still has access there, so it \
+             stays in the list. Remove it again to take away the rest.",
+        )
+    } else if still_listed {
+        Some(
+            "SharePoint accepted the removal but still lists this access, so it stays in the list \
+             for now. Refresh shortly: once it shows as not granted, Forget takes it off the list.",
+        )
+    } else {
+        None
+    };
+    if let Some(kept) = kept {
         return Ok(ItemScopeRemoval {
-            kept: Some(
-                "That access is gone, but SharePoint shows this app still has access there, so it \
-                 stays in the list. Remove it again to take away the rest."
-                    .into(),
-            ),
+            kept: Some(kept.into()),
         });
     }
     forget(state, client, tenant_id, object_id, scope).await?;
@@ -1048,6 +1066,20 @@ mod tests {
                 ResponseTemplate::new(403),
                 1,
                 Some("couldn't be read again"),
+            ),
+            (
+                "the deleted entry still listed, nothing else",
+                serde_json::json!([app_entry("p1", APP), app_entry("p3", "other-app")]),
+                entries(vec![app_entry("p1", APP), app_entry("p3", "other-app")]),
+                1,
+                Some("accepted the removal but still lists this access"),
+            ),
+            (
+                "the deleted entry still listed beside a second one",
+                both(),
+                entries(vec![app_entry("p1", APP), app_entry("p2", APP)]),
+                1,
+                Some("Remove it again to take away the rest"),
             ),
             (
                 "only another app's entry left",
