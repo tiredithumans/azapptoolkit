@@ -2227,6 +2227,9 @@ mod tests {
             )
             .await;
             mount_assignments(&server, &[("a-2", OTHER_ROLE, "2026-01-01T00:00:00Z")]).await;
+            // Would answer, so a needless read gets as far as the app.
+            mount_sp_and_its_app(&server, true).await;
+            mount_app(&server).await;
             expect_sp_tags(&server, &[tag(OTHER_ROLE, "2026-11-01")], 1).await;
             let state = AppState::for_test(T, &server.uri());
 
