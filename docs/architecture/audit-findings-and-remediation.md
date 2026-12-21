@@ -668,8 +668,10 @@ principal.
   silently stopped working, so the run is degraded — never cached, never shown as an all-clear. So is
   a token pre-acquire the sign-in service never answered (`risky_pre_acquire_outcome`), which used to
   read as "unavailable" like every other token failure. `prefetch::pre_acquire_gap` is the one
-  classifier of a failed pre-acquire, shared with the sign-in report and Conditional Access, and
-  `repo_invariants/cache.rs` holds every audit pre-acquire to it.
+  classifier of a failed pre-acquire, shared with the sign-in report and Conditional Access.
+  `repo_invariants/cache.rs` holds every audit pre-acquire to it except two, whose loss is never a
+  gap: the per-credential last-used report (`prefetch_credential_activity`) and the Graph activity
+  logs (`prefetch_graph_usage`).
   While unavailable, `ScoreCtx::risk_for` answers `None` even for a principal the report flagged;
   Rule 22 never fires on an unchecked assumption. The sign-in report follows the same split
   (`prefetch_sign_in_activity` → `sign_in_activity_outcome`): no consent / license / role is

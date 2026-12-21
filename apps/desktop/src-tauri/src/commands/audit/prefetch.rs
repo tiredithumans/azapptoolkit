@@ -422,9 +422,11 @@ pub(crate) async fn prefetch_sign_in_activity(
 /// non-2xx, 4xx included), a keyring failure — is `None`: the feature is
 /// *unavailable*, rather than a permanent refusal called transient.
 ///
-/// The one home of this split: every pre-acquire whose loss switches a check
-/// off passes its failure through here (pinned by
-/// `repo_invariants/cache.rs::every_audit_pre_acquire_failure_is_classified`).
+/// The one home of this split: every audit pre-acquire passes its failure
+/// through here (pinned by
+/// `repo_invariants/cache.rs::every_audit_pre_acquire_failure_is_classified`),
+/// except [`prefetch_credential_activity`] and [`prefetch_graph_usage`], whose
+/// loss is documented as never a gap.
 fn pre_acquire_gap(ui: &UiError, gap: AuditCoverageGap) -> Option<AuditCoverageGap> {
     matches!(
         ui.code.as_str(),
