@@ -217,17 +217,19 @@ impl GraphClient {
     }
 
     /// The tenant's ADMIN-consent delegated grants only
-    /// (`consentType eq 'AllPrincipals'`), for the security audit.
+    /// (`consentType eq 'AllPrincipals'`), for the security audit and the
+    /// disaster-recovery backup.
     ///
     /// The unfiltered collection holds one `Principal` row per user × app
     /// consent, so it grows with the number of users; the audit keeps only the
     /// `AllPrincipals` rows and used to page through all of it (serially, 999
     /// at a time) to throw the rest away. Cached under its own `grants:` key,
     /// which `invalidate_grant_cache` sweeps with the others. Should a
-    /// tenant's Graph refuse the filter (a 400), the full read answers instead,
-    /// filtered here — never an empty result.
+    /// tenant's Graph refuse the filter (a 400), the full read answers instead
+    /// — never an empty result. Either answer is held to
+    /// [`OAuth2PermissionGrant::is_admin_consent`] here, so a row that is not
+    /// admin consent never reaches a caller.
     pub async fn list_admin_consent_grants(&self) -> Result<Vec<OAuth2PermissionGrant>> {
-        const ADMIN: &str = "AllPrincipals";
         let cache_key = Self::grant_cache_key(&self.tenant_id, "oauth2_admin");
         if let Some(cached) = self
             .cache
@@ -238,7 +240,7 @@ impl GraphClient {
         let watch = self
             .cache
             .generation_for(CacheKind::Permissions, &cache_key);
-        let filter = format!("consentType eq '{ADMIN}'");
+        let filter = format!("consentType eq '{}'", OAuth2PermissionGrant::ADMIN_CONSENT);
         let params: [(&str, &str); 3] = [
             ("$filter", filter.as_str()),
             ("$top", MAX_PAGE_SIZE),
@@ -247,16 +249,12 @@ impl GraphClient {
         let first: Result<Paged<OAuth2PermissionGrant>> = self
             .get_json("/oauth2PermissionGrants", &params, false)
             .await;
-        let all = match first {
+        let mut all = match first {
             Ok(page) => self.collect_all_pages(page, false).await?,
-            Err(GraphError::Api { status: 400, .. }) => self
-                .list_all_oauth2_grants()
-                .await?
-                .into_iter()
-                .filter(|g| g.consent_type == ADMIN)
-                .collect(),
+            Err(GraphError::Api { status: 400, .. }) => self.list_all_oauth2_grants().await?,
             Err(err) => return Err(err),
         };
+        all.retain(OAuth2PermissionGrant::is_admin_consent);
         self.cache.put_if_current(watch, &all);
         Ok(all)
     }
@@ -413,7 +411,7 @@ impl GraphClient {
     ) -> Result<OAuth2PermissionGrant> {
         if let Some(existing) = existing_grants
             .iter()
-            .find(|g| g.resource_id == resource_sp_id && g.consent_type == "AllPrincipals")
+            .find(|g| g.resource_id == resource_sp_id && g.is_admin_consent())
             .cloned()
         {
             let current: std::collections::BTreeSet<&str> =
@@ -447,7 +445,7 @@ impl GraphClient {
             id: None,
             client_id: client_sp_id.to_string(),
             resource_id: resource_sp_id.to_string(),
-            consent_type: "AllPrincipals".to_string(),
+            consent_type: OAuth2PermissionGrant::ADMIN_CONSENT.to_string(),
             principal_id: None,
             scope: scope_str,
         };

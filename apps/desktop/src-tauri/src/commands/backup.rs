@@ -302,12 +302,14 @@ pub async fn backup_tenant(
 
 /// Sets each app's `admin_consent_granted` from what its service principal
 /// actually HOLDS: any application-permission assignment, or any delegated
-/// grant. The app pass can only see the manifest, and "declares permissions"
-/// is not "was consented": restored that way, an app that requested
-/// `Directory.ReadWrite.All` and was never granted it came back with a plan
-/// proposing tenant-wide consent the source never had.
+/// grant made for the whole tenant. The app pass can only see the manifest, and
+/// "declares permissions" is not "was consented": restored that way, an app that
+/// requested `Directory.ReadWrite.All` and was never granted it came back with a
+/// plan proposing tenant-wide consent the source never had. A grant one user made
+/// for themselves is not admin consent either, so it is not counted (backups
+/// written by 0.38.0 and earlier counted it).
 ///
-/// One tenant-wide delegated-grant read, plus the held assignments of the
+/// One tenant-wide admin-consent grant read, plus the held assignments of the
 /// apps that declare something and have a service principal, 20 per `$batch`
 /// (the read the managed-identity pass already uses). An app with no service
 /// principal cannot have been consented. A read that fails leaves the declared
@@ -322,7 +324,7 @@ async fn record_granted_consent(
     session: &SessionDead,
 ) {
     let delegated: Option<std::collections::HashSet<String>> = match client
-        .list_all_oauth2_grants()
+        .list_admin_consent_grants()
         .await
     {
         Ok(grants) => Some(grants.into_iter().map(|g| g.client_id).collect()),
@@ -1260,8 +1262,9 @@ mod tests {
     use super::*;
 
     /// "Declares permissions" is not "was consented". The backup records what
-    /// each app's service principal holds: an assignment or a delegated grant
-    /// means consented; neither, or no service principal at all, means not.
+    /// each app's service principal holds: an assignment or a tenant-wide
+    /// delegated grant means consented. Neither, no service principal at all, a
+    /// grant one user made for themselves, or one of no known type means not.
     #[tokio::test]
     async fn consent_state_comes_from_what_the_service_principal_holds() {
         use wiremock::matchers::{method, path};
@@ -1277,7 +1280,11 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/v1.0/oauth2PermissionGrants"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "value": [{ "clientId": "sp-delegated", "resourceId": "r", "consentType": "AllPrincipals", "scope": "User.Read" }]
+                "value": [
+                    { "clientId": "sp-delegated", "resourceId": "r", "consentType": "AllPrincipals", "scope": "User.Read" },
+                    { "clientId": "sp-one-user", "resourceId": "r", "consentType": "Principal", "principalId": "u", "scope": "User.Read" },
+                    { "clientId": "sp-no-type", "resourceId": "r", "scope": "User.Read" }
+                ]
             })))
             .mount(&server)
             .await;
@@ -1287,6 +1294,8 @@ mod tests {
                 serde_json::json!({ "value": [{ "id": "a1", "appRoleId": "role-1", "resourceId": "r", "principalId": "sp-roles" }] }),
             ),
             ("sp-delegated", serde_json::json!({ "value": [] })),
+            ("sp-one-user", serde_json::json!({ "value": [] })),
+            ("sp-no-type", serde_json::json!({ "value": [] })),
             ("sp-none", serde_json::json!({ "value": [] })),
         ] {
             Mock::given(method("GET"))
@@ -1309,12 +1318,16 @@ mod tests {
         let mut apps = vec![
             declares("app-roles"),
             declares("app-delegated"),
+            declares("app-one-user"),
+            declares("app-no-type"),
             declares("app-none"),
             declares("app-no-sp"),
         ];
         let sp_ids = HashMap::from([
             ("app-roles", "sp-roles"),
             ("app-delegated", "sp-delegated"),
+            ("app-one-user", "sp-one-user"),
+            ("app-no-type", "sp-no-type"),
             ("app-none", "sp-none"),
         ]);
         let mut skipped = Vec::new();
@@ -1330,7 +1343,7 @@ mod tests {
         .await;
 
         let granted: Vec<bool> = apps.iter().map(|a| a.admin_consent_granted).collect();
-        assert_eq!(granted, [true, true, false, false]);
+        assert_eq!(granted, [true, true, false, false, false, false]);
         assert!(skipped.is_empty(), "{skipped:?}");
     }
 

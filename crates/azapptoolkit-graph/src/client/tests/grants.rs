@@ -473,8 +473,9 @@ async fn per_sp_app_role_assignments_are_read_live() {
     client.list_app_role_assignments("sp-1").await.unwrap();
 }
 
-/// The audit's grants read asks Graph for admin consents only, and when a
-/// tenant refuses the filter it falls back to the full read, filtered here.
+/// The admin-consent read asks Graph for admin consents only, and when a
+/// tenant refuses the filter it falls back to the full read. A per-user grant
+/// is dropped from either answer.
 #[tokio::test]
 async fn admin_consent_grants_are_filtered_server_side_with_a_client_side_fallback() {
     use wiremock::matchers::query_param;
@@ -486,7 +487,7 @@ async fn admin_consent_grants_are_filtered_server_side_with_a_client_side_fallba
         .and(path("/oauth2PermissionGrants"))
         .and(query_param("$filter", "consentType eq 'AllPrincipals'"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [admin] })),
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [admin, user] })),
         )
         .expect(1)
         .mount(&server)

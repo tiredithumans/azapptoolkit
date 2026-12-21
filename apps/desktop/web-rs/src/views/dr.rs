@@ -845,6 +845,9 @@ fn PrivilegedGrants(
 ) -> impl IntoView {
     let needs_approval = items.iter().filter(|i| i.requires_approval).count();
     let tone = if needs_approval > 0 { "warn" } else { "info" };
+    // The file records admin consent per app, not per permission, and an older
+    // build recorded it for one user's own consent as well.
+    let any_consent = items.iter().any(|i| i.admin_consent);
     // Every item that needs approval: what "Approve all listed" ticks. After
     // the list, so it is reached only having scrolled past what it approves;
     // nothing starts ticked.
@@ -858,6 +861,7 @@ fn PrivilegedGrants(
             <h3 class="dr-view__subhead">"Access this restore grants"</h3>
             <Callout tone=tone>
                 "These come from the backup file, so whoever wrote the file chose them — review them before you restore. "
+                {any_consent.then_some("The original app may not have had admin consent for every permission listed. ")}
                 {(needs_approval > 0).then(|| format!(
                     "{} standing access that needs your approval. Unapproved, the app is still created and wired, but its admin consent, federated credentials, owners and group memberships (a managed identity's app roles) are left out and listed in the report. Owners, reply URLs and the public-client flag are shown so you can see where consented tokens would go.",
                     count_noun(needs_approval, "item grants", "items grant"),
@@ -908,7 +912,7 @@ fn PrivilegedItem(
     let roles_heading = if is_mi {
         "Graph app roles re-bound:"
     } else {
-        "Application permissions consented tenant-wide:"
+        "Application permissions to grant tenant-wide:"
     };
     view! {
         <li class="dr-view__report-app dr-view__privileged-item">
@@ -925,7 +929,7 @@ fn PrivilegedItem(
                 <PermissionList perms=roles delegated=false />
             })}
             {(!scopes.is_empty()).then(|| view! {
-                <p class="dr-view__report-note">"Delegated permissions consented for every user:"</p>
+                <p class="dr-view__report-note">"Delegated permissions to grant for every user:"</p>
                 <PermissionList perms=scopes delegated=true />
             })}
             {(!external.is_empty()).then(|| view! {

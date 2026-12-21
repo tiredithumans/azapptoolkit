@@ -424,7 +424,10 @@ pub struct OAuth2PermissionGrant {
     pub id: Option<String>,
     pub client_id: String,
     pub resource_id: String,
-    /// `AllPrincipals` = admin consent, `Principal` = per-user.
+    /// `AllPrincipals` = admin consent, `Principal` = per-user. Ask
+    /// [`Self::is_admin_consent`] rather than comparing it. Missing or `null`
+    /// reads as empty, which is neither, so one such row cannot fail the list.
+    #[serde(default, deserialize_with = "null_to_default")]
     pub consent_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal_id: Option<String>,
@@ -432,6 +435,18 @@ pub struct OAuth2PermissionGrant {
     // a bare `String` would fail deserialization on that row.
     #[serde(default, deserialize_with = "null_to_default")]
     pub scope: String,
+}
+
+impl OAuth2PermissionGrant {
+    /// The `consentType` of a grant an administrator made for every user.
+    pub const ADMIN_CONSENT: &str = "AllPrincipals";
+
+    /// Whether this grant is tenant-wide admin consent. One user's own consent
+    /// (`Principal`) is not, and neither is a type that is missing or that this
+    /// build does not know: neither proves an administrator consented.
+    pub fn is_admin_consent(&self) -> bool {
+        self.consent_type == Self::ADMIN_CONSENT
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1717,6 +1732,21 @@ mod tests {
         }"#;
         let grant: OAuth2PermissionGrant = serde_json::from_str(json).unwrap();
         assert_eq!(grant.scope, "");
+    }
+
+    #[test]
+    fn only_an_all_principals_grant_is_admin_consent() {
+        for (consent_type, admin) in [
+            (r#""consentType":"AllPrincipals","#, true),
+            (r#""consentType":"Principal","#, false),
+            (r#""consentType":"SomethingNew","#, false),
+            (r#""consentType":null,"#, false),
+            ("", false),
+        ] {
+            let json = format!(r#"{{{consent_type}"clientId":"c-1","resourceId":"r-1"}}"#);
+            let grant: OAuth2PermissionGrant = serde_json::from_str(&json).unwrap();
+            assert_eq!(grant.is_admin_consent(), admin, "{json}");
+        }
     }
 
     #[test]

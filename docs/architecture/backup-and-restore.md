@@ -128,8 +128,18 @@ the chunks, and Pass 3 reads them four at a time:
 - **Pass 1 — app registrations:** per chunk, `batch_get_applications_backup_json`
   (one consolidated `$expand=owners` doc per app — app + auth + Expose-an-API +
   owners) and `batch_list_federated_credentials`, fired together. `has_sp` comes
-  from the index, and `admin_consent_granted` is derived from declared
-  permissions — no per-app SP/grant probe.
+  from the index. `admin_consent_granted` is only seeded here, from the declared
+  permissions; once every app is read, `record_granted_consent` replaces it with
+  what each app's service principal holds: any app-role assignment
+  (`batch_list_app_role_assignments`), or a delegated grant that is admin consent
+  (`list_admin_consent_grants`, `OAuth2PermissionGrant::is_admin_consent`:
+  `consentType` `AllPrincipals`). One user's own consent (`Principal`), or a type
+  that is missing or unknown, does not count. Backups written by 0.38.0 and
+  earlier counted every delegated grant, so an app only some users had consented
+  to is flagged in them; restore does not repair that, and the plan says the
+  original app may not have had consent for everything listed. Where the grants
+  can't be read, the seeded value stays and `skipped` says so
+  (`applicationConsent`).
 - **Pass 2 — enterprise apps:** per chunk, the full SP read
   (`batch_get_service_principals` — the lean index lacks `appRoles`/`tags`/
   `appRoleAssignmentRequired`), `batch_list_app_role_assigned_to`, and

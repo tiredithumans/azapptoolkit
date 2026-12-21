@@ -163,9 +163,12 @@ pub struct AppRegistrationBackup {
     /// against the destination tenant.
     #[serde(default)]
     pub required_resource_access: Vec<RequiredResourceAccess>,
-    /// Whether the source app's permissions were admin-consented (its SP had any
-    /// app-role assignments or delegated grants). Restore re-grants consent only
-    /// when this was true.
+    /// Whether the source app's permissions were admin-consented (its SP held
+    /// any app-role assignment or tenant-wide delegated grant). Restore
+    /// re-grants consent only when this was true. Not proof on its own: where
+    /// that could not be read it is recorded from the declared permissions (and
+    /// noted in `TenantBackup.skipped`), and backups written by 0.38.0 and earlier
+    /// also set it for a grant one user made for themselves.
     #[serde(default)]
     pub admin_consent_granted: bool,
 
