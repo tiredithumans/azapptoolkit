@@ -76,8 +76,9 @@ pub(crate) struct RoleSwap {
     /// `to_role` was granted by this downgrade. `false`: already held, so its
     /// own expiry (or having none) stands.
     pub narrow_granted: bool,
-    /// `from_role` is no longer held. `false`: its revoke failed, so it keeps
-    /// its expiry too.
+    /// `from_role` is neither held nor declared any more. `false`: its revoke
+    /// or the manifest write failed, so it keeps its expiry too, or "Grant
+    /// admin consent" could bring it back with no date.
     pub broad_ended: bool,
 }
 
@@ -134,7 +135,6 @@ pub(crate) async fn downgrade_application_permission_core(
 
     let mut outcome = DowngradeOutcome::default();
     let mut error: Option<UiError> = None;
-    let mut swap: Option<RoleSwap> = None;
 
     // Live grants first. Failures before the first mutation return early via
     // `?`; once anything has landed, errors are collected so the cache bust
@@ -150,25 +150,35 @@ pub(crate) async fn downgrade_application_permission_core(
                 .iter()
                 .any(|a| a.resource_id == resource_sp.id && a.app_role_id == narrow_id);
             if !narrow_already {
-                client
+                if let Err(err) = client
                     .grant_app_role(&sp.id, &resource_sp.id, &narrow_id)
-                    .await?;
+                    .await
+                {
+                    // The reply was lost, so the grant may be there: go on
+                    // only if it is. Stopping here would have a retry find it
+                    // already held, and leave it with no expiry.
+                    let landed = err.may_have_committed()
+                        && client
+                            .list_app_role_assignments(&sp.id)
+                            .await
+                            .is_ok_and(|now| {
+                                now.iter().any(|a| {
+                                    a.resource_id == resource_sp.id && a.app_role_id == narrow_id
+                                })
+                            });
+                    if !landed {
+                        return Err(err.into());
+                    }
+                }
                 outcome.narrow_granted = true;
             }
-            let revoke = client
+            match client
                 .remove_app_role_assignment(&sp.id, &broad_assignment.id)
-                .await;
-            // Also when the revoke failed: the narrower grant made above must
-            // carry the date now, because a retry finds it already held.
-            swap = Some(RoleSwap {
-                sp_object_id: sp.id.clone(),
-                from_role: broad_id.clone(),
-                to_role: narrow_id.clone(),
-                narrow_granted: outcome.narrow_granted,
-                broad_ended: matches!(revoke, Ok(()) | Err(GraphError::NotFound(_))),
-            });
-            match revoke {
-                Ok(()) => outcome.broad_revoked = true,
+                .await
+            {
+                // Listed as held just now, so a 404 is most likely the replay
+                // of a revoke that landed.
+                Ok(()) | Err(GraphError::NotFound(_)) => outcome.broad_revoked = true,
                 Err(e) => error = Some(e.into()),
             }
         }
@@ -190,6 +200,18 @@ pub(crate) async fn downgrade_application_permission_core(
         }
     }
 
+    // Also when something failed: a narrower grant made above must carry the
+    // date now, because a retry finds it already held. And also when the broad
+    // grant was gone on arrival: that retry is what ends its expiry.
+    let swap = sp
+        .map(|sp| RoleSwap {
+            sp_object_id: sp.id,
+            from_role: broad_id,
+            to_role: narrow_id,
+            narrow_granted: outcome.narrow_granted,
+            broad_ended: error.is_none(),
+        })
+        .filter(|s| s.narrow_granted || s.broad_ended);
     Ok((outcome, error, swap))
 }
 

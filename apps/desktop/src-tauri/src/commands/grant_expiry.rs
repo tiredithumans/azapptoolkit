@@ -1427,15 +1427,38 @@ mod tests {
         const BROAD_DATE: &str = "2026-12-25";
         const NARROW_DATE: &str = "2027-06-30";
 
-        /// Runs the `Mail.ReadWrite` ([`ROLE`]) to `Mail.Read` ([`OTHER_ROLE`])
-        /// downgrade on [`OBJ`], then carries the expiry as the command does.
-        /// The broad revoke answers `revoke`; the tags must end as `after`.
-        async fn downgrade_with(
+        /// A `Mail.ReadWrite` ([`ROLE`]) to `Mail.Read` ([`OTHER_ROLE`])
+        /// downgrade of [`OBJ`], and what Graph answers it.
+        struct Downgrade {
+            broad_held: bool,
             narrow_held: bool,
-            revoke: u16,
+            /// The grant POST's status, `None` when none may be sent.
+            grant: Option<u16>,
+            /// Whether the narrower grant is there after the POST.
+            grant_landed: bool,
+            /// The revoke's replies in order; empty when none may be sent.
+            revoke: &'static [u16],
+            /// The manifest write's status, `None` when none may be sent.
+            manifest: Option<u16>,
+        }
+
+        /// Every step answers, and the app holds only the broad grant.
+        const CLEAN: Downgrade = Downgrade {
+            broad_held: true,
+            narrow_held: false,
+            grant: Some(201),
+            grant_landed: true,
+            revoke: &[204],
+            manifest: Some(204),
+        };
+
+        /// Runs `case`, then carries the expiry as the command does. The tags
+        /// start as `before` and must end as `after`.
+        async fn downgrade_with(
+            case: Downgrade,
             before: &[String],
             after: &[String],
-        ) {
+        ) -> Result<(crate::dto::permissions::DowngradeOutcome, Option<UiError>), UiError> {
             let server = MockServer::start().await;
             mount_app(&server).await;
             Mock::given(method("GET"))
@@ -1452,55 +1475,104 @@ mod tests {
                 })))
                 .mount(&server)
                 .await;
-            let mut held = vec![("a-broad", ROLE, "2026-01-01T00:00:00Z")];
-            if narrow_held {
-                held.push(("a-narrow", OTHER_ROLE, "2026-01-01T00:00:00Z"));
+            // The first read, then every later one.
+            for (narrow, times) in [
+                (case.narrow_held, Some(1)),
+                (case.narrow_held || case.grant_landed, None),
+            ] {
+                let mut held = Vec::new();
+                for (there, id, role) in [
+                    (case.broad_held, "a-broad", ROLE),
+                    (narrow, "a-narrow", OTHER_ROLE),
+                ] {
+                    if there {
+                        held.push(serde_json::json!({
+                            "id": id, "principalId": SP, "resourceId": RES_SP,
+                            "appRoleId": role, "createdDateTime": "2026-01-01T00:00:00Z"
+                        }));
+                    }
+                }
+                let read = Mock::given(method("GET"))
+                    .and(path(format!(
+                        "/v1.0/servicePrincipals/{SP}/appRoleAssignments"
+                    )))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({ "value": held })),
+                    );
+                match times {
+                    Some(n) => read.up_to_n_times(n).mount(&server).await,
+                    None => read.mount(&server).await,
+                }
             }
-            mount_assignments(&server, &held).await;
             Mock::given(method("POST"))
                 .and(path(format!(
                     "/v1.0/servicePrincipals/{SP}/appRoleAssignments"
                 )))
-                .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
-                    "id": "a-new", "principalId": SP, "resourceId": RES_SP,
-                    "appRoleId": OTHER_ROLE
-                })))
-                .expect(u64::from(!narrow_held))
+                .respond_with(
+                    ResponseTemplate::new(case.grant.unwrap_or(201)).set_body_json(
+                        serde_json::json!({
+                            "id": "a-narrow", "principalId": SP, "resourceId": RES_SP,
+                            "appRoleId": OTHER_ROLE
+                        }),
+                    ),
+                )
+                .expect(u64::from(case.grant.is_some()))
                 .mount(&server)
                 .await;
-            expect_delete(&server, "a-broad", revoke, 1).await;
-            Mock::given(method("PATCH"))
-                .and(path(format!("/v1.0/applications/{OBJ}")))
-                .respond_with(ResponseTemplate::new(204))
-                .mount(&server)
-                .await;
+            for status in case.revoke {
+                Mock::given(method("DELETE"))
+                    .and(path(format!(
+                        "/v1.0/servicePrincipals/{SP}/appRoleAssignments/a-broad"
+                    )))
+                    .respond_with(ResponseTemplate::new(*status).insert_header("Retry-After", "0"))
+                    .up_to_n_times(1)
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+            }
+            if case.revoke.is_empty() {
+                expect_delete(&server, "a-broad", 204, 0).await;
+            }
+            match case.manifest {
+                Some(status) => expect_manifest_without_role(&server, status).await,
+                None => no_manifest_write(&server).await,
+            }
             mount_sp_tags(&server, before).await;
-            expect_sp_tags(&server, after, 1).await;
+            if before == after {
+                no_sp_tag_write(&server).await;
+            } else {
+                expect_sp_tags(&server, after, 1).await;
+            }
             let state = AppState::for_test(T, &server.uri());
 
-            let (_, _, swap) = crate::commands::permissions::downgrade_application_permission_core(
-                &state.graph_for(T),
-                OBJ,
-                RES,
-                "Mail.ReadWrite",
-                "Mail.Read",
-            )
-            .await
-            .unwrap();
-            carry_expiry(&state, T, RES, &swap.expect("the grants changed")).await;
+            let (outcome, error, swap) =
+                crate::commands::permissions::downgrade_application_permission_core(
+                    &state.graph_for(T),
+                    OBJ,
+                    RES,
+                    "Mail.ReadWrite",
+                    "Mail.Read",
+                )
+                .await?;
+            if let Some(swap) = &swap {
+                carry_expiry(&state, T, RES, swap).await;
+            }
+            Ok((outcome, error))
         }
 
         /// A downgrade moves the broad grant's expiry onto the narrower grant
         /// it made, so the safeguard survives the swap.
         #[tokio::test]
         async fn a_downgrade_carries_the_expiry_to_the_narrower_grant() {
-            downgrade_with(
-                false,
-                204,
+            let (_, error) = downgrade_with(
+                CLEAN,
                 &["HideApp".into(), tag(ROLE, BROAD_DATE)],
                 &["HideApp".into(), tag(OTHER_ROLE, BROAD_DATE)],
             )
-            .await;
+            .await
+            .unwrap();
+            assert!(error.is_none(), "{error:?}");
         }
 
         /// X46: a narrower grant the app already held keeps its own state. The
@@ -1508,20 +1580,25 @@ mod tests {
         /// grant, or one dated later.
         #[tokio::test]
         async fn a_downgrade_leaves_an_already_held_narrower_grants_expiry_alone() {
+            let held = || Downgrade {
+                narrow_held: true,
+                grant: None,
+                ..CLEAN
+            };
             downgrade_with(
-                true,
-                204,
+                held(),
                 &["HideApp".into(), tag(ROLE, BROAD_DATE)],
                 &["HideApp".into()],
             )
-            .await;
+            .await
+            .unwrap();
             downgrade_with(
-                true,
-                204,
+                held(),
                 &[tag(ROLE, BROAD_DATE), tag(OTHER_ROLE, NARROW_DATE)],
                 &[tag(OTHER_ROLE, NARROW_DATE)],
             )
-            .await;
+            .await
+            .unwrap();
         }
 
         /// X46: a downgrade that granted the narrower permission and then
@@ -1529,13 +1606,110 @@ mod tests {
         /// narrower grant already held, so it would leave it permanent.
         #[tokio::test]
         async fn a_downgrade_that_kept_the_broad_grant_dates_both() {
-            downgrade_with(
-                false,
-                403,
+            let (_, error) = downgrade_with(
+                Downgrade {
+                    revoke: &[403],
+                    manifest: None,
+                    ..CLEAN
+                },
                 &[tag(ROLE, BROAD_DATE)],
                 &[tag(ROLE, BROAD_DATE), tag(OTHER_ROLE, BROAD_DATE)],
             )
-            .await;
+            .await
+            .unwrap();
+            assert_eq!(error.map(|e| e.code).as_deref(), Some("forbidden"));
+        }
+
+        /// A revoke whose reply was lost is replayed and answers 404: revoked,
+        /// so the broad permission leaves the manifest with its expiry.
+        #[tokio::test]
+        async fn a_downgrade_whose_revoke_was_replayed_swaps_the_declaration() {
+            let (outcome, error) = downgrade_with(
+                Downgrade {
+                    revoke: &[502, 404],
+                    ..CLEAN
+                },
+                &[tag(ROLE, BROAD_DATE)],
+                &[tag(OTHER_ROLE, BROAD_DATE)],
+            )
+            .await
+            .unwrap();
+            assert!(error.is_none(), "{error:?}");
+            assert!(outcome.broad_revoked && outcome.declaration_swapped);
+        }
+
+        /// While the manifest still declares the broad permission, "Grant
+        /// admin consent" can bring it back: its expiry stays until a retry
+        /// gets the declaration out.
+        #[tokio::test]
+        async fn a_downgrade_keeps_the_broad_expiry_until_its_declaration_is_gone() {
+            let both = [tag(ROLE, BROAD_DATE), tag(OTHER_ROLE, BROAD_DATE)];
+            let (outcome, error) = downgrade_with(
+                Downgrade {
+                    manifest: Some(400),
+                    ..CLEAN
+                },
+                &[tag(ROLE, BROAD_DATE)],
+                &both,
+            )
+            .await
+            .unwrap();
+            assert!(outcome.broad_revoked && error.is_some());
+
+            let (outcome, error) = downgrade_with(
+                Downgrade {
+                    broad_held: false,
+                    narrow_held: true,
+                    grant: None,
+                    revoke: &[],
+                    ..CLEAN
+                },
+                &both,
+                &[tag(OTHER_ROLE, BROAD_DATE)],
+            )
+            .await
+            .unwrap();
+            assert!(outcome.declaration_swapped && error.is_none());
+        }
+
+        /// A grant that landed but lost its reply is seen on the re-read, so
+        /// the downgrade goes on and dates it. Stopping would have the retry
+        /// find it already held, and leave it permanent.
+        #[tokio::test]
+        async fn a_downgrade_whose_grant_lost_its_reply_still_dates_it() {
+            let (outcome, error) = downgrade_with(
+                Downgrade {
+                    grant: Some(502),
+                    ..CLEAN
+                },
+                &[tag(ROLE, BROAD_DATE)],
+                &[tag(OTHER_ROLE, BROAD_DATE)],
+            )
+            .await
+            .unwrap();
+            assert!(error.is_none(), "{error:?}");
+            assert!(outcome.narrow_granted && outcome.broad_revoked);
+        }
+
+        /// A grant that isn't there on the re-read never landed: the broad
+        /// grant stays, or the app would be left with neither.
+        #[tokio::test]
+        async fn a_downgrade_whose_grant_never_landed_changes_nothing() {
+            let before = [tag(ROLE, BROAD_DATE)];
+            let err = downgrade_with(
+                Downgrade {
+                    grant: Some(502),
+                    grant_landed: false,
+                    revoke: &[],
+                    manifest: None,
+                    ..CLEAN
+                },
+                &before,
+                &before,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, "server_error");
         }
 
         /// I1: a grant created after its expiry date isn't the grant the date
