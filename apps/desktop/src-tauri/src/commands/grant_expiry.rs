@@ -21,7 +21,7 @@ use azapptoolkit_core::scoping::MICROSOFT_GRAPH_APP_ID;
 use azapptoolkit_graph::GraphError;
 
 use crate::commands::applications::{invalidate_app_detail_state, record_sp_tags};
-use crate::commands::permissions::remove_declared_access;
+use crate::commands::permissions::{RoleSwap, remove_declared_access};
 use crate::commands::session::prove_tenant_session;
 use crate::dto::UiError;
 use crate::dto::permissions::{GrantRef, RevokeExpiredResult};
@@ -228,17 +228,18 @@ pub(crate) async fn prune_unheld_expiries(state: &AppState, tenant_id: &str, sp_
     }
 }
 
-/// Best-effort, after a downgrade swapped `from_role` for `to_role` on
-/// `resource_app_id`: moves the expiry set on the revoked grant onto its
-/// narrower replacement.
+/// Best-effort, after a downgrade on `resource_app_id`: the expiry set on the
+/// broad grant ends with it, and dates the narrower grant only when the
+/// downgrade made that grant. A narrower grant the principal already held
+/// keeps its own date, or none: dating it would have the Fix revoke access
+/// nobody set to expire.
 pub(crate) async fn carry_expiry(
     state: &AppState,
     tenant_id: &str,
-    sp_object_id: &str,
     resource_app_id: &str,
-    from_role: &str,
-    to_role: &str,
+    swap: &RoleSwap,
 ) {
+    let sp_object_id = swap.sp_object_id.as_str();
     let client = state.graph_for(tenant_id);
     let gate = state.single_flight(&sp_tags_gate_key(tenant_id, sp_object_id));
     let _held = gate.lock().await;
@@ -253,17 +254,23 @@ pub(crate) async fn carry_expiry(
         .into_iter()
         .find(|e| {
             e.resource_app_id.eq_ignore_ascii_case(resource_app_id)
-                && e.app_role_id.eq_ignore_ascii_case(from_role)
+                && e.app_role_id.eq_ignore_ascii_case(&swap.from_role)
         })
         .map(|e| e.expires_on)
     else {
         return;
     };
-    let Some(next) = with_expiry(&tags, resource_app_id, from_role, None)
-        .and_then(|t| with_expiry(&t, resource_app_id, to_role, Some(date)))
-    else {
-        return;
-    };
+    let mut next = tags.clone();
+    if swap.broad_ended
+        && let Some(n) = with_expiry(&next, resource_app_id, &swap.from_role, None)
+    {
+        next = n;
+    }
+    if swap.narrow_granted
+        && let Some(n) = with_expiry(&next, resource_app_id, &swap.to_role, Some(date))
+    {
+        next = n;
+    }
     if next != tags {
         match client.set_service_principal_tags(sp_object_id, &next).await {
             Ok(()) => {
@@ -1079,21 +1086,118 @@ mod tests {
             );
         }
 
-        /// A downgrade moves the broad grant's expiry onto its narrower
-        /// replacement, so the safeguard survives the swap.
-        #[tokio::test]
-        async fn a_downgrade_carries_the_expiry_to_the_narrower_grant() {
+        const BROAD_DATE: &str = "2026-12-25";
+        const NARROW_DATE: &str = "2027-06-30";
+
+        /// Runs the `Mail.ReadWrite` ([`ROLE`]) to `Mail.Read` ([`OTHER_ROLE`])
+        /// downgrade on [`OBJ`], then carries the expiry as the command does.
+        /// The broad revoke answers `revoke`; the tags must end as `after`.
+        async fn downgrade_with(
+            narrow_held: bool,
+            revoke: u16,
+            before: &[String],
+            after: &[String],
+        ) {
             let server = MockServer::start().await;
-            mount_sp_tags(&server, &["HideApp".into(), tag(ROLE, "2026-12-25")]).await;
-            expect_sp_tags(
-                &server,
-                &["HideApp".into(), tag(OTHER_ROLE, "2026-12-25")],
-                1,
-            )
-            .await;
+            mount_app(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/v1.0/servicePrincipals"))
+                .and(query_param("$filter", format!("appId eq '{RES}'")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "value": [{
+                        "id": RES_SP, "appId": RES, "displayName": "Microsoft Graph",
+                        "appRoles": [
+                            { "id": ROLE, "value": "Mail.ReadWrite", "allowedMemberTypes": ["Application"] },
+                            { "id": OTHER_ROLE, "value": "Mail.Read", "allowedMemberTypes": ["Application"] }
+                        ]
+                    }]
+                })))
+                .mount(&server)
+                .await;
+            let mut held = vec![("a-broad", ROLE, "2026-01-01T00:00:00Z")];
+            if narrow_held {
+                held.push(("a-narrow", OTHER_ROLE, "2026-01-01T00:00:00Z"));
+            }
+            mount_assignments(&server, &held).await;
+            Mock::given(method("POST"))
+                .and(path(format!(
+                    "/v1.0/servicePrincipals/{SP}/appRoleAssignments"
+                )))
+                .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                    "id": "a-new", "principalId": SP, "resourceId": RES_SP,
+                    "appRoleId": OTHER_ROLE
+                })))
+                .expect(u64::from(!narrow_held))
+                .mount(&server)
+                .await;
+            expect_delete(&server, "a-broad", revoke, 1).await;
+            Mock::given(method("PATCH"))
+                .and(path(format!("/v1.0/applications/{OBJ}")))
+                .respond_with(ResponseTemplate::new(204))
+                .mount(&server)
+                .await;
+            mount_sp_tags(&server, before).await;
+            expect_sp_tags(&server, after, 1).await;
             let state = AppState::for_test(T, &server.uri());
 
-            carry_expiry(&state, T, SP, RES, ROLE, OTHER_ROLE).await;
+            let (_, _, swap) = crate::commands::permissions::downgrade_application_permission_core(
+                &state.graph_for(T),
+                OBJ,
+                RES,
+                "Mail.ReadWrite",
+                "Mail.Read",
+            )
+            .await
+            .unwrap();
+            carry_expiry(&state, T, RES, &swap.expect("the grants changed")).await;
+        }
+
+        /// A downgrade moves the broad grant's expiry onto the narrower grant
+        /// it made, so the safeguard survives the swap.
+        #[tokio::test]
+        async fn a_downgrade_carries_the_expiry_to_the_narrower_grant() {
+            downgrade_with(
+                false,
+                204,
+                &["HideApp".into(), tag(ROLE, BROAD_DATE)],
+                &["HideApp".into(), tag(OTHER_ROLE, BROAD_DATE)],
+            )
+            .await;
+        }
+
+        /// X46: a narrower grant the app already held keeps its own state. The
+        /// broad grant's date on it would have the Fix revoke a permanent
+        /// grant, or one dated later.
+        #[tokio::test]
+        async fn a_downgrade_leaves_an_already_held_narrower_grants_expiry_alone() {
+            downgrade_with(
+                true,
+                204,
+                &["HideApp".into(), tag(ROLE, BROAD_DATE)],
+                &["HideApp".into()],
+            )
+            .await;
+            downgrade_with(
+                true,
+                204,
+                &[tag(ROLE, BROAD_DATE), tag(OTHER_ROLE, NARROW_DATE)],
+                &[tag(OTHER_ROLE, NARROW_DATE)],
+            )
+            .await;
+        }
+
+        /// X46: a downgrade that granted the narrower permission and then
+        /// couldn't revoke the broad one dates both. The retry finds the
+        /// narrower grant already held, so it would leave it permanent.
+        #[tokio::test]
+        async fn a_downgrade_that_kept_the_broad_grant_dates_both() {
+            downgrade_with(
+                false,
+                403,
+                &[tag(ROLE, BROAD_DATE)],
+                &[tag(ROLE, BROAD_DATE), tag(OTHER_ROLE, BROAD_DATE)],
+            )
+            .await;
         }
 
         /// I1: a grant created after its expiry date isn't the grant the date

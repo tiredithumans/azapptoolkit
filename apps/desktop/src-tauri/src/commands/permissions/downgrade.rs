@@ -1,5 +1,7 @@
 use tauri::State;
 
+use azapptoolkit_graph::GraphError;
+
 use crate::commands::applications::invalidate_app_detail_state;
 use crate::dto::UiError;
 use crate::dto::permissions::DowngradeOutcome;
@@ -40,17 +42,10 @@ pub async fn downgrade_application_permission(
         &narrow_value,
     )
     .await?;
-    // The broad grant's expiry moves onto its narrower replacement.
+    // The broad grant's expiry moves onto the narrower grant made here.
     if let Some(swap) = &swap {
-        crate::commands::grant_expiry::carry_expiry(
-            &state,
-            &tenant_id,
-            &swap.sp_object_id,
-            &resource_app_id,
-            &swap.from_role,
-            &swap.to_role,
-        )
-        .await;
+        crate::commands::grant_expiry::carry_expiry(&state, &tenant_id, &resource_app_id, swap)
+            .await;
     }
 
     if outcome.narrow_granted || outcome.broad_revoked || outcome.declaration_swapped {
@@ -72,12 +67,18 @@ fn is_documented_downgrade(broad_value: &str, narrow_value: &str) -> bool {
     azapptoolkit_core::audit::downgrade_alternatives(broad_value).contains(&narrow_value)
 }
 
-/// The swap a downgrade made on a service principal: `from_role` revoked,
-/// `to_role` held.
+/// What a downgrade changed on a service principal's grants, and so where the
+/// broad grant's expiry goes (`grant_expiry::carry_expiry`).
 pub(crate) struct RoleSwap {
     pub sp_object_id: String,
     pub from_role: String,
     pub to_role: String,
+    /// `to_role` was granted by this downgrade. `false`: already held, so its
+    /// own expiry (or having none) stands.
+    pub narrow_granted: bool,
+    /// `from_role` is no longer held. `false`: its revoke failed, so it keeps
+    /// its expiry too.
+    pub broad_ended: bool,
 }
 
 /// Shared core of [`downgrade_application_permission`]: grant-before-strip, then
@@ -154,18 +155,20 @@ pub(crate) async fn downgrade_application_permission_core(
                     .await?;
                 outcome.narrow_granted = true;
             }
-            match client
+            let revoke = client
                 .remove_app_role_assignment(&sp.id, &broad_assignment.id)
-                .await
-            {
-                Ok(()) => {
-                    outcome.broad_revoked = true;
-                    swap = Some(RoleSwap {
-                        sp_object_id: sp.id.clone(),
-                        from_role: broad_id.clone(),
-                        to_role: narrow_id.clone(),
-                    });
-                }
+                .await;
+            // Also when the revoke failed: the narrower grant made above must
+            // carry the date now, because a retry finds it already held.
+            swap = Some(RoleSwap {
+                sp_object_id: sp.id.clone(),
+                from_role: broad_id.clone(),
+                to_role: narrow_id.clone(),
+                narrow_granted: outcome.narrow_granted,
+                broad_ended: matches!(revoke, Ok(()) | Err(GraphError::NotFound(_))),
+            });
+            match revoke {
+                Ok(()) => outcome.broad_revoked = true,
                 Err(e) => error = Some(e.into()),
             }
         }

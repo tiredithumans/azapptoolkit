@@ -548,8 +548,10 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   toggle doesn't).
 - **An expiry ends with its grant.** Every revoke path prunes the expiries the SP no longer holds a
   grant for (`prune_unheld_expiries`, best-effort), and a downgrade moves the expiry onto the
-  narrower grant (`carry_expiry`) — pinned by `every_app_role_revoke_prunes_unheld_expiries`. The
-  scope converters' org-wide strip is exempt: a stale expiry there only reads as already gone.
+  narrower grant it made (`carry_expiry`; a narrower grant already held keeps its own date or none,
+  and one made before the broad revoke failed is dated at once, as a retry finds it already held) —
+  pinned by `every_app_role_revoke_prunes_unheld_expiries`. The scope converters' org-wide strip is
+  exempt: a stale expiry there only reads as already gone.
 - **Rule 25** reads every row's tags from the run's SP index (which selects `tags`), so it costs
   no Graph call per app; an SP past the index cap gets no expiry check. Names come from the cached
   resource-SP read, **not** the run's `ResourceResolver`: a tag naming a deleted resource or a role

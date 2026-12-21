@@ -12,6 +12,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - A backup no longer marks an app as admin-consented when only individual users had consented to it.
 - Restore no longer reports admin consent as re-granted when some was refused, and lists the app for follow-up.
 - The restore report no longer says an app had no service principal in the backup when creating it failed.
+- Downgrading a permission no longer puts its expiry date on a narrower permission the app already had.
 
 ### Security
 
