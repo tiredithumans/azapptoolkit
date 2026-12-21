@@ -25,6 +25,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - The security audit now flags apps that Identity Protection reports as risky; until now it never did.
 - When Graph permissions can't be read, the audit's warning now says listed enterprise apps may be missing theirs.
 - The security audit and Home now say when Identity Protection flags principals the audit couldn't match.
+- For risky managed identities, whose sign-in can't be disabled, the security audit now says what to do instead.
 
 ### Security
 

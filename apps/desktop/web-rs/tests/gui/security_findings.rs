@@ -637,6 +637,44 @@ async fn an_unmatched_risky_principal_is_said_and_never_an_all_clear() {
     assert!(!strip_text().contains("Identity Protection flags"));
 }
 
+/// A managed identity can't be disabled like an app, and the scorer's advice
+/// for one never reaches the screen: the group's own text has to carry it.
+#[wasm_bindgen_test]
+async fn the_risky_group_says_what_works_on_a_managed_identity() {
+    ts::reset();
+    let mut identity = fixtures::audit_item(
+        "mi-build",
+        RiskLevel::High,
+        &[format!("{} x", issue::RISKY_SERVICE_PRINCIPAL)],
+    );
+    identity.principal_kind = AuditPrincipalKind::ManagedIdentity;
+    ts::mock_ok(
+        "get_cached_audit",
+        &AuditRunResult {
+            items: vec![identity],
+            total_apps: 1,
+            ..cached_run()
+        },
+    );
+    let m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("Risky service principal (Identity Protection)")).await;
+    m.session
+        .tenant_ui
+        .audit_expanded_group
+        .set(Some("risky_service_principal".to_string()));
+    ts::wait_for(|| ts::query(".finding-group__blurb").is_some()).await;
+    let blurb = ts::query(".finding-group__blurb")
+        .and_then(|el| el.text_content())
+        .unwrap_or_default();
+    for fact in [
+        "A managed identity can't be disabled like an app: remove its Azure role assignments",
+        "A user-assigned identity can also be detached",
+        "up to 24 hours",
+    ] {
+        assert!(blurb.contains(fact), "{fact}: {blurb}");
+    }
+}
+
 /// The line does not depend on an empty list: a run full of findings is where
 /// a missing principal is easiest to overlook.
 #[wasm_bindgen_test]

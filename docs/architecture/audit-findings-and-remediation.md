@@ -318,7 +318,9 @@ Two kinds vary the pattern:
   *risky* rows do, since that finding is about live abuse, not staleness. Theirs calls
   `set_enterprise_app_account_enabled` on the row's own SP: there is no application to start from.
   A risky managed identity gets no Fix and different advice (Microsoft: it can't be disabled like an
-  app; remove its Azure role assignments and federated credentials, or detach it).
+  app). Its Azure role assignments go, a user-assigned one can also be detached from its resource,
+  and tokens already issued can keep working for up to 24 hours. The item's recommendation reaches
+  exports only, so the `risky_service_principal` group's text says the same on screen.
 
 ## Redundant application permissions (Rule 18)
 

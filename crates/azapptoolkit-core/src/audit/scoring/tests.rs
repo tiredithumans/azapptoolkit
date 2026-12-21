@@ -2956,7 +2956,14 @@ fn a_risky_managed_identity_is_told_to_lose_its_access_not_its_sign_in() {
         identity.remediations
     );
     let advice = identity.recommendations.join(" ");
-    assert!(advice.contains("Azure role assignments"), "{advice}");
+    for fact in [
+        "remove its Azure role assignments",
+        // Never of any managed identity: a system-assigned one can't be detached.
+        "A user-assigned identity can also be detached",
+        "up to 24 hours",
+    ] {
+        assert!(advice.contains(fact), "{fact}: {advice}");
+    }
     assert!(!advice.contains("disable sign-in"), "{advice}");
 }
 

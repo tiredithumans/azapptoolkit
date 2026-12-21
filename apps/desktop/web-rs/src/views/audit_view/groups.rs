@@ -199,11 +199,13 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
     // from both. Advisory here (no group Fix, and `DisableSignIn` stays
     // owned by the `unused` group's row-mapping); the risky row still offers
     // its DisableSignIn Fix in the All-apps pane, where no per-group filter
-    // narrows it.
+    // narrows it. A managed identity gets no Fix, and this text is the only
+    // place on screen that says what to do instead: the scorer's advice
+    // (`apply_service_principal_risk`) reaches exports only.
     GroupSpec {
         key: "risky_service_principal",
         title: "Risky service principal (Identity Protection)",
-        blurb: "Microsoft Identity Protection flags these service principals as risky or compromised — token issuance may be happening now. Open each in Identity Protection before trusting it again; if it is unknown to you, disable sign-in (reversible) to stop its tokens.",
+        blurb: "Microsoft Identity Protection flags these service principals as risky or compromised — token issuance may be happening now. Open each in Identity Protection before trusting it again; if it is unknown to you, disable sign-in (reversible) to stop its tokens. A managed identity can't be disabled like an app: remove its Azure role assignments instead. A user-assigned identity can also be detached from its resource. Tokens already issued to it can keep working for up to 24 hours.",
         tab: "overview",
         section: GroupSection::Actionable,
     },

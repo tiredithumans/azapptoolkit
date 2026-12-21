@@ -1157,9 +1157,13 @@ pub fn disable_sign_in_remediation() -> RemediationAction {
 /// from stacking a second identical Fix on the same row.
 ///
 /// A managed identity gets other advice and no Fix: Microsoft says it can't be
-/// disabled like an app; its Azure role assignments go, or it is detached from
-/// its resource (Secure app identities, control 03.77:
+/// disabled like an app; its Azure role assignments go, a user-assigned one can
+/// also be detached from its resource, and cached tokens take up to 24 hours to
+/// expire (Secure app identities, control 03.77:
 /// <https://learn.microsoft.com/security/saf/scenarios/minimize-damage/ai-enabled-attacks-secure-app-identities>).
+/// Detaching is said for user-assigned ones only: a system-assigned identity
+/// belongs to its one resource. The Findings pane gives the same facts in this
+/// group's own text, since it never shows recommendations.
 pub fn apply_service_principal_risk(item: &mut AuditItem) {
     let Some(state) = item.sp_risk_state.as_deref() else {
         return;
@@ -1181,7 +1185,8 @@ pub fn apply_service_principal_risk(item: &mut AuditItem) {
         if managed_identity {
             "Open this principal in Identity Protection and investigate now. A managed identity \
              can't be disabled like an app: if the compromise looks real, remove its Azure role \
-             assignments and federated credentials, or detach it from the resource that uses it"
+             assignments. A user-assigned identity can also be detached from its resource. Tokens \
+             already issued to it can keep working for up to 24 hours"
         } else {
             "Open this principal in Identity Protection and investigate now — disable sign-in if \
              it is not a known integration or the compromise looks real"
