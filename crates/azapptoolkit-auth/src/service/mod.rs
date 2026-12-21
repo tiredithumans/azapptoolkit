@@ -51,9 +51,11 @@ use crate::token_cache::{
     load_refresh_token, save_refresh_token_if, scope_key,
 };
 use loopback::{listen_for_code, open_system_browser};
+use scopes::audience;
 use wire::{
-    IdClaims, TokenErrorBody, TokenResponse, build_cae_claims, classify_token_error,
-    is_request_loop, parse_id_token, parse_scopes, redacted_aad_error,
+    ClaimsChallenge, IdClaims, TokenErrorBody, TokenResponse, build_cae_claims,
+    classify_token_error, interactive_claims, is_request_loop, parse_id_token, parse_scopes,
+    redacted_aad_error, rejection_claims,
 };
 
 const REFRESH_LEEWAY_SECS: i64 = 60;
@@ -80,6 +82,41 @@ const REDIRECT_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 /// Per-`(tenant, scope_key)` refresh locks, created lazily. See
 /// `EntraAuthService::refresh_locks`.
 type RefreshLocks = Mutex<HashMap<(String, String), Arc<AsyncMutex<()>>>>;
+
+/// The claims challenges no silent grant could satisfy, per `(tenant,
+/// audience)`, each with the session epoch it was raised under. See
+/// `EntraAuthService::unmet_challenges`.
+type UnmetChallenges = Mutex<HashMap<(String, String), (u64, ClaimsChallenge)>>;
+
+/// A failed `/token` call: the classified error, plus the claims Entra asked
+/// the next interactive request to carry. They travel beside the error, not in
+/// it, because an [`AuthError`] is logged and crosses to the UI.
+struct TokenFailure {
+    error: AuthError,
+    claims: Option<ClaimsChallenge>,
+}
+
+impl From<AuthError> for TokenFailure {
+    fn from(error: AuthError) -> Self {
+        Self {
+            error,
+            claims: None,
+        }
+    }
+}
+
+impl From<TokenFailure> for AuthError {
+    fn from(failure: TokenFailure) -> Self {
+        failure.error
+    }
+}
+
+/// The error alone: `with_retries` logs this.
+impl std::fmt::Display for TokenFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
 
 /// Launches the `/authorize` URL for an interactive flow. See
 /// `EntraAuthService::open_browser`.
@@ -179,6 +216,19 @@ pub struct EntraAuthService {
     /// next, which stops a write run that straddled a same-tenant account
     /// switch. `Arc` so the blocking keyring write can check it.
     session_epoch: Arc<AtomicU64>,
+    /// What the last interrupted silent grant for each audience could not
+    /// satisfy: the claims challenge a resource raised, and any Entra answered
+    /// with. A refresh token cannot meet a Conditional Access authentication
+    /// context the operator has not completed, and a step-up that does not
+    /// name it never asks for it, so "Verify identity" used to loop. The next
+    /// step-up for the audience sends it ([`Self::unmet_challenge`]), once: a
+    /// policy may block the operator outright, and a challenge kept until it
+    /// was met would then block every later step-up and re-authentication.
+    ///
+    /// Keyed by audience, not scope set: a Graph step-up runs on the read
+    /// scopes whichever feature was challenged. An entry counts only under the
+    /// epoch it was raised in, so none outlives its session.
+    unmet_challenges: UnmetChallenges,
     http: reqwest::Client,
     /// Opens the `/authorize` URL of an interactive flow. Always
     /// [`open_system_browser`] in the app; a field (not a direct call) so tests
@@ -231,6 +281,7 @@ impl EntraAuthService {
             refresh_locks: Mutex::new(HashMap::new()),
             known_tenants: Mutex::new(HashMap::new()),
             session_epoch: Arc::new(AtomicU64::new(1)),
+            unmet_challenges: Mutex::new(HashMap::new()),
             http: token_http_client(),
             open_browser: Box::new(open_system_browser),
             browser_fallback: Mutex::new(None),
@@ -311,7 +362,8 @@ impl EntraAuthService {
                 pairs.append_pair("login_hint", hint);
             }
             // CAE: advertise the `cp1` client capability for a Graph scope set,
-            // so the code redeemed below mints a CAE token.
+            // so the code redeemed below mints a CAE token. A step-up adds the
+            // claims challenge it has to meet.
             if let Some(claims) = claims {
                 pairs.append_pair("claims", claims);
             }
@@ -328,7 +380,11 @@ impl EntraAuthService {
     /// [`TOKEN_RETRY_AFTER_MAX_SECS`], for the same reason. `params` carry the
     /// refresh token / code verifier, so only the grant type ever reaches the
     /// log label.
-    async fn post_token(&self, authority: &str, params: &[(&str, &str)]) -> Result<TokenResponse> {
+    async fn post_token(
+        &self,
+        authority: &str,
+        params: &[(&str, &str)],
+    ) -> std::result::Result<TokenResponse, TokenFailure> {
         let url = format!("{authority}/oauth2/v2.0/token");
         let label = format!("aad token {}", grant_type(params).unwrap_or("unknown"));
         with_retries(&label, retry_class_for(params), |_| {
@@ -342,16 +398,16 @@ impl EntraAuthService {
         &self,
         url: &str,
         params: &[(&str, &str)],
-    ) -> Attempt<TokenResponse, AuthError> {
+    ) -> Attempt<TokenResponse, TokenFailure> {
         let mut resp = match self.http.post(url).form(params).send().await {
             Ok(resp) => resp,
-            Err(e) if e.is_timeout() => return Attempt::Done(Err(e.into())),
+            Err(e) if e.is_timeout() => return Attempt::Done(Err(AuthError::Http(e).into())),
             Err(e) => {
                 return Attempt::Retry {
                     reason: RetryReason::Transient,
                     status: None,
                     retry_after_secs: None,
-                    err: AuthError::Http(e),
+                    err: AuthError::Http(e).into(),
                 };
             }
         };
@@ -398,16 +454,17 @@ impl EntraAuthService {
                         // or an outage, and says so.
                         let entra_shaped = status.is_success()
                             && content_type_class(content_type.as_deref()) == "json";
-                        return Attempt::Done(Err(if entra_shaped {
+                        let err = if entra_shaped {
                             AuthError::TokenExchange("token response too large".into())
                         } else {
                             not_entras_answer(status, content_type.as_deref())
-                        }));
+                        };
+                        return Attempt::Done(Err(err.into()));
                     }
                     body.extend_from_slice(&chunk);
                 }
                 Ok(None) => break,
-                Err(e) => return Attempt::Done(Err(e.into())),
+                Err(e) => return Attempt::Done(Err(AuthError::Http(e).into())),
             }
         }
         if status.is_success() {
@@ -424,9 +481,9 @@ impl EntraAuthService {
                         content_type = content_type.as_deref().unwrap_or("<none>"),
                         "AAD token endpoint returned success with a non-JSON body"
                     );
-                    Err(not_entras_answer(status, content_type.as_deref()))
+                    Err(not_entras_answer(status, content_type.as_deref()).into())
                 }
-                Err(e) => Err(e.into()),
+                Err(e) => Err(AuthError::Serde(e).into()),
             });
         }
         let err = if let Ok(err_body) = serde_json::from_slice::<TokenErrorBody>(&body) {
@@ -473,6 +530,13 @@ impl EntraAuthService {
             );
             not_entras_answer(status, content_type.as_deref())
         };
+        // Only an interrupt sends the operator to `/authorize`, which is where
+        // the claims Entra names go.
+        let claims = match &err {
+            AuthError::InteractionRequired(_) => rejection_claims(&body),
+            _ => None,
+        };
+        let err = TokenFailure { error: err, claims };
         if retry_after_secs.is_some_and(|s| s > TOKEN_RETRY_AFTER_MAX_SECS) {
             // Waiting it out would hold the caller's per-scope refresh lock
             // (and, on the interactive paths, the operator) for minutes; fail
@@ -615,13 +679,15 @@ impl EntraAuthService {
     /// ride both the `/authorize` URL and the code redemption, so the token the
     /// caller seeds into the CAE cache slot is one the Graph adapters
     /// (`ScopedTokenAdapter::new_cae`) may serve. Pass it for a Graph scope
-    /// set.
+    /// set. `challenge` is the claims challenge a step-up has to meet; it rides
+    /// both requests too.
     async fn run_auth_code_flow(
         &self,
         scopes: &[String],
         prompt: &str,
         login_hint: Option<&str>,
         cae: bool,
+        challenge: Option<&ClaimsChallenge>,
     ) -> Result<(TokenResponse, IdClaims)> {
         let authority = format!("{}/{}", self.auth_root, self.tenant_id);
 
@@ -641,7 +707,7 @@ impl EntraAuthService {
         let nonce = CsrfToken::new_random();
 
         let scope = scopes.join(" ");
-        let cae_claims = cae.then(|| build_cae_claims(None));
+        let request_claims = interactive_claims(cae, challenge);
         let auth_url = self.authorize_url(
             &authority,
             &redirect,
@@ -651,7 +717,7 @@ impl EntraAuthService {
             &scope,
             prompt,
             login_hint,
-            cae_claims.as_deref(),
+            request_claims.as_deref(),
         )?;
 
         // Log the non-sensitive fields needed to diagnose AAD rejections
@@ -714,7 +780,7 @@ impl EntraAuthService {
             ("code_verifier", verifier_secret.as_str()),
             ("scope", scope.as_str()),
         ];
-        if let Some(claims) = cae_claims.as_deref() {
+        if let Some(claims) = request_claims.as_deref() {
             params.push(("claims", claims));
         }
         let token = self.post_token(&authority, &params).await?;
@@ -747,7 +813,7 @@ impl EntraAuthService {
         // The Graph read scopes: minted CAE, the slot `graph_for` reads.
         let initial_scopes = self.default_graph_read_scopes();
         let (token, claims) = self
-            .run_auth_code_flow(&initial_scopes, "select_account", None, true)
+            .run_auth_code_flow(&initial_scopes, "select_account", None, true, None)
             .await?;
 
         let tenant_id = claims
@@ -785,6 +851,7 @@ impl EntraAuthService {
         let fence = {
             let mut registry = self.known_tenants.lock();
             self.cache.invalidate_tenant(&tenant_id);
+            self.forget_challenges(&tenant_id, self.session_epoch());
             // The previous account's registration goes too: a concurrent
             // acquisition between here and the store below would otherwise
             // resolve the old account under the new epoch and cache its token
@@ -842,6 +909,12 @@ impl EntraAuthService {
     /// registration, an external factor) a policy demands for that audience.
     /// The new refresh token carries the satisfied claims, so later silent
     /// refreshes for the resource succeed.
+    ///
+    /// It carries the claims challenge the last interrupted grant for that
+    /// audience left unmet (see `Self::unmet_challenges`), because Entra asks
+    /// for an authentication context only when the request names it. The round
+    /// trip uses the challenge up whatever its result; the retried command is
+    /// challenged again if it still needs to be.
     ///
     /// The recovery path for [`AuthError::InteractionRequired`]. It is
     /// scope-targeted on purpose: re-authenticating on the Graph read scopes
@@ -905,6 +978,13 @@ impl EntraAuthService {
                 .ok_or(AuthError::NotSignedIn)?;
             (tenant, self.session_epoch())
         };
+        // Consent asks for a permission, not for proof: a challenge the
+        // operator cannot meet would only stand in the way of it.
+        let challenge = if prompt == "login" {
+            self.unmet_challenge(tenant_id, scopes, fence)
+        } else {
+            None
+        };
 
         // The round trip needs an ID token (to confirm the same account
         // completed it) and a refresh token, so ensure the OIDC/offline scopes
@@ -920,9 +1000,17 @@ impl EntraAuthService {
         }
 
         let cae = self.is_graph_scope_set(scopes);
-        let (token, claims) = self
-            .run_auth_code_flow(&auth_scopes, prompt, tenant.username.as_deref(), cae)
-            .await?;
+        let flow = self
+            .run_auth_code_flow(
+                &auth_scopes,
+                prompt,
+                tenant.username.as_deref(),
+                cae,
+                challenge.as_ref(),
+            )
+            .await;
+        self.challenge_spent(tenant_id, scopes, challenge, fence, &flow);
+        let (token, claims) = flow?;
 
         // Defense-in-depth: a consent/login screen can switch tenant/account
         // even with a login_hint. Refuse to cache a token for a different
@@ -987,6 +1075,106 @@ impl EntraAuthService {
     /// that just started a session stores under.
     fn bump_session_epoch(&self) -> u64 {
         self.session_epoch.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Remembers what a silent grant for `scopes` was interrupted over: the
+    /// challenge in `sent`, the `claims` parameter it carried, merged with the
+    /// one Entra `answered`. Whether there was anything to remember. An
+    /// interrupt that names nothing leaves an earlier challenge standing. One
+    /// is remembered only for the live session `fence` names: not once the
+    /// epoch moved, nor while the tenant is not registered (a launch restore,
+    /// or a grant that outlived a dead-session purge), because what follows
+    /// those is a plain sign-in or re-authentication.
+    fn remember_challenge(
+        &self,
+        tenant_id: &str,
+        scopes: &[String],
+        sent: Option<&str>,
+        answered: Option<ClaimsChallenge>,
+        fence: u64,
+    ) -> bool {
+        let challenge = match (sent.and_then(ClaimsChallenge::parse), answered) {
+            (Some(raised), Some(answered)) => raised.merged_with(answered),
+            (Some(only), None) | (None, Some(only)) => only,
+            (None, None) => return false,
+        };
+        let Some(audience) = audience(scopes) else {
+            return false;
+        };
+        let registry = self.known_tenants.lock();
+        if self.session_epoch() != fence || !registry.contains_key(tenant_id) {
+            return false;
+        }
+        let mut unmet = self.unmet_challenges.lock();
+        unmet.insert(
+            (tenant_id.to_string(), audience.to_string()),
+            (fence, challenge),
+        );
+        true
+    }
+
+    /// The challenge a step-up for `scopes`' audience has to meet, if one was
+    /// raised in the session `fence` names.
+    fn unmet_challenge(
+        &self,
+        tenant_id: &str,
+        scopes: &[String],
+        fence: u64,
+    ) -> Option<ClaimsChallenge> {
+        let key = (tenant_id.to_string(), audience(scopes)?.to_string());
+        self.unmet_challenges
+            .lock()
+            .get(&key)
+            .filter(|(raised_under, _)| *raised_under == fence)
+            .map(|(_, challenge)| challenge.clone())
+    }
+
+    /// Settles the challenge a browser round trip `carried`, once that ended
+    /// with `flow`: it is used up whatever the result. No result can be left
+    /// out, `Cancelled` least of all: Entra's block page never redirects back,
+    /// so a policy the operator cannot meet looks like a closed tab. A command
+    /// that still needs the challenge is given it again.
+    ///
+    /// Another challenge, raised while the browser was open, was not in this
+    /// round trip and stays. A rejected code is the exception: the UI reads
+    /// `invalid_grant` as a dead session, so it drops them all.
+    fn challenge_spent<T>(
+        &self,
+        tenant_id: &str,
+        scopes: &[String],
+        carried: Option<ClaimsChallenge>,
+        fence: u64,
+        flow: &Result<T>,
+    ) {
+        if matches!(flow, Err(AuthError::InvalidGrant(_))) {
+            self.forget_challenges(tenant_id, fence);
+            return;
+        }
+        let (Some(carried), Some(audience)) = (carried, audience(scopes)) else {
+            return;
+        };
+        let key = (tenant_id.to_string(), audience.to_string());
+        let mut unmet = self.unmet_challenges.lock();
+        if unmet.get(&key) == Some(&(fence, carried)) {
+            unmet.remove(&key);
+        }
+    }
+
+    /// Drops every challenge raised for `tenant_id` up to the session `epoch`
+    /// names, which has ended.
+    fn forget_challenges(&self, tenant_id: &str, epoch: u64) {
+        self.unmet_challenges
+            .lock()
+            .retain(|(tenant, _), (raised_under, _)| tenant != tenant_id || *raised_under > epoch);
+    }
+
+    /// The verdict that the session `fence` names has no usable refresh token
+    /// — the one place this file reaches it, so that no path to it leaves a
+    /// challenge behind: the re-authentication it sends the operator to must
+    /// not hang on a policy the dead session failed.
+    fn session_dead(&self, tenant_id: &str, fence: u64) -> AuthError {
+        self.forget_challenges(tenant_id, fence);
+        AuthError::RefreshTokenMissing(tenant_id.to_string())
     }
 
     /// The lazily-created refresh lock for a `(tenant, scope set)`, keyed
@@ -1256,7 +1444,7 @@ impl EntraAuthService {
                 tokio::task::spawn_blocking(move || load_refresh_token(&t, &oid))
                     .await
                     .map_err(|e| AuthError::Keyring(format!("keyring read task failed: {e}")))??
-                    .ok_or_else(|| AuthError::RefreshTokenMissing(tenant.tenant_id.clone()))?
+                    .ok_or_else(|| self.session_dead(&tenant.tenant_id, fence))?
             });
             let mut params = vec![
                 ("client_id", self.client_id.as_str()),
@@ -1270,7 +1458,10 @@ impl EntraAuthService {
             }
             match self.post_token(&authority, &params).await {
                 Ok(t) => break t,
-                Err(AuthError::InvalidGrant(reason)) => {
+                Err(TokenFailure {
+                    error: AuthError::InvalidGrant(reason),
+                    ..
+                }) => {
                     // The refresh token we sent is no longer usable. Purge it and
                     // drop any cached access tokens for the tenant so the next call
                     // surfaces a clean "not signed in" rather than looping on a
@@ -1304,7 +1495,7 @@ impl EntraAuthService {
                         }
                         // The newer session stays; the caller's silent retry
                         // (`refresh_session`) picks it up.
-                        return Err(AuthError::RefreshTokenMissing(tenant.tenant_id.clone()));
+                        return Err(self.session_dead(&tenant.tenant_id, fence));
                     }
                     // Deleted, already gone, or the keyring failed (ignored, as the
                     // purge always was): the session is dead either way — unless
@@ -1317,9 +1508,12 @@ impl EntraAuthService {
                         registry.remove(&tenant.tenant_id);
                     }
                     drop(registry);
-                    return Err(AuthError::RefreshTokenMissing(tenant.tenant_id.clone()));
+                    return Err(self.session_dead(&tenant.tenant_id, fence));
                 }
-                Err(AuthError::ConsentRequired(reason)) => {
+                Err(TokenFailure {
+                    error: AuthError::ConsentRequired(reason),
+                    ..
+                }) => {
                     // The refresh token is still valid — only these specific scopes
                     // lack consent, which a silent grant cannot obtain. Do NOT purge
                     // (that would sign the user out over a missing optional scope);
@@ -1327,18 +1521,24 @@ impl EntraAuthService {
                     tracing::info!(tenant_id = %tenant.tenant_id, %scope, %reason, "scope needs interactive consent");
                     return Err(AuthError::ConsentRequired(reason));
                 }
-                Err(AuthError::InteractionRequired(reason)) => {
+                Err(TokenFailure {
+                    error: AuthError::InteractionRequired(reason),
+                    claims: answered,
+                }) => {
                     // A Conditional Access step-up for THIS resource (MFA,
                     // registration, an external challenge). The refresh token is
                     // still valid for every other audience — MSAL keeps the account
                     // on `InteractionRequiredAuthError` — so do NOT purge, drop the
                     // cached tokens or forget the tenant: that signed the operator
                     // out of Graph browsing over an ARM-only MFA policy. Surface so
-                    // the caller can run `step_up_for_scopes`.
-                    tracing::info!(tenant_id = %tenant.tenant_id, %scope, %reason, "resource needs an interactive step-up");
+                    // the caller can run `step_up_for_scopes`, which sends the
+                    // claims this grant could not satisfy.
+                    let challenged =
+                        self.remember_challenge(&tenant.tenant_id, scopes, claims, answered, fence);
+                    tracing::info!(tenant_id = %tenant.tenant_id, %scope, %reason, challenged, "resource needs an interactive step-up");
                     return Err(AuthError::InteractionRequired(reason));
                 }
-                Err(e) => return Err(e),
+                Err(failure) => return Err(failure.error),
             }
         };
 
@@ -1440,6 +1640,7 @@ impl EntraAuthService {
         if self.session_epoch() == bumped {
             self.cache.invalidate_tenant(tenant_id);
             registry.remove(tenant_id);
+            self.forget_challenges(tenant_id, bumped);
         }
     }
 
@@ -1633,9 +1834,20 @@ impl EntraAuthService {
             self.session_epoch()
         };
         let initial_scopes = self.default_graph_read_scopes();
-        let (token, claims) = self
-            .run_auth_code_flow(&initial_scopes, "login", tenant.username.as_deref(), true)
-            .await?;
+        // This is the Graph read scopes' step-up too, so it meets what Graph
+        // was last challenged for.
+        let challenge = self.unmet_challenge(&tenant.tenant_id, &initial_scopes, fence);
+        let flow = self
+            .run_auth_code_flow(
+                &initial_scopes,
+                "login",
+                tenant.username.as_deref(),
+                true,
+                challenge.as_ref(),
+            )
+            .await;
+        self.challenge_spent(&tenant.tenant_id, &initial_scopes, challenge, fence, &flow);
+        let (token, claims) = flow?;
 
         // Defense-in-depth (mirrors `consent_for_scopes`): a login screen can
         // switch tenant/account even with a login_hint.
@@ -1772,6 +1984,7 @@ mod tests {
             refresh_locks: Mutex::new(HashMap::new()),
             known_tenants: Mutex::new(HashMap::new()),
             session_epoch: Arc::new(AtomicU64::new(1)),
+            unmet_challenges: Mutex::new(HashMap::new()),
             // The production client, so its redirect policy is under test.
             http: token_http_client(),
             open_browser,
@@ -4120,6 +4333,632 @@ mod tests {
             matches!(result, Err(AuthError::ConsentRequired(_))),
             "{result:?}"
         );
+    }
+
+    // ---- X26: a step-up carries the challenge no silent grant could meet ----
+
+    const ACRS: &str = r#"{"access_token":{"acrs":{"essential":true,"value":"c1"}}}"#;
+    const POLIDS: &str =
+        r#"{"access_token":{"polids":{"essential":true,"values":["policy-guid"]}}}"#;
+
+    /// Entra's answer to a silent grant that needs the operator, with the
+    /// `claims` member set to `claims` (absent when null).
+    fn interrupt(claims: serde_json::Value) -> serde_json::Value {
+        let mut body = serde_json::json!({
+            "error": "interaction_required",
+            "error_description": "AADSTS50076: you must use multi-factor authentication"
+        });
+        if !claims.is_null() {
+            body["claims"] = claims;
+        }
+        body
+    }
+
+    /// A signed-in service whose silent grants all get `interrupted` and whose
+    /// browser round trips succeed, plus the authorize URL it last opened.
+    async fn interrupted_service(
+        server: &MockServer,
+        tenant: &str,
+        oid: &str,
+        interrupted: serde_json::Value,
+    ) -> (EntraAuthService, Arc<Mutex<Option<String>>>) {
+        let mut svc = signed_in_service(server.uri(), tenant, oid);
+        let (nonce, url_slot) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
+        svc.open_browser = recording_opener(
+            redirecting_opener(nonce.clone(), Arc::new(AtomicUsize::new(0))),
+            url_slot.clone(),
+        );
+        Mock::given(method("POST"))
+            .and(path(format!("/{tenant}/oauth2/v2.0/token")))
+            .and(wiremock::matchers::body_string_contains(
+                "grant_type=refresh_token",
+            ))
+            .respond_with(ResponseTemplate::new(400).set_body_json(interrupted))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/{tenant}/oauth2/v2.0/token")))
+            .and(wiremock::matchers::body_string_contains(
+                "grant_type=authorization_code",
+            ))
+            .respond_with(interactive_token_response(tenant, Some(oid), None, nonce))
+            .mount(server)
+            .await;
+        (svc, url_slot)
+    }
+
+    /// A Graph write answered `401 insufficient_claims` with `challenge`, whose
+    /// silent re-mint Entra then interrupts.
+    async fn challenged_write(svc: &EntraAuthService, tenant: &str, challenge: &str) -> AuthError {
+        svc.access_token_for_scopes_cae(
+            tenant,
+            &svc.default_graph_write_scopes(),
+            Some(&URL_SAFE_NO_PAD.encode(challenge)),
+        )
+        .await
+        .expect_err("the silent grant is interrupted")
+    }
+
+    /// The `claims` of the last authorize URL, parsed.
+    fn authorize_claims(url_slot: &Mutex<Option<String>>) -> serde_json::Value {
+        serde_json::from_str(&recorded_query(url_slot)["claims"]).unwrap()
+    }
+
+    /// Asserts the next Graph step-up sends exactly what one with no challenge
+    /// behind it always has.
+    async fn assert_plain_step_up(
+        svc: &EntraAuthService,
+        tenant: &str,
+        url_slot: &Mutex<Option<String>>,
+        why: &str,
+    ) {
+        svc.step_up_where_required(tenant, &svc.default_graph_write_scopes())
+            .await
+            .unwrap();
+        assert_eq!(
+            recorded_query(url_slot)["claims"],
+            build_cae_claims(None),
+            "{why}"
+        );
+    }
+
+    /// The loop: a Graph write needs an authentication context, the silent
+    /// grant cannot meet it, and "Verify identity" ran a sign-in that never
+    /// named it, so the retried write was challenged again. The step-up now
+    /// asks for what the resource and Entra each named, on the read scopes
+    /// though the challenge came from the write set, and once it succeeds the
+    /// next one is a plain one again.
+    #[tokio::test]
+    async fn a_step_up_carries_the_challenge_the_silent_grant_could_not_meet() {
+        let server = MockServer::start().await;
+        let (tenant, oid) = ("unmet-tenant", "unmet-oid");
+        let (svc, url_slot) =
+            interrupted_service(&server, tenant, oid, interrupt(POLIDS.into())).await;
+
+        let error = challenged_write(&svc, tenant, ACRS).await;
+
+        assert!(
+            matches!(error, AuthError::InteractionRequired(_)),
+            "{error:?}"
+        );
+        // The error crosses to the UI and the log; the challenge does not.
+        let shown = format!("{error} {error:?}");
+        assert!(
+            !shown.contains("acrs") && !shown.contains("policy-guid"),
+            "{shown}"
+        );
+
+        svc.step_up_where_required(tenant, &svc.default_graph_write_scopes())
+            .await
+            .unwrap();
+
+        let query = recorded_query(&url_slot);
+        assert_eq!(query["prompt"], "login");
+        assert!(query["scope"].contains("Directory.Read.All"), "{query:?}");
+        let merged = serde_json::json!({ "access_token": {
+            "acrs": { "essential": true, "value": "c1" },
+            "polids": { "essential": true, "values": ["policy-guid"] },
+            "xms_cc": { "values": ["cp1"] },
+        }});
+        assert_eq!(authorize_claims(&url_slot), merged);
+        // The code redemption asks for the same.
+        let requests = server.received_requests().await.unwrap();
+        let redeemed: HashMap<String, String> =
+            url::form_urlencoded::parse(&requests.last().unwrap().body)
+                .into_owned()
+                .collect();
+        assert_eq!(redeemed["grant_type"], "authorization_code");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&redeemed["claims"]).unwrap(),
+            merged
+        );
+
+        assert!(svc.unmet_challenges.lock().is_empty());
+        assert_plain_step_up(&svc, tenant, &url_slot, "the challenge was met").await;
+    }
+
+    /// Entra's own `claims` are enough, for any audience. A non-Graph one stays
+    /// non-CAE: its token is cached where the plain adapters read, so the
+    /// challenge must not bring the `cp1` capability with it.
+    #[tokio::test]
+    async fn a_non_graph_step_up_carries_entras_claims_without_the_cae_capability() {
+        let server = MockServer::start().await;
+        let (tenant, oid) = ("unmet-arm-tenant", "unmet-arm-oid");
+        let answered = r#"{"access_token":{"polids":{"essential":true,"values":["policy-guid"]},"xms_cc":{"values":["cp1"]}}}"#;
+        let (svc, url_slot) =
+            interrupted_service(&server, tenant, oid, interrupt(answered.into())).await;
+
+        svc.step_up_where_required(tenant, &arm_scopes())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            authorize_claims(&url_slot),
+            serde_json::from_str::<serde_json::Value>(POLIDS).unwrap()
+        );
+        assert!(svc.cache.get(tenant, &arm_scopes(), false).is_some());
+        assert!(svc.cache.get(tenant, &arm_scopes(), true).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_challenge_rides_only_its_own_audiences_step_up() {
+        let server = MockServer::start().await;
+        let (tenant, oid) = ("unmet-audience-tenant", "unmet-audience-oid");
+        let (svc, url_slot) =
+            interrupted_service(&server, tenant, oid, interrupt(serde_json::Value::Null)).await;
+        challenged_write(&svc, tenant, ACRS).await;
+
+        svc.step_up_for_scopes(tenant, &arm_scopes()).await.unwrap();
+
+        assert!(!recorded_query(&url_slot).contains_key("claims"));
+        // Nor did that step-up use Graph's challenge up.
+        svc.step_up_for_scopes(tenant, &svc.default_graph_read_scopes())
+            .await
+            .unwrap();
+        assert_eq!(
+            authorize_claims(&url_slot)["access_token"]["acrs"]["value"],
+            "c1"
+        );
+    }
+
+    /// Consent is not proof: its screen is asked for as it always was, and the
+    /// challenge waits for the step-up that can meet it.
+    #[tokio::test]
+    async fn consent_neither_carries_nor_clears_a_challenge() {
+        let server = MockServer::start().await;
+        let (tenant, oid) = ("unmet-consent-tenant", "unmet-consent-oid");
+        let (svc, url_slot) =
+            interrupted_service(&server, tenant, oid, interrupt(serde_json::Value::Null)).await;
+        challenged_write(&svc, tenant, ACRS).await;
+
+        svc.consent_for_scopes(tenant, &svc.default_graph_write_scopes())
+            .await
+            .unwrap();
+
+        assert_eq!(recorded_query(&url_slot)["claims"], build_cae_claims(None));
+        assert_eq!(svc.unmet_challenges.lock().len(), 1);
+    }
+
+    /// Runs `flow`, whose browser never comes back, until the operator's Cancel
+    /// ends it.
+    async fn abandoned<T>(svc: &EntraAuthService, flow: impl Future<Output = T>) -> T {
+        let mut flow = std::pin::pin!(flow);
+        loop {
+            tokio::select! {
+                result = &mut flow => return result,
+                () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {
+                    svc.cancel_interactive();
+                }
+            }
+        }
+    }
+
+    /// A challenge the operator cannot meet: Entra shows its block page and
+    /// never redirects, so all the app sees is an abandoned browser. Kept, the
+    /// challenge went along with every later step-up and re-authentication and
+    /// blocked those too, until a sign-out. One browser flow uses it up, and
+    /// the challenged command, if it is retried, is given it again.
+    #[tokio::test]
+    async fn a_challenge_the_operator_cannot_meet_blocks_one_browser_flow_only() {
+        for (n, blocked_reauth) in [false, true].into_iter().enumerate() {
+            let server = MockServer::start().await;
+            let (tenant, oid) = (format!("blocked-{n}-tenant"), format!("blocked-{n}-oid"));
+            let (mut svc, url_slot) =
+                interrupted_service(&server, &tenant, &oid, interrupt(serde_json::Value::Null))
+                    .await;
+            let context = svc.tenant_context(&tenant).unwrap();
+            let (read, write) = (
+                svc.default_graph_read_scopes(),
+                svc.default_graph_write_scopes(),
+            );
+            let working = std::mem::replace(
+                &mut svc.open_browser,
+                recording_opener(Box::new(|_| Ok(())), url_slot.clone()),
+            );
+            challenged_write(&svc, &tenant, ACRS).await;
+
+            let blocked = if blocked_reauth {
+                abandoned(&svc, svc.reauthenticate(&context))
+                    .await
+                    .map(|_| ())
+            } else {
+                abandoned(&svc, svc.step_up_where_required(&tenant, &write)).await
+            };
+
+            assert!(matches!(blocked, Err(AuthError::Cancelled)), "{blocked:?}");
+            let carried = authorize_claims(&url_slot);
+            assert_eq!(carried["access_token"]["acrs"]["value"], "c1");
+
+            // An ordinary interrupt later, with nothing named: both ways back
+            // ask for what they always have.
+            svc.open_browser = working;
+            let ordinary = svc.access_token_for_scopes_cae(&tenant, &read, None).await;
+            assert!(
+                matches!(ordinary, Err(AuthError::InteractionRequired(_))),
+                "{ordinary:?}"
+            );
+            svc.reauthenticate(&context).await.unwrap();
+            assert_eq!(recorded_query(&url_slot)["claims"], build_cae_claims(None));
+            assert_plain_step_up(&svc, &tenant, &url_slot, "the challenge was used up").await;
+
+            // The command that needs c1 still gets its step-up.
+            challenged_write(&svc, &tenant, ACRS).await;
+            svc.step_up_where_required(&tenant, &write).await.unwrap();
+            assert_eq!(authorize_claims(&url_slot), carried);
+        }
+    }
+
+    /// A challenge raised while the browser is open was not in that round trip,
+    /// so whether it completes or is abandoned, the next step-up carries it.
+    #[tokio::test]
+    async fn a_challenge_raised_while_the_browser_is_open_outlives_that_flow() {
+        for completes in [false, true] {
+            let server = MockServer::start().await;
+            let (tenant, oid) = (format!("newer-{completes}-tenant"), "newer-oid");
+            let tenant = tenant.as_str();
+            let (mut svc, url_slot) =
+                interrupted_service(&server, tenant, oid, interrupt(serde_json::Value::Null)).await;
+            let working = std::mem::replace(
+                &mut svc.open_browser,
+                recording_opener(Box::new(|_| Ok(())), url_slot.clone()),
+            );
+            challenged_write(&svc, tenant, ACRS).await;
+            let write = svc.default_graph_write_scopes();
+            {
+                let mut flow = std::pin::pin!(svc.step_up_where_required(tenant, &write));
+                tokio::select! {
+                    ended = &mut flow => panic!("the browser is still open: {ended:?}"),
+                    () = async {
+                        while url_slot.lock().is_none() {
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        }
+                        challenged_write(&svc, tenant, &ACRS.replace("c1", "c2")).await;
+                    } => {}
+                }
+                if completes {
+                    let opened = url_slot.lock().clone().unwrap();
+                    working(&opened).unwrap();
+                    flow.await.unwrap();
+                } else {
+                    abandoned(&svc, flow).await.unwrap_err();
+                }
+            }
+            assert_eq!(
+                authorize_claims(&url_slot)["access_token"]["acrs"]["value"],
+                "c1"
+            );
+
+            svc.open_browser = working;
+            svc.step_up_where_required(tenant, &write).await.unwrap();
+
+            assert_eq!(
+                authorize_claims(&url_slot)["access_token"]["acrs"]["value"],
+                "c2",
+                "completes: {completes}"
+            );
+        }
+    }
+
+    /// `reauthenticate` is the Graph read scopes' other step-up ("Refresh
+    /// token" falls back to it), so it meets the challenge too.
+    #[tokio::test]
+    async fn a_live_sessions_reauthentication_meets_the_graph_challenge() {
+        let server = MockServer::start().await;
+        let (tenant, oid) = ("unmet-reauth-tenant", "unmet-reauth-oid");
+        let (svc, url_slot) =
+            interrupted_service(&server, tenant, oid, interrupt(POLIDS.into())).await;
+        assert!(svc.refresh_session(tenant).await.is_err());
+        let context = svc.tenant_context(tenant).unwrap();
+
+        svc.reauthenticate(&context).await.unwrap();
+
+        let claims = authorize_claims(&url_slot);
+        assert_eq!(
+            claims["access_token"]["polids"]["values"][0], "policy-guid",
+            "{claims}"
+        );
+        assert!(svc.unmet_challenges.lock().is_empty());
+    }
+
+    /// However a session is found dead, the first re-authentication is the
+    /// plain one it always was: a challenge that session failed must not stand
+    /// between the operator and signing back in.
+    #[tokio::test]
+    async fn a_dead_session_drops_its_challenges() {
+        for case in ["purged", "missing", "replaced-twice", "rejected-code"] {
+            let server = MockServer::start().await;
+            let (tenant, oid) = (format!("dead-{case}-tenant"), format!("dead-{case}-oid"));
+            let (mut svc, url_slot) =
+                interrupted_service(&server, &tenant, &oid, interrupt(serde_json::Value::Null))
+                    .await;
+            challenged_write(&svc, &tenant, ACRS).await;
+            let context = svc.tenant_context(&tenant).unwrap();
+            if case == "missing" {
+                delete_refresh_token(&tenant, &oid).unwrap();
+            }
+            let dead = MockServer::start().await;
+            let (t, o, posts) = (tenant.clone(), oid.clone(), AtomicUsize::new(0));
+            Mock::given(method("POST"))
+                .respond_with(move |_: &wiremock::Request| {
+                    if case == "replaced-twice" {
+                        let n = posts.fetch_add(1, Ordering::SeqCst);
+                        save_refresh_token(&t, &o, &format!("rt-newer-{n}")).unwrap();
+                    }
+                    ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                        "error": "invalid_grant",
+                        "error_description": "AADSTS70008: The code or refresh token has expired"
+                    }))
+                })
+                .mount(&dead)
+                .await;
+            let live = std::mem::replace(&mut svc.auth_root, dead.uri());
+
+            // Every one of these reaches the UI as `refresh_missing`.
+            let result = if case == "rejected-code" {
+                svc.consent_for_scopes(&tenant, &arm_scopes()).await
+            } else {
+                svc.refresh_session(&tenant).await
+            };
+
+            assert!(
+                matches!(
+                    result,
+                    Err(AuthError::RefreshTokenMissing(_) | AuthError::InvalidGrant(_))
+                ),
+                "{case}: {result:?}"
+            );
+            svc.auth_root = live;
+            svc.reauthenticate(&context).await.unwrap();
+            assert_eq!(
+                recorded_query(&url_slot)["claims"],
+                build_cae_claims(None),
+                "{case}"
+            );
+        }
+    }
+
+    /// `session_dead` is the only way the service says a session's refresh
+    /// token is gone, so a new path to that verdict drops the challenges too.
+    #[test]
+    fn only_session_dead_declares_a_session_dead() {
+        let production = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
+        let verdicts: Vec<usize> = production
+            .match_indices("AuthError::RefreshTokenMissing(")
+            .map(|(at, _)| at)
+            .collect();
+        let helper = production.find("fn session_dead(").unwrap();
+        let end = helper + production[helper..].find("\n    }\n").unwrap();
+        assert!(
+            matches!(verdicts[..], [only] if (helper..end).contains(&only)),
+            "RefreshTokenMissing is constructed outside session_dead"
+        );
+    }
+
+    /// A grant still in flight when the session was purged leaves nothing for
+    /// the re-authentication that follows.
+    #[test]
+    fn an_interrupt_after_the_purge_remembers_no_challenge() {
+        let (tenant, oid) = ("unmet-purged-tenant", "unmet-purged-oid");
+        let svc = signed_in_service("http://localhost".into(), tenant, oid);
+        let (write, fence) = (svc.default_graph_write_scopes(), svc.session_epoch());
+        let interrupted = || svc.remember_challenge(tenant, &write, Some(ACRS), None, fence);
+
+        assert!(interrupted());
+        svc.forget_challenges(tenant, fence);
+        svc.known_tenants.lock().remove(tenant);
+        assert!(!interrupted());
+        assert!(svc.unmet_challenges.lock().is_empty());
+    }
+
+    /// A challenge belongs to the session it was raised in: a sign-out, a
+    /// sign-in or any other move of the epoch ends it, and an interrupt that
+    /// lands after the move leaves nothing for the next session.
+    #[tokio::test]
+    async fn a_challenge_does_not_outlive_its_session() {
+        let server = MockServer::start().await;
+        let (tenant, oid) = ("unmet-epoch-tenant", "unmet-epoch-oid");
+        let (svc, url_slot) =
+            interrupted_service(&server, tenant, oid, interrupt(serde_json::Value::Null)).await;
+        let context = svc.tenant_context(tenant).unwrap();
+        let write = svc.default_graph_write_scopes();
+
+        // The epoch alone, which also shuts out a grant it overtook: that one
+        // must not replace what the new session was challenged for.
+        challenged_write(&svc, tenant, ACRS).await;
+        let before = svc.session_epoch();
+        svc.bump_session_epoch();
+        assert_plain_step_up(&svc, tenant, &url_slot, "the epoch moved").await;
+        challenged_write(&svc, tenant, &ACRS.replace("c1", "c2")).await;
+        assert!(!svc.remember_challenge(tenant, &write, Some(ACRS), None, before));
+        svc.step_up_where_required(tenant, &write).await.unwrap();
+        assert_eq!(
+            authorize_claims(&url_slot)["access_token"]["acrs"]["value"],
+            "c2"
+        );
+
+        // A sign-in neither carries it nor keeps it.
+        challenged_write(&svc, tenant, ACRS).await;
+        assert_eq!(svc.unmet_challenges.lock().len(), 1);
+        svc.sign_in().await.unwrap();
+        assert_eq!(recorded_query(&url_slot)["claims"], build_cae_claims(None));
+        assert!(svc.unmet_challenges.lock().is_empty());
+        assert_plain_step_up(&svc, tenant, &url_slot, "a new sign-in").await;
+
+        // A sign-out drops it, and a grant it overtook leaves none behind.
+        challenged_write(&svc, tenant, ACRS).await;
+        let fence = svc.session_epoch();
+        svc.sign_out(&context).await.unwrap();
+        assert!(svc.unmet_challenges.lock().is_empty());
+        assert!(!svc.remember_challenge(tenant, &write, Some(ACRS), None, fence));
+        assert!(svc.unmet_challenges.lock().is_empty());
+    }
+
+    /// A launch restore has no session to step up in, so its interrupt leaves
+    /// nothing for the sign-in card it ends at.
+    #[tokio::test]
+    async fn an_interrupted_restore_remembers_no_challenge() {
+        let server = MockServer::start().await;
+        let (tenant, oid) = ("unmet-restore-tenant", "unmet-restore-oid");
+        let (svc, _) = interrupted_service(&server, tenant, oid, interrupt(POLIDS.into())).await;
+        let context = svc.known_tenants.lock().remove(tenant).unwrap();
+
+        let result = svc.restore_session(&context).await;
+
+        assert!(
+            matches!(result, Err(AuthError::InteractionRequired(_))),
+            "{:?}",
+            result.err()
+        );
+        assert!(svc.unmet_challenges.lock().is_empty());
+    }
+
+    /// `ClaimsChallenge` prints no content, but the `claims` parameter built
+    /// from one is a plain string, and the authorize URL holds it: no log line
+    /// in the service may hand over either, as an argument or captured inside
+    /// the message (`{request_claims}`). This reads names, so a value logged
+    /// under a new one is beyond it; rename nothing on its way to a log line.
+    #[test]
+    fn no_log_line_names_the_claims() {
+        const NAMES: [&str; 6] = [
+            "claims",
+            "request_claims",
+            "challenge",
+            "answered",
+            "sent",
+            "auth_url",
+        ];
+        /// What a macro call is handed: the code of its arguments, up to the
+        /// parenthesis that closes it, and whatever its literals capture.
+        fn handed(call: &str) -> String {
+            let (mut out, mut depth) = (String::new(), 0);
+            for (i, part) in call.replace("\\\"", "").split('"').enumerate() {
+                if i % 2 == 1 {
+                    for capture in part.replace("{{", "").split('{').skip(1) {
+                        out.push_str(capture.split('}').next().unwrap_or_default());
+                        out.push(' ');
+                    }
+                    continue;
+                }
+                for c in part.chars() {
+                    depth += i32::from(c == '(') - i32::from(c == ')');
+                    out.push(c);
+                    if c == ')' && depth == 0 {
+                        return out;
+                    }
+                }
+            }
+            out
+        }
+        let named = |call: &str| {
+            // The URL's length is safe, and is logged.
+            handed(call)
+                .replace("auth_url.as_str().len()", "")
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .find(|word| NAMES.contains(word))
+                .map(str::to_string)
+        };
+        for leak in [
+            r#"info!(?claims, "asking")"#,
+            r#"info!("asking for {request_claims:?}")"#,
+            r#"info!(target: "auth", n = f(1), "a \"quoted\" {answered}")"#,
+            r#"info!(url = %auth_url, "asking")"#,
+        ] {
+            assert!(named(leak).is_some(), "the scan misses {leak}");
+        }
+        assert_eq!(
+            named(r#"info!(challenged, "the claims were {{sent}}"); f(claims)"#),
+            None
+        );
+
+        let mut lines = 0;
+        for source in [include_str!("mod.rs"), include_str!("wire.rs")] {
+            let production: String = source
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap()
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .flat_map(|line| [line, "\n"])
+                .collect();
+            for call in production.split("tracing::").skip(1) {
+                lines += 1;
+                assert_eq!(
+                    named(call),
+                    None,
+                    "a log line names a claims value: {}",
+                    handed(call)
+                );
+            }
+        }
+        assert!(lines >= 10, "the scan found only {lines} log lines");
+    }
+
+    /// The challenge is whatever the responder sent. One that is no JSON
+    /// object, or too long for the authorize URL, is dropped: the interrupt is
+    /// classified and the step-up runs exactly as if none had come.
+    #[tokio::test]
+    async fn an_unusable_challenge_is_dropped_never_an_error() {
+        let server = MockServer::start().await;
+        let oversized = ACRS.replace("c1", &"c".repeat(4096));
+        let unusable = [
+            "",
+            "not json",
+            "[1,2]",
+            "{}",
+            r#"{"access_token":"c1"}"#,
+            oversized.as_str(),
+        ];
+        // From the resource.
+        let (tenant, oid) = ("unusable-tenant", "unusable-oid");
+        let (svc, url_slot) =
+            interrupted_service(&server, tenant, oid, interrupt(serde_json::Value::Null)).await;
+        for challenge in unusable {
+            let error = challenged_write(&svc, tenant, challenge).await;
+            assert!(
+                matches!(error, AuthError::InteractionRequired(_)),
+                "{challenge:.40}: {error:?}"
+            );
+            assert_plain_step_up(&svc, tenant, &url_slot, challenge).await;
+        }
+        // From Entra, including a `claims` that is not a string at all.
+        let answers = unusable.into_iter().map(serde_json::Value::from).chain([
+            serde_json::json!(7),
+            serde_json::json!({ "access_token": {} }),
+        ]);
+        for (n, answer) in answers.enumerate() {
+            let (tenant, oid) = (format!("unusable-{n}-tenant"), format!("unusable-{n}-oid"));
+            let (svc, url_slot) =
+                interrupted_service(&server, &tenant, &oid, interrupt(answer.clone())).await;
+            let write = svc.default_graph_write_scopes();
+
+            let result = svc.access_token_for_scopes_cae(&tenant, &write, None).await;
+
+            assert!(
+                matches!(result, Err(AuthError::InteractionRequired(_))),
+                "{answer:.40}: {result:?}"
+            );
+            assert_plain_step_up(&svc, &tenant, &url_slot, "an unusable answer").await;
+        }
     }
 
     #[tokio::test]

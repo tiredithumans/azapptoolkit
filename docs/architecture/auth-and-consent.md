@@ -292,6 +292,36 @@ read scopes never met the ARM policy, so the purge repeated.
   - **a non-Graph feature** (ARM, Exchange, Key Vault, Log Analytics) is first acquired silently and
     opens the browser only when that still fails `interaction_required`; any other failure (a
     missing consent) comes back as-is. So a surface can name every audience its command acquires.
+- **A step-up sends the claims challenge the silent grant could not meet.** Entra asks for a
+  Conditional Access *authentication context* only when the request names it, so a step-up that sent
+  the bare `cp1` capability never satisfied one, and the retried command was challenged again. The
+  challenge comes from the resource (the base64 `claims` of a Graph `401 insufficient_claims`, already
+  merged into the silent re-mint) and from Entra itself (the `claims` string in the `/token`
+  rejection, a JSON string rather than base64); `EntraAuthService::unmet_challenges` keeps the two
+  merged when the grant ends `interaction_required`.
+  - **Keyed by `(tenant, audience)`**, not scope set (`scopes::audience`), because a Graph step-up
+    runs on the read scopes whichever feature was challenged. The latest interrupt that names a
+    challenge replaces the one before it.
+  - **Carried by `step_up_for_scopes` and `reauthenticate`** (the Graph read scopes' other step-up),
+    on `/authorize` and on the code redemption. Consent does not carry it. A non-Graph audience gets
+    the challenge without `cp1`, so its token still belongs in the non-CAE slot.
+  - **Spent by one browser flow**, whatever its result (`challenge_spent`). A policy can block the
+    operator outright, and Entra's block page never redirects back, so all the app sees is a
+    `Cancelled`: a challenge kept until it was met went along with every later step-up and
+    re-authentication and blocked those too, until a sign-out. A command that still needs it is
+    challenged again when it is retried, so a tab closed by mistake costs one more round trip. A
+    challenge raised while the browser was open was not in that flow and stays.
+  - **Dropped with its session:** on `sign_in` and `sign_out`, and wherever a session is found dead:
+    a missing, purged or twice-replaced refresh token (`session_dead`, the only place the service
+    constructs `RefreshTokenMissing`), or an authorization code rejected `invalid_grant`, which the UI
+    reads the same way. So the first re-authentication of a dead session is a plain one, unless
+    another grant still in flight is challenged after that. Each entry also names the epoch it was
+    raised under and counts under no other, and none is recorded while the tenant is not registered.
+  - **Untrusted:** it must parse as a JSON object, and it is at most `MAX_CLAIMS_CHALLENGE_BYTES`
+    long, also once merged (when the two together are longer, Entra's answer is kept alone).
+    Anything else is dropped, and the step-up then sends what it always has. It lives in memory only
+    and is never logged (the interrupt's log line says only whether there was one), and it travels
+    beside the `AuthError`, never in it.
 - Two front-end levers call it, both one per pattern: the toast sink
   (`Session::report_interaction_required`, **Verify identity**, with the caller's
   `consent_feature` — ARM / Exchange writes declare theirs) and, for a surface that renders its own
