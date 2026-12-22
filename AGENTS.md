@@ -14,11 +14,12 @@ are pinned by `apps/desktop/src-tauri/tests/repo_invariants/<area>.rs`; a failin
 | Item | Detail |
 |---|---|
 | Task runner | `just` — every build/dev/verify command is a recipe in `/justfile` (never hand-type `cargo`); `just --list` describes each. |
-| Setup / Dev | `just setup` (idempotent OS-aware bootstrap; bodies in `scripts/`) · `just dev` (`cargo tauri dev`) |
+| Setup / Dev | `just setup` (idempotent OS-aware bootstrap) · `just dev` (`cargo tauri dev`) |
 | Inner loop | `just check` (type-check both trees, no codegen) · `just test-crate <crate> [-- <filter>]` |
 | Gates | `just verify` (before declaring a change done) · `just verify-full` (CI parity) · `just clean` (both build trees) · `just lock-sync` / `lock-pin` (both lockfiles) |
 | Browser / demo | `just web-itest` · `just web-itest-size` (browser-gated) · `just web-build-pages [BASE]` (Pages demo) |
 | Release builds | per-host; `just build-{windows,macos,linux}-updater` need `TAURI_SIGNING_PRIVATE_KEY`, `build-windows` is keyless |
+| Draft checks | `just verify-draft TAG` (files, signatures) · `just deps-only TAG` |
 | Run locally | needs `AZAPPTOOLKIT_CLIENT_ID` + `AZAPPTOOLKIT_TENANT_ID` (team builds bake them via `.env`) |
 
 Deep-dives in `docs/architecture/`:
@@ -168,7 +169,7 @@ Deep-dive: release-updater-demo.md
 
 1. `just verify` — fmt → clippy → test → doc → web-fmt → web-clippy → web-test → web-build → web-doc, then the browser GUI tests when this box can run them (`just verify-ui` requires them). `doc`/`web-doc` alone run rustdoc, so only they fail on a broken intra-doc link (`[workspace.lints.rustdoc]` deny).
 2. `just verify-full` — adds `audit`/`web-audit`/`deny`/`web-deny`/`machete` (required CI checks) + the shard ceiling.
-3. CI-only: actionlint, shellcheck of `.claude/hooks/`, a whole-history secrets scan (never gated on the change detector), CodeQL (build-mode `none`; macro expansion is a known gap).
+3. CI-only: actionlint, shellcheck of `.claude/hooks/` and `scripts/`, a whole-history secrets scan, CodeQL.
 
 The browser GUI tests are the frontend's only behavioural gate: renaming a CSS class, aria-label, or on-screen text a test references fails CI (sharding + footguns: frontend-workspace.md). For behaviour no test can prove, run `just dev` and exercise the view.
 

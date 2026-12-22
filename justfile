@@ -562,6 +562,21 @@ bump VERSION:
 bump VERSION:
     powershell.exe -NoLogo -ExecutionPolicy Bypass -File scripts/bump.ps1 {{VERSION}}
 
+# Works on a published release too. Downloads every file, runs none of them and
+# changes nothing. Needs `gh` signed in, `jq` and OpenSSL 3 (the `openssl` that
+# comes with macOS cannot check the signatures).
+# Check that a draft holds exactly what its tag built and that installed copies will accept it.
+[unix]
+verify-draft TAG:
+    bash scripts/verify-draft.sh {{TAG}}
+
+# Fails on anything that could change what the app does, whatever the commit
+# titles say.
+# Check that a release differs from the latest published one only in dependency versions.
+[unix]
+deps-only TAG:
+    bash scripts/deps-only.sh {{TAG}}
+
 # Every gate runs --locked, and web-rs reaches the root [workspace.dependencies]
 # through its azapptoolkit-core/-dto path deps, so one manifest line can leave
 # either lock stale. `cargo update --workspace` re-resolves only the

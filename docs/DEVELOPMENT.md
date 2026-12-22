@@ -35,6 +35,10 @@ these, but you provide them via your OS package manager:
 - On Windows, for MSI packaging: WiX Toolset 3.11+ (the NSIS target needs no manual prereq — Tauri
   downloads its toolchain on first build)
 
+`just test` also runs the release checks on macOS and Linux. They need `jq` and OpenSSL 3, which
+`just setup` does not look for; on macOS, `brew install openssl`, because the one that comes with
+the system cannot check an updater signature.
+
 ## Quick setup
 
 With `just` installed, the `setup` recipe installs the Tauri CLI and trunk if missing, adds the wasm
@@ -396,14 +400,16 @@ re-set the secrets:
    GitHub Actions as secrets — see table below.
 4. Tag the release; the workflow in `.github/workflows/release.yml`
    produces signed artifacts and a **draft** release. Review the
-   generated notes (paste the matching `CHANGELOG.md` entry), then
-   publish — nothing reaches the updater endpoint until you do.
+   generated notes (paste the matching `CHANGELOG.md` entry), run
+   `just verify-draft vX.Y.Z`, then publish — nothing reaches the
+   updater endpoint until you do.
 
 Required secrets for `release.yml`, stored on the **`release` environment**
 (Settings → Environments → `release`, deployment rule: tags matching `v*`),
 not as repository secrets — so only a `v*` tag run can read them. The
 workflow is read-only by default; only the `release` job holds
-`contents: write`, and no checkout persists its token. `pages.yml` follows the same split:
+`contents: write` and the two permissions that sign the attestation, and no
+checkout persists its token. `pages.yml` follows the same split:
 its build job holds no Pages write or OIDC token; only `deploy` does
 (pinned by `pages_workflow_grants_the_deploy_token_only_to_the_deploy_job`):
 
@@ -455,8 +461,8 @@ same recipes you run locally, so CI and local builds can't drift:
 - Rust workspace (`just fmt-check`, `just clippy`, `just test`) on Linux, Windows, and macOS
 - Frontend (`just web-fmt-check`, `just web-clippy`, `just web-test`, `just web-build`, then the
   browser GUI tests `just web-itest` + the shard ceiling `just web-itest-size`) on Linux
-- actionlint over the workflow files; shellcheck over `.claude/hooks/` plus a whole-history secrets
-  scan (never gated on the change detector)
+- actionlint over the workflow files; shellcheck over `.claude/hooks/` and `scripts/` plus a
+  whole-history secrets scan (never gated on the change detector)
 - Dependency policy: `just audit` + `just web-audit` (RustSec advisories — root workspace **and**
   the frontend's own lockfile), `just deny` + `just web-deny` (license/source/bans for both trees)
   and `just machete` (declared-but-unused dependencies, both trees)
@@ -464,7 +470,8 @@ same recipes you run locally, so CI and local builds can't drift:
 `.github/workflows/release.yml` runs on `v*` tags: a `guard` job (tag ⇔ manifests, updater pubkey,
 RustSec) → a 3-OS build matrix (Windows NSIS + MSI, macOS Apple Silicon `.dmg` + `.app.tar.gz`,
 Linux AppImage + `.deb`, each with signed updater artifacts) → one **draft** release with a single
-aggregated `latest.json` and `SHA256SUMS`. Publishing is the deliberate human step. Details:
+aggregated `latest.json`, a `SHA256SUMS` over every other file, and an attestation for each file.
+`just verify-draft vX.Y.Z` checks it. Publishing is the deliberate human step. Details:
 [docs/architecture/release-updater-demo.md](architecture/release-updater-demo.md).
 
 ### Dependabot auto-merge
