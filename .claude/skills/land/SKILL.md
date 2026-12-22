@@ -50,8 +50,11 @@ ambiguous, or if a gate fails.
 ## 4. Wait on CI, then merge + cleanup
 
 - Branch protection on `main` is **strict** with required checks — the merge waits on remote CI.
-  Watch with `gh pr checks <num> --watch`, or for long runs a background poll loop on
-  `gh pr view <num> --json statusCheckRollup` (sleep ~45s between polls).
+  Watch with `gh pr checks <num> --watch`, starting about a minute after the PR is opened: before
+  the checks exist it exits 1 with "no checks reported". For long runs, use a background poll loop
+  on `gh pr view <num> --json statusCheckRollup` (sleep ~45s between polls).
+- A job that comes back `cancelled` with the annotation "not acquired by Runner" never ran: GitHub
+  had no macOS machine for it. `gh run rerun <run> --failed` and wait again, up to three times.
 - If strict mode marks the branch behind (another PR merged first): `gh pr update-branch <num>`,
   then re-wait — that spawns a fresh CI cycle. With multiple PRs open, merges are therefore
   **sequential**, one CI cycle each (every merge re-behinds the others) — batch related changes

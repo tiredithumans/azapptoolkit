@@ -84,18 +84,18 @@ Waits on · Checkpoint · At the checkpoint.
 
 ### Task 4 (later): take the zbus 6 store when it ships
 
-Trigger: a `zbus-secret-service-keyring-store` release that depends on `zbus` 6. Watch for a
-Dependabot PR (if it's a 2.0) or the refresh's lock diff (if it's a 1.x).
+Trigger: a `zbus-secret-service-keyring-store` release that depends on `zbus` 6. `/maintain` §1 looks
+for one on every run; until this task has landed, Dependabot ignores the crate.
 
 - [ ] **Step 1: Compare the attributes.** Diff the attribute names the store writes (its `cred.rs`) between 1.0.1 and the new version. Expected: identical. If they differ, stop and bring it back as a design question.
-- [ ] **Step 2: Bump the store (2.0 only).** In `crates/azapptoolkit-auth/Cargo.toml`, set `zbus-secret-service-keyring-store = { version = "<new major>", features = ["crypto-rust"] }`, then run `just lock-sync`. For a 1.x, the maintenance refresh already did this.
+- [ ] **Step 2: Bump the store (2.0 only).** In `crates/azapptoolkit-auth/Cargo.toml`, set `zbus-secret-service-keyring-store = { version = "<new major>", features = ["crypto-rust"] }`, then run `just lock-sync`. For a 1.x, run `just lock-pin zbus-secret-service-keyring-store <version>`.
 - [ ] **Step 3: Check the dependency tree.**
   - `cargo tree --locked --target all -i zvariant`: finds nothing.
   - `cargo tree --locked --target all -i zbus`: only 6.x.
   - `cargo tree --locked --target all -e features -i secret-service`: shows feature `crypto-rust`.
 - [ ] **Step 4: Run `just verify-full`.** Expected: PASS. Then re-derive the `sha2` paragraph in `docs/architecture/release-updater-demo.md` (~line 266) against `secret-service` 6's crypto line.
 - [ ] **Step 5 (owner, if a Linux desktop is available):** sign in with the current release, install the new build, relaunch. Expected: no sign-in prompt.
-- [ ] **Step 6:** Delete the zbus row from the maintain table. Commit `deps: move the Linux keyring store to zbus 6`, then land it.
+- [ ] **Step 6:** Delete the zbus row and the paragraph under it from the maintain skill, and the crate's `ignore` entry from `.github/dependabot.yml`. Commit `deps: move the Linux keyring store to zbus 6`, then land it.
 
 After the 2026-12-19 refresh merges, `grep -c '^name = "chrono"$' Cargo.lock` prints `0`. The next
 human edit of the maintain skill deletes the `chrono` row.

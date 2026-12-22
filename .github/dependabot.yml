@@ -14,6 +14,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # The same week the Cargo entry below waits. These also merge by themselves
+    # once CI passes, and one of them runs in the release job with write access.
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: ci
     groups:
@@ -43,7 +47,7 @@ updates:
     commit-message:
       prefix: deps
     open-pull-requests-limit: 10
-    # Patch and minor bumps auto-merge once CI is green
+    # Compatible bumps auto-merge once CI is green
     # (dependabot-auto-merge.yml), and this app holds delegated admin tokens.
     # Waiting a week before proposing a new version gives a yanked or
     # compromised release time to be caught upstream. Security updates are not
@@ -75,16 +79,32 @@ updates:
       # 2026-09-14 (`cms 0.3.0-pre.2`).
       - dependency-name: p12-keystore
         versions: [">=0.3"]
+      # The Linux keyring store moves by hand (Task 4 of
+      # docs/superpowers/plans/2026-12-15-unmaintained-crates.md): a release that
+      # changes how it stores the sign-in would sign every Linux user out, and no
+      # test here sees that. As a 1.x bump it would join `cargo-minor-patch` and
+      # merge by itself. Naming the three update types limits this to version
+      # updates; a security update still opens a PR. Remove this entry once
+      # Task 4 has landed. Until then the maintenance run looks for new versions
+      # (.claude/skills/maintain §1).
+      - dependency-name: zbus-secret-service-keyring-store
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
     # Order matters: an update joins the FIRST group it matches.
     groups:
-      # Batch low-risk semver-compatible bumps into one PR.
+      # Batch low-risk semver-compatible bumps into one PR. A breaking 0.x bump,
+      # which Dependabot also calls "minor", does not join (parking_lot 0.13: #382).
       cargo-minor-patch:
         update-types:
           - minor
           - patch
-      # Everything left is a major. Each one gets its own PR so a breaking
-      # upgrade gets its own review, and `group-by: dependency-name` makes that
-      # PR cover every directory the crate appears in, so both lockfiles move
-      # together. Majors stay manual: dependabot-auto-merge.yml skips them.
+      # Everything left is breaking: a major or a 0.x minor. Each one gets its
+      # own PR so a breaking upgrade gets its own review, and
+      # `group-by: dependency-name` makes that PR cover every directory the crate
+      # appears in, so both lockfiles move together. dependabot-auto-merge.yml
+      # allows only the other two groups by name, so these wait for a reader
+      # (.claude/skills/maintain §3).
       cargo-major:
         group-by: dependency-name
