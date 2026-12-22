@@ -142,7 +142,7 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
     GroupSpec {
         key: "direct_sp_credentials",
         title: "Credentials on the service principal",
-        blurb: "Secrets and certificates added to the service principal itself, not to the app registration. The Entra admin center doesn't list them, and they keep working after the app's own credentials are replaced, so they are a known way to keep access. Check what signs in with each one (for an app registered here, move it to a credential on the app registration), then remove it with Microsoft Graph PowerShell: Remove-MgServicePrincipalPassword for a secret, Remove-MgServicePrincipalKey for a certificate. The second needs a private key the service principal already trusts; the exported report has the alternative.",
+        blurb: "Secrets and certificates added to the service principal itself, not to the app registration. The Entra admin center doesn't list them, and they keep working after the app's own credentials are replaced, so they are a known way to keep access. Check what signs in with each one (for an app registered here, move it to a credential on the app registration). If the app uses SAML single sign-on, one of these may be its signing certificate: check single sign-on before removing anything. Then remove it by its key ID with Microsoft Graph PowerShell: Remove-MgServicePrincipalPassword for a secret, Remove-MgServicePrincipalKey for a certificate. The second needs a private key the service principal already trusts; the recommendation in the CSV and JSON exports has the steps for when you don't have one.",
         tab: "overview",
         section: GroupSection::Actionable,
     },

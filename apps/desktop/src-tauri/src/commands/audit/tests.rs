@@ -3222,7 +3222,8 @@ async fn a_credential_on_the_service_principal_is_found_on_both_row_kinds() {
     assert_eq!(ids, ["sp-foreign"], "admitted on the credential alone");
 
     let line = format!(
-        "{} secret \"Password friendly name\" (expires 2099-09-09)",
+        "{} secret \"Password friendly name\" with key ID f0b0b335-1d71-4883-8f98-567911bfdca6 \
+         (expires 2099-09-09)",
         issue::DIRECT_SP_CREDENTIALS
     );
     let mut ctx = server_less_ctx();

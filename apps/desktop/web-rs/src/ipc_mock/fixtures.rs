@@ -793,7 +793,7 @@ pub fn audit_run_result() -> AuditRunResult {
         &[
             format!("{} Directory.ReadWrite.All", issue::HIGH_RISK_APP_PERMS),
             format!(
-                "{} secret \"wingtip-sync\" (no expiry)",
+                "{} secret \"wingtip-sync\" with key ID 7c1f5f0e-3b52-4a0e-9d52-2f1b8f0c6a41 (no expiry)",
                 issue::DIRECT_SP_CREDENTIALS
             ),
         ],

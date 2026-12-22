@@ -464,7 +464,7 @@ async fn a_credential_on_the_service_principal_is_an_advisory_finding() {
     ts::reset();
     let mut run = cached_run();
     let line = format!(
-        "{} secret \"backdoor\" (expires 2027-01-01)",
+        "{} secret \"backdoor\" with key ID 7c1f5f0e-3b52-4a0e-9d52-2f1b8f0c6a41 (expires 2027-01-01)",
         issue::DIRECT_SP_CREDENTIALS
     );
     let paired = fixtures::audit_item("Paired App", RiskLevel::Medium, std::slice::from_ref(&line));
@@ -487,6 +487,14 @@ async fn a_credential_on_the_service_principal_is_an_advisory_finding() {
         assert!(group.contains(app), "{group}");
     }
     assert!(!group.contains("Remove 1"), "advice only: {group}");
+    // The pane shows no recommendations, so the group's text carries the
+    // warning and names the exports that have the rest.
+    for text in [
+        "check single sign-on before removing anything",
+        "in the CSV and JSON exports",
+    ] {
+        assert!(ts::body_contains(text), "{text}: {}", ts::body_text());
+    }
 }
 
 /// A sign-in report that failed transiently is a coverage gap, not a consent

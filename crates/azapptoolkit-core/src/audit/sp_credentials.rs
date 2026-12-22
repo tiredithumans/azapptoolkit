@@ -78,11 +78,14 @@ impl SpCredential {
     }
 }
 
-/// An active credential that signs in as the service principal.
+/// An active credential that signs in as the service principal. Always named
+/// with its key id: a planted one can copy a real one's display name, and both
+/// removal cmdlets take the id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectSpCredential {
     kind: &'static str,
-    name: String,
+    name: Option<String>,
+    key_id: Option<String>,
     expires: Option<Timestamp>,
 }
 
@@ -91,10 +94,8 @@ impl DirectSpCredential {
         let filled = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
         Self {
             kind,
-            name: filled(&credential.display_name)
-                .map(|n| format!("\"{n}\""))
-                .or_else(|| filled(&credential.key_id).map(|id| format!("with key ID {id}")))
-                .unwrap_or_else(|| "with no name".to_string()),
+            name: filled(&credential.display_name),
+            key_id: filled(&credential.key_id),
             expires: credential.end_date_time,
         }
     }
@@ -102,10 +103,17 @@ impl DirectSpCredential {
 
 impl std::fmt::Display for DirectSpCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {} ", self.kind, self.name)?;
+        f.write_str(self.kind)?;
+        if let Some(name) = &self.name {
+            write!(f, " \"{name}\"")?;
+        }
+        match &self.key_id {
+            Some(id) => write!(f, " with key ID {id}")?,
+            None => f.write_str(" with no key ID")?,
+        }
         match self.expires {
-            Some(end) => write!(f, "(expires {})", end.strftime("%Y-%m-%d")),
-            None => f.write_str("(no expiry)"),
+            Some(end) => write!(f, " (expires {})", end.strftime("%Y-%m-%d")),
+            None => f.write_str(" (no expiry)"),
         }
     }
 }
@@ -185,6 +193,13 @@ pub fn direct_sp_credentials(
 /// come from a tenant-wide read joined per principal. Scores once however many
 /// there are, and names each. Advice only: whether something still signs in
 /// with one is the admin's call.
+///
+/// The advice must not cost a certificate somebody meant to keep. Graph returns
+/// `key` only when `keyCredentials` is selected on a single object
+/// ([keyCredential](https://learn.microsoft.com/graph/api/resources/keycredential)),
+/// so writing back what any other read returned would wipe the ones to keep.
+/// And two certificates that claim one SAML signing set are both listed, so one
+/// of them can be the set's own.
 pub fn apply_direct_sp_credentials(item: &mut AuditItem, credentials: &[DirectSpCredential]) {
     if credentials.is_empty() {
         return;
@@ -198,17 +213,23 @@ pub fn apply_direct_sp_credentials(item: &mut AuditItem, credentials: &[DirectSp
         named.join(", ")
     ));
     let move_first = if item.principal_kind == AuditPrincipalKind::Application {
-        "add a credential to the app registration, switch it over, then "
+        " If something still does, add a credential to the app registration and switch it over \
+         first."
     } else {
         ""
     };
     item.recommendations.push(format!(
         "Check what signs in with the credentials on the service principal; the Entra admin \
-         center doesn't list them. If something still does, {move_first}remove them with \
-         Microsoft Graph PowerShell: Remove-MgServicePrincipalPassword for a secret, \
-         Remove-MgServicePrincipalKey for a certificate. The second needs the private key of a \
-         certificate already on the service principal; without one, use \
-         Update-MgServicePrincipal -KeyCredentials with only the certificates to keep"
+         center doesn't list them.{move_first} If the app uses SAML single sign-on, one of them \
+         may be its signing certificate: check single sign-on before removing anything. Remove a \
+         credential by its key ID with Microsoft Graph PowerShell: \
+         Remove-MgServicePrincipalPassword for a secret, Remove-MgServicePrincipalKey for a \
+         certificate. The second needs the private key of a certificate already on the service \
+         principal. Without one, read the certificates with Get-MgServicePrincipal \
+         -ServicePrincipalId <object ID> -Property KeyCredentials, then write back the ones to \
+         keep, both the Sign and the Verify entry of each, with Update-MgServicePrincipal \
+         -KeyCredentials. Read them exactly that way: any other read returns them without their \
+         keys, and writing those back destroys them"
     ));
 }
 
@@ -314,7 +335,8 @@ mod tests {
             described(set),
             [
                 "secret with key ID 4c266507-3e74-4b91-aeba-18a25b450f6e (expires 2022-01-27)",
-                "certificate \"CN=AWSContoso\" (expires 2027-01-22)",
+                "certificate \"CN=AWSContoso\" with key ID \
+                 e35a7d11-fef0-49ad-9f3e-aacbe0a42c42 (expires 2027-01-22)",
             ]
         );
     }
@@ -327,10 +349,18 @@ mod tests {
         let mut set = documented_signing_set();
         let mut planted = set["keyCredentials"][1].clone();
         planted["keyId"] = json!("11111111-2222-3333-4444-555555555555");
-        planted["displayName"] = json!("CN=Planted");
         set["keyCredentials"].as_array_mut().unwrap().push(planted);
-        let found = described(set);
-        assert!(found.iter().any(|c| c.contains("CN=Planted")), "{found:?}");
+        // Even with the real one's name and dates the two lines differ: the key
+        // id is what tells them apart and what removal needs.
+        assert_eq!(
+            described(set),
+            [
+                "certificate \"CN=AWSContoso\" with key ID \
+                 e35a7d11-fef0-49ad-9f3e-aacbe0a42c42 (expires 2027-01-22)",
+                "certificate \"CN=AWSContoso\" with key ID \
+                 11111111-2222-3333-4444-555555555555 (expires 2027-01-22)",
+            ]
+        );
 
         // Two credentials with no identifier at all are not a set.
         let mut set = documented_signing_set();
@@ -338,7 +368,8 @@ mod tests {
         set["keyCredentials"][1]["customKeyIdentifier"] = Value::Null;
         assert_eq!(
             described(set),
-            ["certificate \"CN=AWSContoso\" (expires 2027-01-22)"]
+            ["certificate \"CN=AWSContoso\" with key ID \
+                 e35a7d11-fef0-49ad-9f3e-aacbe0a42c42 (expires 2027-01-22)"]
         );
     }
 
@@ -381,7 +412,8 @@ mod tests {
             assert_eq!(found.len(), 1);
             assert_eq!(
                 found[0].to_string(),
-                "secret \"Password friendly name\" (expires 2021-09-09)"
+                "secret \"Password friendly name\" with key ID \
+                 f0b0b335-1d71-4883-8f98-567911bfdca6 (expires 2021-09-09)"
             );
         }
         assert!(direct_sign_in_credentials(&sp(json!("ManagedIdentity")), now()).is_empty());
@@ -409,8 +441,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_finding_scores_once_and_advises_by_row_kind() {
+    /// One row of each kind that holds nothing, and whether it is an app
+    /// registered here.
+    fn clean_rows() -> [(AuditItem, bool); 2] {
         let sp = SpAuditInput {
             display_name: "Foreign".into(),
             app_id: "app-1".into(),
@@ -422,19 +455,55 @@ mod tests {
             disabled_by_microsoft_status: None,
         };
         let perms = AppPermissions::default();
+        let app = Application::default();
+        [
+            (score_service_principal(&sp, &perms, now()), false),
+            (score_application(&app, None, &perms, now()), true),
+        ]
+    }
+
+    /// Following the advice must not wipe a certificate to keep. Graph sends
+    /// `key` only for `$select=keyCredentials` on one object
+    /// (`keyCredential`: "otherwise, it's always `null`"), and `Update-Mg…`
+    /// replaces the whole list, so it has to say how to read them, to keep both
+    /// halves of each, and that one entry may be the app's SAML certificate.
+    #[test]
+    fn the_removal_advice_protects_the_certificates_to_keep() {
+        let credentials = direct_sign_in_credentials(
+            &row(json!({ "id": "sp-1", "passwordCredentials": [documented_password()] })),
+            now(),
+        );
+        for (mut item, _) in clean_rows() {
+            apply_direct_sp_credentials(&mut item, &credentials);
+            let advice = item.recommendations.last().expect("advice");
+            let at = |text: &str| {
+                advice
+                    .find(text)
+                    .unwrap_or_else(|| panic!("{text:?} is missing: {advice}"))
+            };
+            let sso = at("check single sign-on before removing anything");
+            let first_removal = at("Remove-MgServicePrincipalPassword");
+            assert!(sso < first_removal, "the warning comes first: {advice}");
+            assert!(at("by its key ID") < first_removal);
+            let read = at(
+                "Get-MgServicePrincipal -ServicePrincipalId <object ID> -Property KeyCredentials",
+            );
+            let write = at("Update-MgServicePrincipal -KeyCredentials");
+            assert!(read < write, "{advice}");
+            at("both the Sign and the Verify entry of each");
+            at("any other read returns them without their keys");
+        }
+    }
+
+    #[test]
+    fn the_finding_scores_once_and_advises_by_row_kind() {
         let password = row(json!({
             "id": "sp-1",
             "passwordCredentials": [documented_password(), documented_password()]
         }));
         let credentials = direct_sign_in_credentials(&password, now());
         assert_eq!(credentials.len(), 2);
-        for (mut item, paired) in [
-            (score_service_principal(&sp, &perms, now()), false),
-            (
-                score_application(&Application::default(), None, &perms, now()),
-                true,
-            ),
-        ] {
+        for (mut item, paired) in clean_rows() {
             let (before, fixes) = (item.risk_score, item.remediations.len());
             apply_direct_sp_credentials(&mut item, &[]);
             assert_eq!(item.risk_score, before, "nothing held, nothing scored");

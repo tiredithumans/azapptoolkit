@@ -704,10 +704,20 @@ puts one.
   twin signs in, so it is a finding, and so is a key whose usage is missing or unknown.
 - **Limitation:** a whole signing set is excused whoever made it, and the SSO certificates lens lists
   it only when the app is set up for SAML.
-- **Advice only.** `Remove-MgServicePrincipalPassword` needs just the key id.
-  `Remove-MgServicePrincipalKey` needs a proof signed with the private key of a certificate already
-  on the service principal, which an admin cleaning up rarely has, so the advice also names
-  `Update-MgServicePrincipal -KeyCredentials` with the certificates to keep.
+- **Advice only, and it must not cost a certificate somebody meant to keep.**
+  `Remove-MgServicePrincipalPassword` needs just the key id. `Remove-MgServicePrincipalKey` needs a
+  proof signed with the private key of a certificate already on the service principal, which an
+  admin cleaning up rarely has, so the advice also names `Update-MgServicePrincipal
+  -KeyCredentials`, which replaces the whole list. Graph returns `key` only when `keyCredentials` is
+  selected on one object ([keyCredential](https://learn.microsoft.com/en-us/graph/api/resources/keycredential):
+  "otherwise, it's always `null`"), so writing back a plain `Get-MgServicePrincipal` would wipe the
+  live certificates (the same trap as `live_key_credentials`). The advice therefore says to read
+  with `-Property KeyCredentials` and to keep both the `Sign` and the `Verify` entry of each.
+- **A contested set lists the app's real SAML certificate too**, so the advice and the group's text
+  say one entry may be it and to check single sign-on first. Every credential is printed with its
+  key id: a planted one can copy a real one's name and dates, and both cmdlets take the id.
+- **The pane shows no recommendations**, and neither does the HTML export; only the CSV and JSON
+  ones do. The group's text says so.
 
 ## The risky-service-principal signal (Rule 22)
 
