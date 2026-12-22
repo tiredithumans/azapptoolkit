@@ -176,9 +176,9 @@ scoped (`bulk::scoped_outcome`): one mistyped URL leaves every selected app with
 
 The site list goes through `dedupe_targets`, as the item path's does, and a site already granted
 in this run (another spelling of its URL) is skipped: one site, one grant, one row in the count.
-The body is `convert_site_access_core`, State-free over a `GraphClient` and a `Cache`, so wiremock
-tests pin the grant-before-strip order, the no-site-landed path and the residual report; the
-command is a thin wrapper (role gate, SharePoint pre-acquire).
+The body is `convert_site_access_core`, over `&AppState` and the checked `GraphClient` rather than
+`State`, so wiremock tests pin the grant-before-strip order, the no-site-landed path and the residual
+report; the command is a thin wrapper (role gate, SharePoint pre-acquire).
 
 ## Input boundary: URLs and ids in Graph paths
 
