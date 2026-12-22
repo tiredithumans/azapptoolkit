@@ -76,17 +76,22 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     out.sort();
 }
 
-/// The file's source without whole-line comments (doc comments name types).
+/// The file's source without comments (doc comments name types).
 fn read(file: &Path) -> String {
-    fs::read_to_string(file)
-        .unwrap_or_else(|e| panic!("read {}: {e}", file.display()))
-        .replace("\r\n", "\n")
-        .lines()
+    let src = fs::read_to_string(file).unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+    strip_comments(&src.replace("\r\n", "\n"))
+}
+
+/// `src` without whole-line comments and trailing ` //` ones, whose quotes and
+/// brackets [`matching`] would count. Keeps the newlines, so a reported line
+/// number stays true.
+fn strip_comments(src: &str) -> String {
+    src.lines()
         .map(|line| {
             if line.trim_start().starts_with("//") {
                 ""
             } else {
-                line
+                line.split_once(" //").map_or(line, |(code, _)| code)
             }
         })
         .collect::<Vec<_>>()
@@ -103,8 +108,18 @@ fn matching_quote(bytes: &[u8], from: usize) -> usize {
     i + 1
 }
 
+/// The byte index just past the character literal at `at`, or just past its `'`
+/// when that starts a lifetime. `'"'` and `'('` open nothing.
+fn past_char(bytes: &[u8], at: usize) -> usize {
+    match (bytes.get(at + 1), bytes.get(at + 2), bytes.get(at + 3)) {
+        (Some(b'\\'), _, Some(b'\'')) => at + 4,
+        (_, Some(b'\''), _) => at + 3,
+        _ => at + 1,
+    }
+}
+
 /// The byte index just past the `close` that matches the `open` before `from`,
-/// skipping string literals.
+/// skipping string and character literals.
 fn matching(src: &str, from: usize, open: u8, close: u8) -> usize {
     let bytes = src.as_bytes();
     let (mut depth, mut i) = (1i32, from);
@@ -112,6 +127,10 @@ fn matching(src: &str, from: usize, open: u8, close: u8) -> usize {
         match bytes[i] {
             b'"' => {
                 i = matching_quote(bytes, i + 1);
+                continue;
+            }
+            b'\'' => {
+                i = past_char(bytes, i);
                 continue;
             }
             b if b == open => depth += 1,
@@ -283,6 +302,7 @@ fn last_argument(src: &str, start: usize, end: usize) -> usize {
     while i < end {
         i = match bytes[i] {
             b'"' => matching_quote(bytes, i + 1),
+            b'\'' => past_char(bytes, i),
             b'(' => matching(src, i + 1, b'(', b')'),
             b'{' => matching(src, i + 1, b'{', b'}'),
             b'[' => matching(src, i + 1, b'[', b']'),
@@ -456,6 +476,24 @@ fn the_scanner_sees_through_the_ways_round_mint() {
         found("s.mint(m, ok, |e| retry(add_password(&e)), |t| add_password(&t));"),
         [Use::Unheld, Use::Minted]
     );
+
+    // A quote or bracket in a character literal or a comment opens nothing, so
+    // the plain call after the mint is still seen as one. A lifetime is neither.
+    let call = "err, |t| add_password(&t));\ncmd.run(ok, |t| add_password(&t));";
+    for odd in [
+        "|c| c.trim_matches('\"'), ",
+        "|c| c.trim_matches('('), ",
+        "|c| c.split(['\\'', '\"']), ",
+        "|c: &'static str| show(c), ",
+        "ok, // the operator's \"copy (once\n",
+        "// a \" and a (\nok, ",
+    ] {
+        assert_eq!(
+            found(&strip_comments(&format!("s.mint(m, {odd}{call}"))),
+            [Use::Minted, Use::Unheld],
+            "{odd}"
+        );
+    }
 
     // Handed on as a value, or under another name.
     assert_eq!(found("let create = api::add_password;"), [Use::Hidden]);
