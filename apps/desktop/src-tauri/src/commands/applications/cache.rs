@@ -621,6 +621,30 @@ pub(crate) async fn sp_index_cached(
         served_after_wait("sp_index", waiting);
         return Ok(cached);
     }
+    scan_sp_index(state, client, tenant_id).await
+}
+
+/// The index read from Graph again although one is cached, for a reader with
+/// proof that its copy is out of date (the audit, whose live credential read
+/// lists a principal the index lacks). Takes [`sp_index_cached`]'s gate, so it
+/// never scans beside another reader, and leaves the fresh copy for them.
+pub(crate) async fn sp_index_reread(
+    state: &AppState,
+    client: &GraphClient,
+    tenant_id: &str,
+) -> Result<Arc<Vec<ServicePrincipal>>, GraphError> {
+    let gate = state.single_flight(&sp_index_key(tenant_id));
+    let _held = gate.lock().await;
+    scan_sp_index(state, client, tenant_id).await
+}
+
+/// The one index scan. Callers hold the index's single-flight gate.
+async fn scan_sp_index(
+    state: &AppState,
+    client: &GraphClient,
+    tenant_id: &str,
+) -> Result<Arc<Vec<ServicePrincipal>>, GraphError> {
+    let key = sp_index_key(tenant_id);
     // Captured BEFORE the multi-second scan: a mutation landing mid-flight
     // invalidates the key, and re-pinning this pre-mutation snapshot would
     // outlive the invalidation it raced. Watched per KEY, so a credential-only

@@ -11,7 +11,8 @@ use tauri::{AppHandle, State};
 use crate::commands::export::{csv_field, write_via_dialog};
 use crate::dto::UiError;
 use crate::dto::audit::{
-    AuditCoverageGap, AuditExportCoverage, MAILBOX_SCOPING_UNRESOLVED, risky_principals_unmatched,
+    AuditCoverageGap, AuditExportCoverage, DIRECTORY_ROLES_UNREAD, MAILBOX_SCOPING_UNRESOLVED,
+    risky_principals_unmatched,
 };
 use crate::state::AppState;
 
@@ -94,6 +95,7 @@ pub(crate) fn cached_run_coverage(run: &CachedAuditRun) -> AuditExportCoverage {
         // The two caveats a cacheable run can still carry.
         mailbox_scoping_resolved: run.mailbox_scoping_resolved,
         unmatched_risky_principals: run.result.unmatched_risky_principals,
+        directory_roles_unavailable: run.result.directory_roles_unavailable,
     }
 }
 
@@ -153,6 +155,9 @@ fn coverage_sentences(scored: usize, coverage: &AuditExportCoverage) -> Vec<Stri
     out.extend(risky_principals_unmatched(
         coverage.unmatched_risky_principals,
     ));
+    if coverage.directory_roles_unavailable {
+        out.push(DIRECTORY_ROLES_UNREAD.to_string());
+    }
     out
 }
 
@@ -193,6 +198,7 @@ pub(crate) fn audit_to_json(
         sign_in_report_available: bool,
         mailbox_scoping_resolved: bool,
         unmatched_risky_principals: usize,
+        directory_roles_unavailable: bool,
         /// The caveat sentences, so a consumer that renders the file doesn't
         /// have to re-derive the prose from the flags above.
         coverage_notes: Vec<String>,
@@ -210,6 +216,7 @@ pub(crate) fn audit_to_json(
         sign_in_report_available: coverage.sign_in_report_available,
         mailbox_scoping_resolved: coverage.mailbox_scoping_resolved,
         unmatched_risky_principals: coverage.unmatched_risky_principals,
+        directory_roles_unavailable: coverage.directory_roles_unavailable,
         coverage_notes: coverage_sentences(items.len(), coverage),
         items,
     };

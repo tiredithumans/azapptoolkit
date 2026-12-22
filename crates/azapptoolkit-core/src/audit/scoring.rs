@@ -612,6 +612,56 @@ fn rule_directory_write(perms: &AppPermissions) -> (RuleContribution, Vec<&Resou
     (c, orgwide)
 }
 
+/// Rule 27 (net-new, no PowerShell counterpart): privileged Microsoft Entra
+/// roles held across the whole tenant, weighted per role like the application
+/// permission of the same reach. An app that is a Global Administrator can hold
+/// no permission at all, so no other rule sees it. Unreadable roles
+/// (`directory_roles` = `None`) raise nothing here; the run says it could not
+/// look. Not scored: a role limited to an admin unit (Rule 26 names three of
+/// those, no rule the rest), and one that is not in
+/// [`PRIVILEGED_DIRECTORY_ROLES`] (a custom role included).
+fn rule_privileged_directory_roles(perms: &AppPermissions) -> RuleContribution {
+    let mut c = RuleContribution::default();
+    let held = tenant_wide_privileged_roles(perms.directory_roles.as_deref().unwrap_or_default());
+    if held.is_empty() {
+        return c;
+    }
+    c.score = held.iter().map(|r| r.tier.points()).sum();
+    let named: Vec<String> = held
+        .iter()
+        .map(|r| match r.tier {
+            PrivilegedRoleTier::TierZero => format!("{} (tier-0)", r.name),
+            PrivilegedRoleTier::Write => r.name.to_string(),
+            PrivilegedRoleTier::ReadOnly => format!("{} (read-only)", r.name),
+        })
+        .collect();
+    c.issues.push(format!(
+        "{} {}",
+        issue::PRIVILEGED_DIRECTORY_ROLES,
+        named.join(", ")
+    ));
+    const ADVICE: &str = "Check why this application holds an admin role. Remove it in the \
+                          Microsoft Entra admin center (Roles & admins) if it isn't needed; \
+                          otherwise replace it with the narrowest application permission";
+    // Only the roles Microsoft lets an admin unit limit. A service principal
+    // can use one there only if it can also read the directory (same page).
+    let limitable: Vec<&str> = held
+        .iter()
+        .filter(|r| r.fits_admin_unit)
+        .map(|r| r.name)
+        .collect();
+    c.recommendations.push(if limitable.is_empty() {
+        ADVICE.to_string()
+    } else {
+        format!(
+            "{ADVICE}. {} can be limited to an administrative unit instead, as long as the \
+             application can also read the directory",
+            limitable.join(", ")
+        )
+    });
+    c
+}
+
 /// Rule 13 (advisory, no score): high-risk delegated permissions — the legacy
 /// module weighted delegated only via Rule 3, so this surfaces specific scopes
 /// without altering the score. Two halves, gated differently:
@@ -1312,6 +1362,7 @@ pub fn score_application(
     acc.merge(unscopable_contrib);
     let (directory_contrib, directory_orgwide) = rule_directory_write(perms); // Rule 26
     acc.merge(directory_contrib);
+    acc.merge(rule_privileged_directory_roles(perms)); // Rule 27
 
     let has_app_permissions = !perms.app_role_grants.is_empty();
     let has_credentials = !all_creds.is_empty();
@@ -1412,9 +1463,10 @@ pub struct SpAuditInput {
 /// Builds an [`AuditItem`] for a service principal with no local application
 /// object. Only *granted*-state rules apply (1/2, 3, 4, 11, 12, 13, plus the
 /// Rule 21 disable flag, which Microsoft sets on the SP too); credential
-/// and manifest rules (5-9, 10, 14-18, downgrade pointers) are absent — those
-/// live on the home tenant's application, which this tenant can neither see nor
-/// fix. `app_role_grants` are the SP's *granted* app roles
+/// and manifest rules (5-9, 10, 14-18, downgrade pointers) are absent — they
+/// judge the home tenant's application, which this tenant can neither see nor
+/// fix. Credentials added to the SP itself are Rule 28's
+/// ([`super::apply_direct_sp_credentials`], the runner's post-pass). `app_role_grants` are the SP's *granted* app roles
 /// (`appRoleAssignments`) and `scope_values` its AllPrincipals delegated scopes,
 /// so Rule 13 treats them as consented and ignores `admin_consented_scopes`.
 pub fn score_service_principal(
@@ -1449,9 +1501,10 @@ pub fn score_service_principal(
     acc.merge(unscopable_contrib);
     let (directory_contrib, directory_orgwide) = rule_directory_write(perms); // Rule 26
     acc.merge(directory_contrib);
+    acc.merge(rule_privileged_directory_roles(perms)); // Rule 27
 
-    // Only the scope remediations (SP-only cores exist): expired credentials
-    // are unknowable, redundancy removal edits the manifest, and SP owners
+    // Only the scope remediations (SP-only cores exist): the application's
+    // expired credentials are unknowable, redundancy removal edits the manifest, and SP owners
     // aren't audited. Legacy-policy migration keys on appId from *granted*
     // roles, so it applies to a bare SP too.
     let remediations = build_remediations(
@@ -1479,8 +1532,8 @@ pub fn score_service_principal(
         issues: acc.issues,
         recommendations: acc.recommendations,
         remediations,
-        // Credentials live on the application in its home tenant — unknowable
-        // here, and deliberately never flagged.
+        // The status is about the application's credentials, which are in its
+        // home tenant and unknowable here. Rule 28 reports the SP's own.
         credential_status: CredentialStatus::Unknown,
         permission_count: (perms.app_role_grants.len() + perms.scope_values.len()) as u32,
         service_principal_enabled: sp.account_enabled,

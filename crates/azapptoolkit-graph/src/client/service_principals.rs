@@ -337,6 +337,38 @@ impl GraphClient {
         Ok((all, truncated))
     }
 
+    /// Every service principal's own credentials, for the audit's Rule 28.
+    /// Deliberately **uncached and apart from `SP_INDEX_SELECT`**: in the index
+    /// they would make every service-principal credential write bust it.
+    ///
+    /// Read one page at a time, not in partitioned slices like the index:
+    /// Microsoft limits a `$select` of `keyCredentials` to 150 requests a
+    /// minute per tenant and serves at most 100 rows a page (`List
+    /// servicePrincipals`), so [`SP_INDEX_MAX`] rows cost at most 100 requests.
+    /// Returns `(rows, truncated)`; the caller must say when it is partial.
+    pub async fn list_service_principal_credentials(&self) -> Result<(Vec<SpCredentialRow>, bool)> {
+        let params: [(&str, &str); 2] = [
+            (
+                "$select",
+                "id,appId,servicePrincipalType,passwordCredentials,keyCredentials",
+            ),
+            ("$top", MAX_PAGE_SIZE),
+        ];
+        let page: Paged<SpCredentialRow> =
+            self.get_json("/servicePrincipals", &params, false).await?;
+        let (rows, truncated) = self
+            .collect_all_pages_capped(page, SP_INDEX_MAX, false)
+            .await?;
+        if truncated {
+            tracing::warn!(
+                target: "azapptoolkit::graph",
+                cap = SP_INDEX_MAX,
+                "service-principal credential scan hit the cap; coverage is partial",
+            );
+        }
+        Ok((rows, truncated))
+    }
+
     /// Core of [`Self::prewarm_resource_sps`] (it once served the audit's lean
     /// SP prewarm too, before the audit answered from its own SP index) —
     /// parameterised by cache `kind`, key derivation, and `$select`.

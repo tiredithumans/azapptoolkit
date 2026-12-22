@@ -37,11 +37,14 @@ pub struct PostureCounts {
     pub scoped_sites: usize,
     pub unowned: usize,
     pub no_local_app: usize,
+    pub privileged_directory_roles: usize,
+    pub direct_sp_credentials: usize,
+    pub risky_service_principal: usize,
 }
 
 /// The finding keys [`PostureCounts`] counts — each one a key
 /// [`PostureCounts::finding`] answers for.
-pub const POSTURE_FINDING_KEYS: [&str; 14] = [
+pub const POSTURE_FINDING_KEYS: [&str; 17] = [
     "expired",
     "unused",
     "high_risk_perms",
@@ -56,6 +59,9 @@ pub const POSTURE_FINDING_KEYS: [&str; 14] = [
     "scoped_sites",
     "ownership",
     "no_local_app",
+    "privileged_directory_roles",
+    "direct_sp_credentials",
+    "risky_service_principal",
 ];
 
 impl PostureCounts {
@@ -78,6 +84,9 @@ impl PostureCounts {
             "scoped_sites" => self.scoped_sites,
             "ownership" => self.unowned,
             "no_local_app" => self.no_local_app,
+            "privileged_directory_roles" => self.privileged_directory_roles,
+            "direct_sp_credentials" => self.direct_sp_credentials,
+            "risky_service_principal" => self.risky_service_principal,
             _ => return None,
         })
     }
@@ -106,6 +115,9 @@ pub fn posture_counts(items: &[AuditItem]) -> PostureCounts {
         // NO_OWNERS or SINGLE_OWNER — the one `ownership` group.
         unowned: count_finding(items, "ownership"),
         no_local_app: count_finding(items, "no_local_app"),
+        privileged_directory_roles: count_finding(items, "privileged_directory_roles"),
+        direct_sp_credentials: count_finding(items, "direct_sp_credentials"),
+        risky_service_principal: count_finding(items, "risky_service_principal"),
     }
 }
 
@@ -257,6 +269,9 @@ mod tests {
             principal_kind: AuditPrincipalKind::ManagedIdentity,
             ..blank()
         }));
+        items.extend((0..14).map(|_| marker(issue::PRIVILEGED_DIRECTORY_ROLES)));
+        items.extend((0..15).map(|_| marker(issue::DIRECT_SP_CREDENTIALS)));
+        items.extend((0..16).map(|_| marker(issue::RISKY_SERVICE_PRINCIPAL)));
         let c = posture_counts(&items);
         for key in POSTURE_FINDING_KEYS {
             let expected = items.iter().filter(|i| matches_finding(i, key)).count();

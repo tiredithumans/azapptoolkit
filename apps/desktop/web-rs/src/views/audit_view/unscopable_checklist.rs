@@ -214,7 +214,8 @@ fn instance_lock_line(item: &AuditItem) -> (&'static str, &'static str) {
 }
 
 /// The Detail cell of a "No built-in scoping" row. App-registration rows add
-/// credentials and owners; an SP-only row's live in its home tenant.
+/// the registration's credentials and owners; an SP-only row's registration is in
+/// its home tenant (credentials on the principal itself are Rule 28's finding).
 #[component]
 pub(super) fn UnscopableChecklist(item: AuditItem) -> impl IntoView {
     let session = use_session();

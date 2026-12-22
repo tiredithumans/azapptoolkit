@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use azapptoolkit_core::audit::{
-    CredentialActivity, MailPermissionScope, ResourcePermission, USAGE_FAMILIES, USAGE_WINDOW_DAYS,
-    UsageUnknownReason, graph_usage_kql, graph_usage_window_kql,
+    CredentialActivity, MailPermissionScope, ResourcePermission, SpCredentialRow, USAGE_FAMILIES,
+    USAGE_WINDOW_DAYS, UsageUnknownReason, graph_usage_kql, graph_usage_window_kql,
 };
 use azapptoolkit_core::models::{
     ConditionalAccessPolicy, ServicePrincipal, ServicePrincipalSignInActivity,
@@ -365,6 +365,67 @@ pub(crate) async fn prefetch_sp_index(
                 Arc::new(Vec::new()),
                 Some(AuditCoverageGap::ServicePrincipalIndex),
             )
+        }
+    }
+}
+
+/// How many live principals none of `indexes` holds. `rows` is the run's
+/// credential read: every service principal, whatever it holds, read straight
+/// from Graph.
+fn missing_from_index(indexes: &[&[ServicePrincipal]], rows: &[SpCredentialRow]) -> usize {
+    let indexed: HashSet<&str> = indexes
+        .iter()
+        .flat_map(|sps| sps.iter())
+        .map(|sp| sp.id.as_str())
+        .collect();
+    rows.iter()
+        .filter(|row| !indexed.contains(row.id.as_str()))
+        .count()
+}
+
+/// `sp_index`, read again once when the credential read lists a principal it
+/// lacks. The index can be an hour old, while roles and credentials are read
+/// live, so a service principal added since would hold a secret or an admin
+/// role and appear nowhere.
+///
+/// An app registered here counts too. Its row falls back to a per-app lookup,
+/// but that one can still answer "no service principal" from its own cache.
+///
+/// A principal neither index holds leaves the run with the
+/// [`AuditCoverageGap::ServicePrincipalIndex`] gap, and so does a second read
+/// that fails. One only the old index held was deleted during the run, so it
+/// needs no row and is no gap. An index that already has the gap (failed, or
+/// stopped at its cap) is left alone: the run says so, and a capped one would
+/// miss rows every time.
+pub(crate) async fn refresh_outdated_sp_index(
+    state: &AppState,
+    client: &GraphClient,
+    tenant_id: &str,
+    (sp_index, gap): (Arc<Vec<ServicePrincipal>>, Option<AuditCoverageGap>),
+    rows: &[SpCredentialRow],
+) -> (Arc<Vec<ServicePrincipal>>, Option<AuditCoverageGap>) {
+    const GAP: AuditCoverageGap = AuditCoverageGap::ServicePrincipalIndex;
+    if gap.is_some() || missing_from_index(&[&sp_index], rows) == 0 {
+        return (sp_index, gap);
+    }
+    match crate::commands::applications::sp_index_reread(state, client, tenant_id).await {
+        Ok(fresh) => {
+            let missing = missing_from_index(&[&sp_index, &fresh], rows);
+            if missing > 0 {
+                tracing::warn!(
+                    missing,
+                    "audit: live service principals are missing from both SP index reads"
+                );
+            }
+            let gap = (missing > 0 || sp_index_capped(fresh.len())).then_some(GAP);
+            (fresh, gap)
+        }
+        Err(err) => {
+            tracing::warn!(
+                code = err.ui_code(),
+                "audit: SP index is out of date and could not be read again"
+            );
+            (sp_index, Some(GAP))
         }
     }
 }
@@ -927,9 +988,43 @@ pub(crate) async fn prefetch_app_management_policy(
     )
 }
 
-/// Rule 26: each principal's direct, active directory roles, keyed by service
-/// principal object id. Tenant and admin-unit scope only: a role scoped to
-/// one object (an app, say) neither covers nor limits a directory write.
+/// Rule 28: every service principal's own credentials. A failure is always a
+/// gap, a refusal included: the sign-in scope covers this read, so there is no
+/// consent or license that could make it merely unavailable. A truncated read
+/// is the same gap and keeps the rows it found, and so is a row Graph sent
+/// without one of its two collections, unless it is an AI agent principal,
+/// which has none (`SpCredentialRow::is_complete`): unread is not "none". Only
+/// the code is logged; the rows carry no key material to begin with.
+pub(crate) async fn prefetch_sp_credentials(
+    client: &GraphClient,
+) -> (Vec<SpCredentialRow>, Option<AuditCoverageGap>) {
+    const GAP: AuditCoverageGap = AuditCoverageGap::ServicePrincipalCredentials;
+    match client.list_service_principal_credentials().await {
+        Ok((rows, truncated)) => {
+            let incomplete = rows.iter().filter(|r| !r.is_complete()).count();
+            if incomplete > 0 {
+                tracing::warn!(
+                    incomplete,
+                    "service principals came back without their credentials; those are not judged"
+                );
+            }
+            let gap = (truncated || incomplete > 0).then_some(GAP);
+            (rows, gap)
+        }
+        Err(err) => {
+            tracing::warn!(
+                code = err.ui_code(),
+                "service principal credentials unreadable; none are judged this run"
+            );
+            (Vec::new(), Some(GAP))
+        }
+    }
+}
+
+/// Rules 26 and 27: each principal's direct, active directory roles, keyed by
+/// service principal object id. Tenant and admin-unit scope only: a role scoped
+/// to one object (an app, say) neither covers nor limits a directory write, and
+/// reaches only that object.
 /// Units are named from `unit_names`, else by id.
 pub(crate) fn held_directory_roles(
     assignments: &[azapptoolkit_core::models::DirectoryRoleAssignment],
@@ -965,13 +1060,19 @@ pub(crate) type DirectoryRolesPrefetch = (
     Option<AuditCoverageGap>,
 );
 
+/// Whether the roles read was refused rather than failed: unknown roles with no
+/// gap to say so, which the run must then say itself.
+pub(crate) fn directory_roles_refused<T>(roles: Option<&T>, gap: Option<AuditCoverageGap>) -> bool {
+    roles.is_none() && gap.is_none()
+}
+
 /// One tenant-wide read of the direct directory role assignments, plus the
 /// admin units' names (sign-in `Directory.Read.All` token). Unreadable →
-/// unknown, never "no roles": no limit is inferred. A refusal (403, no role)
-/// is unavailable, no gap; a transient failure is
-/// [`AuditCoverageGap::DirectoryRoles`], since a limited app then loses its
-/// line and weight while the run looks complete. An unreadable unit list only
-/// loses the names.
+/// unknown, never "no roles": no limit is inferred, and no principal is called
+/// clear of admin roles. A refusal (403, no role) is unavailable, no gap (the
+/// runner sets `AuditRunResult::directory_roles_unavailable`, which every
+/// surface says); a transient failure is [`AuditCoverageGap::DirectoryRoles`].
+/// An unreadable unit list only loses the names.
 pub(crate) async fn prefetch_directory_roles(client: &GraphClient) -> DirectoryRolesPrefetch {
     let assignments = match client.list_directory_role_assignments().await {
         Ok(a) => a,
@@ -980,7 +1081,7 @@ pub(crate) async fn prefetch_directory_roles(client: &GraphClient) -> DirectoryR
             tracing::info!(
                 code = err.ui_code(),
                 transient,
-                "directory role assignments unreadable; admin-unit limits unknown this run"
+                "directory role assignments unreadable; admin roles unknown this run"
             );
             return (None, transient.then_some(AuditCoverageGap::DirectoryRoles));
         }

@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{AppHandle, Manager, State};
 
-use azapptoolkit_core::audit::{AuditItem, UsageUnknownReason, families_for_permission};
+use azapptoolkit_core::audit::{
+    AuditItem, UsageUnknownReason, direct_sp_credentials, families_for_permission,
+};
 use azapptoolkit_core::cache::CacheKind;
 use azapptoolkit_graph::client::AppListQuery;
 use jiff::Timestamp;
@@ -22,11 +24,12 @@ use crate::state::AppState;
 use super::cache::{CachedAuditRun, audit_cache_key, run_is_cacheable};
 use super::prefetch::UsagePrefetch;
 use super::prefetch::{
-    audit_exchange_client, prefetch_admin_consent_grants, prefetch_app_management_policy,
-    prefetch_conditional_access, prefetch_credential_activity, prefetch_directory_roles,
-    prefetch_graph_app_roles, prefetch_graph_usage, prefetch_legacy_access_policies,
-    prefetch_office365_role_grants, prefetch_risky_service_principals, prefetch_sign_in_activity,
-    prefetch_sp_index,
+    audit_exchange_client, directory_roles_refused, prefetch_admin_consent_grants,
+    prefetch_app_management_policy, prefetch_conditional_access, prefetch_credential_activity,
+    prefetch_directory_roles, prefetch_graph_app_roles, prefetch_graph_usage,
+    prefetch_legacy_access_policies, prefetch_office365_role_grants,
+    prefetch_risky_service_principals, prefetch_sign_in_activity, prefetch_sp_credentials,
+    prefetch_sp_index, refresh_outdated_sp_index,
 };
 use super::score::{
     SpAdmission, apply_grant_expiries_with, apply_graph_usage, combine_granted_roles,
@@ -113,18 +116,18 @@ pub async fn run_audit(
         },
     );
 
-    // These ten tenant-wide reads are INDEPENDENT — every join between them
+    // These tenant-wide reads are INDEPENDENT — every join between them
     // (`RunSps::new`, `derive_orgwide_mail_scopes`, `sp_audit_candidates`) is
-    // synchronous and runs below, after all ten land.
+    // synchronous and runs below, after they all land.
     // Awaiting them serially made a large tenant wait out eight full page-walks
     // before the progress bar left 0/N; overlapped, that is one wait instead of
-    // the sum. Nine of the ten are best-effort (they swallow errors and
+    // the sum. All but one are best-effort (they swallow errors and
     // return empty), so overlapping changes no failure semantics, and the
     // `ThrottleGuard` attached above plus the transport's Retry-After handling
     // already absorb the extra concurrent 429 pressure.
     //
     // Keep this a `join!`, not a `try_join!`: only the app listing is fallible,
-    // and short-circuiting it would abandon the other nine mid-flight.
+    // and short-circuiting it would abandon the others mid-flight.
     let (
         apps,
         sp_index,
@@ -138,6 +141,7 @@ pub async fn run_audit(
         legacy_policies,
         conditional_access,
         directory_roles,
+        sp_credentials,
     ) = futures_util::join!(
         client.list_applications_all(
             // `$expand=owners` brings owner ids inline so the ownership audit
@@ -216,9 +220,14 @@ pub async fn run_audit(
         // unknown without a gap; only a transient failure is one.
         prefetch_conditional_access(&state, &client, &tenant_id),
         // ONE tenant-wide read of the direct directory role assignments → Rule
-        // 26's admin-unit limits. Unreadable leaves them unknown; only a
-        // transient failure is a gap.
+        // 26's admin-unit limits and Rule 27's tenant-wide admin roles (which
+        // also admit a grantless SP to phase 2). Unreadable leaves them
+        // unknown; only a transient failure is a gap.
         prefetch_directory_roles(&client),
+        // ONE tenant-wide read of the credentials on service principals
+        // themselves → Rule 28, which also admits a grantless SP to phase 2.
+        // Any failure is a gap.
+        prefetch_sp_credentials(&client),
     );
 
     // The audit is the one caller that CANNOT swallow truncation: it caches its
@@ -235,13 +244,18 @@ pub async fn run_audit(
     let (legacy_policies, legacy_read_failed) = legacy_policies;
     let (ca_available, ca_policies, ca_gap) = conditional_access;
     let (directory_roles, roles_gap) = directory_roles;
+    let (sp_credentials, sp_credentials_gap) = sp_credentials;
+    let directory_roles_unavailable = directory_roles_refused(directory_roles.as_ref(), roles_gap);
     // Third way a run can be partial, alongside `cancelled` and `truncated`:
     // the scan reached every app, but with part of the analysis switched off
     // because a tenant-wide read failed. Collected here so the result can say
     // so instead of reading as a clean scan (see `AuditRunResult::degraded`).
     let (graph_roles_by_sp, graph_roles_gap) = graph_roles_by_sp;
     let (office365_grants, office365_gaps) = office365_grants;
-    let (sp_index, sp_index_gap) = sp_index;
+    // Before anything joins on the index: an out-of-date one hides a service
+    // principal added since it was cached.
+    let (sp_index, sp_index_gap) =
+        refresh_outdated_sp_index(&state, &client, &tenant_id, sp_index, &sp_credentials).await;
     // `mut` because a third kind of gap — per-principal scoring failures — can
     // only be known after the fan-out below has run.
     let mut degraded: Vec<AuditCoverageGap> = [
@@ -252,6 +266,7 @@ pub async fn run_audit(
         sign_in_gap,
         ca_gap,
         roles_gap,
+        sp_credentials_gap,
     ]
     .into_iter()
     .flatten()
@@ -274,9 +289,10 @@ pub async fn run_audit(
     // `sp_audit_candidates` for each admission path.
     let local_app_ids: HashSet<String> = apps.iter().map(|a| a.app_id.clone()).collect();
     // One clock for every expiry judgement in the run (Rule 25's admission,
-    // the SP-only scoring and the post-pass), so a run that crosses UTC
-    // midnight gives one answer.
+    // Rule 28's, the SP-only scoring and the post-pass), so a run that crosses
+    // UTC midnight gives one answer.
     let now = Timestamp::now();
+    let direct_sp_credentials = Arc::new(direct_sp_credentials(&sp_credentials, now));
     let sp_candidates = sp_audit_candidates(
         &sp_index,
         &local_app_ids,
@@ -284,15 +300,18 @@ pub async fn run_audit(
             granted_roles: granted_roles_by_sp.clone(),
             delegated_scopes: delegated_scopes_by_client.clone(),
             risky: risky.clone(),
+            directory_roles: directory_roles.clone(),
+            direct_credentials: direct_sp_credentials.clone(),
         },
         now,
     );
     let total = apps.len() + sp_candidates.len();
-    // Flagged principals no row can show. On the result rather than only in the
-    // log: the index can be an hour old, so one of them may be an app consented
-    // and flagged since. Not a coverage gap: a principal deleted while flagged
-    // would mark every run of that tenant incomplete. An incomplete index
-    // already is one (`ServicePrincipalIndex`).
+    // Flagged principals no row can show, counted against the index the rows
+    // come from: after the re-read above, so an app consented and flagged since
+    // the index was cached has its row and is not in the count. Not a coverage
+    // gap: a principal deleted while flagged would mark every run of that
+    // tenant incomplete. An incomplete index already is one
+    // (`ServicePrincipalIndex`).
     let unmatched_risky_principals =
         risky.unmatched(&sp_index, apps.iter().map(|a| a.app_id.as_str()));
     if unmatched_risky_principals > 0 {
@@ -350,6 +369,7 @@ pub async fn run_audit(
         ca_available,
         ca_policies,
         directory_roles,
+        direct_sp_credentials,
     });
     let mut items: Vec<AuditItem> = Vec::with_capacity(total);
     // A dead session makes every remaining app fail identically, so the run must
@@ -541,6 +561,7 @@ pub async fn run_audit(
         cancelled,
         degraded = ?degraded,
         mailbox_scoping_resolved,
+        directory_roles_unavailable,
         cached = run_is_cacheable(cancelled, truncated, &degraded),
         elapsed_secs = started.elapsed().as_secs(),
         "audit complete",
@@ -566,6 +587,7 @@ pub async fn run_audit(
                 completed_at.clone(),
                 items.clone(),
                 mailbox_scoping_resolved,
+                directory_roles_unavailable,
                 app_policy_available,
                 credential_policy_max_days,
                 unmatched_risky_principals,
@@ -592,6 +614,7 @@ pub async fn run_audit(
         completed_at: Some(completed_at),
         mailbox_scoping_resolved,
         unmatched_risky_principals,
+        directory_roles_unavailable,
     })
 }
 

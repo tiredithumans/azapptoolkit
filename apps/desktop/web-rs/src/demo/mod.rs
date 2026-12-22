@@ -38,6 +38,7 @@ use azapptoolkit_core::models::{Application, DirectoryObject, KeyCredential, Pas
 use azapptoolkit_core::scoping::{
     OFFICE365_SHAREPOINT_ONLINE_APP_ID, exchange_role_for_resource_permission,
 };
+use azapptoolkit_dto::admin_units::{DirectoryRoleDto, DirectoryRoleScopeDto};
 use azapptoolkit_dto::applications::{
     AppRegistrationCounts, ApplicationDetail, ApplicationListRowDto, DirectoryIndexStatus,
 };
@@ -548,6 +549,20 @@ fn held_grants_for(
     ];
     let pick = variant_index(id, variants.len());
     variants.into_iter().nth(pick).unwrap_or_default()
+}
+
+/// The directory roles a principal holds: the one the audit run names on
+/// "Fourth Coffee Connector", none for anyone else.
+fn directory_roles_of(sp_object_id: &str) -> Vec<DirectoryRoleDto> {
+    if sp_object_id != obj_id("Fourth Coffee Connector") {
+        return Vec::new();
+    }
+    vec![DirectoryRoleDto {
+        assignment_id: f::guid("Fourth Coffee Connector:role"),
+        role_template_id: "fe930be7-5e62-47db-91af-98c3a49a38b1".to_string(),
+        role_name: "User Administrator".to_string(),
+        scope: DirectoryRoleScopeDto::Tenant,
+    }]
 }
 
 /// The credential-expiry board, derived from the catalog exactly as the
@@ -1167,10 +1182,10 @@ fn register_fixtures() {
             },
         ],
     );
-    mock_ok(
-        "list_directory_roles",
-        &Vec::<azapptoolkit_dto::admin_units::DirectoryRoleDto>::new(),
-    );
+    // The one demo principal the audit says holds an admin role.
+    mock_each("list_directory_roles", |args| {
+        directory_roles_of(arg(args, "spObjectId"))
+    });
     // No grant in the demo carries an expiry date.
     mock_ok(
         "get_grant_expiries",
@@ -1733,6 +1748,28 @@ mod tests {
                 "`{id}` is a fixture placeholder id"
             );
         }
+    }
+
+    /// The admin role a finding names is the one the Permissions tab lists.
+    #[test]
+    fn admin_role_findings_match_the_directory_roles_tab() {
+        let marker = azapptoolkit_core::audit::issue::PRIVILEGED_DIRECTORY_ROLES;
+        let mut seen = 0;
+        for item in audit_run(&catalog()).items {
+            let named = item.issues.iter().find_map(|i| i.strip_prefix(marker));
+            let held: Vec<String> = directory_roles_of(&item.object_id)
+                .into_iter()
+                .map(|r| r.role_name)
+                .collect();
+            assert_eq!(
+                named.map(str::trim).unwrap_or_default(),
+                held.join(", "),
+                "{}",
+                item.application_name
+            );
+            seen += usize::from(named.is_some());
+        }
+        assert_eq!(seen, 1);
     }
 
     /// The audit covers the whole catalog, so "All apps" and the list agree.
