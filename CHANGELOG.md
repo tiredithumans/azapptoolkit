@@ -6,6 +6,8 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-22
+
 ### Changed
 
 - Home says how many other kinds of finding the security audit lists, and no longer shows certificates as a warning.
@@ -21,12 +23,10 @@ After 0.34.1, each change is one line written for the person using the app.
 - Both Owners tabs use the same table, and Assign Azure role moved to the top right.
 - The Credentials tab fits the smallest window, and the Downgrade button has its own icon.
 - Permission Tester names the app in its result, and clears the result when you change what you are testing.
-- Bulk Actions lists the selected apps by name, and you can remove one before you act.
-- Bulk Actions has a full-size box for pasting apps to create.
+- Bulk Actions lists the selected apps by name, each removable, and has a full-size box for pasting apps to create.
 - In Key Vault, clicking a vault lists its secrets, and a revealed secret opens under its own row.
 - Resource Access has wider boxes, clearer spacing and plainer wording.
-
-## [0.39.1] - 2026-12-22
+- Updated third-party dependencies.
 
 ### Fixed
 
