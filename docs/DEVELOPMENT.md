@@ -490,8 +490,8 @@ with the built-in `GITHUB_TOKEN` start no workflows. To create it:
 
 1. GitHub → Settings → Developer settings → Fine-grained tokens → Generate new token. Resource
    owner `tiredithumans`, **Only select repositories** → `azapptoolkit`. Repository permissions:
-   **Contents**, **Pull requests** and **Workflows**, each Read and write. Pick an expiry and put
-   a renewal reminder in your calendar.
+   **Contents**, **Pull requests** and **Workflows**, each Read and write. Give it 90 days: the
+   maintenance run asks for a new one two weeks before, counting from the day the secret was saved.
 2. Repo → Settings → Secrets and variables → **Actions** → New repository secret named
    `AUTOMERGE_TOKEN` with the token.
 3. Repo → Settings → Secrets and variables → **Dependabot** → the same name and token
