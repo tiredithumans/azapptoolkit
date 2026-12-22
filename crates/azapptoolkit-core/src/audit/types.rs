@@ -338,7 +338,7 @@ pub struct AppPermissions {
     #[serde(default)]
     pub undeclared_grants: Vec<ResourcePermission>,
     /// The principal's direct, active Microsoft Entra directory roles, from
-    /// the run's one tenant-wide read (Rules 26 and 27). `None` = unreadable: no
+    /// the run's one tenant-wide read (Rules 26, 27 and 29). `None` = unreadable: no
     /// admin-unit limit is ever inferred from it, and it is never "no roles".
     #[serde(default)]
     pub directory_roles: Option<Vec<HeldDirectoryRole>>,

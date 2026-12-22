@@ -666,7 +666,7 @@ pub(crate) async fn score_one(
         merge_granted_roles(&mut perms, granted, &unresolved_resources);
     }
 
-    // Rules 26 and 27: the SP's directory roles (an app with no SP holds none).
+    // Rules 26, 27 and 29: the SP's directory roles (an app with no SP holds none).
     perms.directory_roles = ctx.directory_roles.as_ref().map(|by_sp| {
         sp.as_ref()
             .and_then(|sp| by_sp.get(&sp.id.to_ascii_lowercase()))
