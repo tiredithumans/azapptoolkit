@@ -34,6 +34,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Update behind branches
+        # Naming the shell is what turns on `pipefail`. Without it the step takes
+        # the loop's status alone: when GitHub rejects the token, `gh pr list`
+        # fails, the loop reads nothing, and the job passes.
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
           REPO: ${{ github.repository }}

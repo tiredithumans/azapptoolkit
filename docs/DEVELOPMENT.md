@@ -478,8 +478,10 @@ editing any `Cargo.toml`, run `just lock-sync`; to pin a crate for an advisory, 
 `main` requires a PR to be up to date before it merges, and GitHub's auto-merge never updates a
 branch, so two workflows keep auto-merge moving:
 
-- `dependabot-auto-merge.yml` turns on auto-merge (merge commit) for every Dependabot patch and
-  minor update. Majors wait for a human.
+- `dependabot-auto-merge.yml` turns on auto-merge (merge commit) for Dependabot's compatible
+  updates, the `cargo-minor-patch` and `actions` groups. Breaking bumps, a 0.x minor included, wait
+  until they are 30 days old and someone has read them (`.claude/skills/maintain` §3). It skips a
+  draft, which is what the maintenance run turns a PR into when its read stops it.
 - `update-behind-prs.yml` runs after every push to `main` (or by hand from the Actions tab) and
   updates each open auto-merge PR that has fallen behind, which re-runs its CI.
 
@@ -495,8 +497,9 @@ with the built-in `GITHUB_TOKEN` start no workflows. To create it:
 3. Repo → Settings → Secrets and variables → **Dependabot** → the same name and token
    (Dependabot-triggered runs read only Dependabot secrets).
 
-A missing or expired token fails the two workflows with an error naming the secret; neither is a
-required check, so nothing else is blocked.
+A missing token fails the two workflows with an error naming the secret, and an expired one fails
+them with `Bad credentials`. Neither is a required check, so nothing else is blocked; the weekday
+maintenance run reports the failure and lands the waiting PRs itself.
 
 ## Token & secret security model
 

@@ -1,7 +1,8 @@
 name: Dependabot auto-merge
 
-# Turns on auto-merge (merge commit) for Dependabot patch and minor updates, so
-# they land as soon as the required checks pass. Majors are left for a human.
+# Turns on auto-merge (merge commit) for Dependabot's compatible updates, so they
+# land as soon as the required checks pass. Breaking ones wait for a reader: the
+# maintenance run (.claude/skills/maintain §3) or a human.
 # A grouped PR counts as its highest bump (fetch-metadata's `update-type`).
 #
 # Uses the AUTOMERGE_TOKEN fine-grained PAT, not GITHUB_TOKEN: a merge done
@@ -21,14 +22,26 @@ jobs:
     name: Enable auto-merge
     # The PR author, not the actor: a human pushing to a Dependabot branch must
     # not opt the PR out, and nobody else can open a PR as dependabot[bot].
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    # Not on a draft: the maintenance run makes a PR it stopped a draft, and this
+    # runs again at every push to it.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-      - name: Enable auto-merge (patch/minor)
-        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+      # Dependabot calls 0.12 -> 0.13 "minor", but for Cargo that is a breaking
+      # bump, so the update type alone is not enough. The two groups named here
+      # hold no breaking 0.x bump. "Has a group" would not do either: in
+      # dependabot.yml everything left over joins `cargo-major`.
+      - name: Enable auto-merge (compatible updates)
+        if: >-
+          (steps.meta.outputs.dependency-group == 'cargo-minor-patch' ||
+          steps.meta.outputs.dependency-group == 'actions') &&
+          (steps.meta.outputs.update-type == 'version-update:semver-minor' ||
+          steps.meta.outputs.update-type == 'version-update:semver-patch')
         env:
           GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
