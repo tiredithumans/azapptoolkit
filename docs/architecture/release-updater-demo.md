@@ -19,14 +19,34 @@ crypto-dependency pins in `src-tauri/Cargo.toml`.
    April 2027). Each leg uploads its `bundle/` tree as an artifact.
 3. **`release`** — downloads all three artifacts and assembles ONE `latest.json` with
    `windows-x86_64` (NSIS `-setup.exe`) + `darwin-aarch64` (`.app.tar.gz`) + `linux-x86_64`
-   (`.AppImage`) updater entries from each platform's `.sig`, plus SHA256SUMS, into a single
-   draft release.
+   (`.AppImage`) updater entries from each platform's `.sig`. It then puts exactly the files to
+   publish into one folder, `release-files/`; `SHA256SUMS`, the build-provenance attestation and
+   the upload all take that folder, so none of them can miss a file. The result is one draft
+   release.
 
 `bundle.targets` in `tauri.conf.json` is `"all"`; the mac/Linux recipes pin formats via
 `--bundles` (`app,dmg` / `appimage,deb`). macOS ships **unsigned** (the Gatekeeper bypass is
 documented in the README) — Authenticode (Windows) and notarization (macOS) are both optional,
 secret-gated, and never blocking. Adding a platform/arch = a matrix leg + a `latest.json`
 platform key + a justfile recipe.
+
+## Before a draft is published
+
+Published releases are immutable here, so a bad draft has to be caught while it is one. Two scripts
+do that. Neither publishes anything, and each prints a `FAIL` line for every reason to say no.
+
+- **`just verify-draft vX.Y.Z`**: the release holds exactly what its tag built. It checks the build
+  run, the set of files, every checksum and attestation, the links on the page and `latest.json`.
+  Every updater signature has to verify with the public key of the **latest published release**,
+  because that is the key installed copies have. The file names are written in the script, so a new
+  platform needs a line there.
+- **`just deps-only vX.Y.Z`**: since the latest published release nothing changed but versions and
+  files that are no part of the app, such as docs and tests. In a manifest or a workflow everything
+  except the versions has to be the same, workflow comments included. A new `tauri-cli`, `trunk` or
+  `tauri-plugin-updater` also fails it: the first two write the installers, and nothing tests how a
+  new updater installs.
+
+`tests/release_checks.rs` runs both against small made-up releases.
 
 ## CHANGELOG header contract
 

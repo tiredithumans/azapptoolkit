@@ -252,8 +252,8 @@ jobs:
       # every rule they encode. shellcheck at least keeps them executable.
       # (Command parity is also pinned in `cargo test` by
       # repo_invariants/ipc.rs.)
-      - name: shellcheck the hooks
-        run: shellcheck --severity=warning .claude/hooks/*.sh
+      - name: shellcheck the hooks and scripts
+        run: shellcheck --severity=warning .claude/hooks/*.sh scripts/*.sh
       # Pinned by version + checksum, same as actionlint above (no
       # install-action manifest entry exists for gitleaks).
       - name: install gitleaks

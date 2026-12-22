@@ -1146,9 +1146,10 @@ fn release_workflow_restores_no_build_cache() {
 /// The build matrix compiles every dependency's build script and proc-macro,
 /// so it must hold neither a write token nor a persisted checkout credential:
 /// with either, third-party code could replace release assets or `latest.json`.
-/// Only the `release` job (which only downloads artifacts and uploads) writes,
-/// and the signing secrets are readable only by jobs bound to the `release`
-/// environment (whose deployment rule admits `v*` tags only).
+/// Only the `release` job (which only downloads artifacts and uploads) writes
+/// and signs the statement of what the run built, and the signing secrets are
+/// readable only by jobs bound to the `release` environment (whose deployment
+/// rule admits `v*` tags only).
 #[test]
 fn release_workflow_grants_write_and_secrets_only_where_needed() {
     let release = include_str!("../../../../../.github/workflows/release.yml");
@@ -1177,11 +1178,13 @@ fn release_workflow_grants_write_and_secrets_only_where_needed() {
             !entries.iter().any(|e| e.contains("write-all")),
             "job `{name}`: `write-all` grants every scope at once"
         );
-        assert_eq!(
-            entries.contains(&"contents: write"),
-            name == "release",
-            "job `{name}`: only the `release` job may hold `contents: write`"
-        );
+        for grant in ["contents: write", "id-token: write", "attestations: write"] {
+            assert_eq!(
+                entries.contains(&grant),
+                name == "release",
+                "job `{name}`: `{grant}` belongs to the `release` job and to no other"
+            );
+        }
         for (i, l) in body.iter().enumerate() {
             if l.contains("uses: actions/checkout@") {
                 let next = body[i + 1..]

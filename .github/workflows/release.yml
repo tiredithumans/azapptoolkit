@@ -249,7 +249,8 @@ jobs:
         run: |
           $exe = Get-ChildItem target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe `
             | Select-Object -First 1
-          cargo tauri signer sign "$($exe.FullName)"
+          $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          cargo tauri signer sign --app-version $version "$($exe.FullName)"
 
       - name: Upload bundle artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -263,8 +264,12 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    # `id-token` and `attestations` let this job sign a statement of what the run
+    # built. They stay out of `build`, which runs third-party build scripts.
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -330,23 +335,38 @@ jobs:
           $manifest | ConvertTo-Json -Depth 5 | Set-Content -Path latest.json -Encoding utf8
           Get-Content latest.json
 
-      # Publish hashes so IT can pin what they deploy (the MSI carries no
-      # integrity artifact when the optional Authenticode cert is absent).
-      - name: Generate SHA256SUMS
-        shell: pwsh
+      # One folder with exactly what is published. The checksums, the attestation
+      # and the upload all take what is in it, so none of them can miss a file.
+      # `cp` fails on a name that matches nothing: a renamed bundle path must fail
+      # the release, not publish it without an installer or a signature.
+      - name: Collect the release files and write SHA256SUMS
         run: |
-          $assets = @(
-            Get-ChildItem artifacts/bundle-windows/msi/*.msi
-            Get-ChildItem artifacts/bundle-windows/nsis/*-setup.exe
-            Get-ChildItem artifacts/bundle-macos/dmg/*.dmg
-            Get-ChildItem artifacts/bundle-linux/appimage/*.AppImage
-            Get-ChildItem artifacts/bundle-linux/deb/*.deb
-            Get-Item latest.json
-          )
-          $assets | ForEach-Object {
-            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
-          } | Set-Content -Path SHA256SUMS -Encoding utf8
-          Get-Content SHA256SUMS
+          set -euo pipefail
+          mkdir release-files
+          cp latest.json \
+            artifacts/bundle-windows/msi/*.msi \
+            artifacts/bundle-windows/nsis/*-setup.exe \
+            artifacts/bundle-windows/nsis/*-setup.exe.sig \
+            artifacts/bundle-macos/dmg/*.dmg \
+            artifacts/bundle-macos/macos/*.app.tar.gz \
+            artifacts/bundle-macos/macos/*.app.tar.gz.sig \
+            artifacts/bundle-linux/appimage/*.AppImage \
+            artifacts/bundle-linux/appimage/*.AppImage.sig \
+            artifacts/bundle-linux/deb/*.deb \
+            release-files/
+          cd release-files
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      # The .msi, .dmg, .deb, latest.json and SHA256SUMS carry no signature, so
+      # this is the only thing that ties them to a commit.
+      # scripts/verify-draft.sh checks it for every file. By hand:
+      #   gh attestation verify <file> --repo tiredithumans/azapptoolkit
+      - name: Attest that this run built them
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-files/*
 
       # GitHub release assets are a flat list (no folders), so group the downloads
       # by OS in the release body instead. Cosmetic only — the updater keys off
@@ -399,18 +419,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          files: |
-            artifacts/bundle-windows/msi/*.msi
-            artifacts/bundle-windows/nsis/*-setup.exe
-            artifacts/bundle-windows/nsis/*-setup.exe.sig
-            artifacts/bundle-macos/dmg/*.dmg
-            artifacts/bundle-macos/macos/*.app.tar.gz
-            artifacts/bundle-macos/macos/*.app.tar.gz.sig
-            artifacts/bundle-linux/appimage/*.AppImage
-            artifacts/bundle-linux/appimage/*.AppImage.sig
-            artifacts/bundle-linux/deb/*.deb
-            latest.json
-            SHA256SUMS
+          files: release-files/*
           # Draft first, human publishes: a review checkpoint for the notes; the
           # floating latest.json endpoint never 404s while assets attach; a bad
           # build is caught before the silent auto-updater ships it.
@@ -419,6 +428,4 @@ jobs:
           # appended below it by generate_release_notes.
           body_path: release-body.md
           generate_release_notes: true
-          # Every glob is mandatory: a renamed bundle path must fail the release,
-          # not silently publish without an installer/.sig/manifest.
           fail_on_unmatched_files: true
