@@ -1,0 +1,79 @@
+name: Retry lost macOS jobs
+
+# GitHub regularly has no macOS machine free. It then cancels the job after 15
+# minutes with the annotation "The job was not acquired by Runner", and nothing
+# asks again: 27 of 211 macOS jobs in six weeks, five times in a row on #488.
+# This re-runs such a job, up to five times.
+#
+# Only that annotation counts. A job that failed, timed out or was superseded is
+# never re-run here, so this cannot hide a flaky or a broken test.
+#
+# `workflow_run` runs the copy of this file on main, with a token that can write,
+# also for a fork's PR. So it checks out nothing, uses no action, and takes every
+# value from the event through `env`, never spliced into the script (pinned by
+# `the_retry_workflow_runs_no_code_from_the_run_it_retries`).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write # re-run the job
+  checks: read # read its annotation
+  pull-requests: read # is its PR still open?
+
+jobs:
+  retry:
+    name: Ask for a machine again
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run the jobs that never got a machine
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+        run: |
+          # Every job that did not pass must be a lost one.
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id) \(.conclusion) \(.name)"')
+          if [ -z "$jobs" ]; then
+            echo "Every job passed or was skipped."
+            exit 0
+          fi
+          while read -r id conclusion name; do
+            notes=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message')
+            if [[ "$notes" != *"not acquired by Runner"* ]]; then
+              echo "$name: $conclusion for another reason. Leaving the run alone."
+              exit 0
+            fi
+            echo "$name never got a machine."
+          done <<< "$jobs"
+
+          # A merged or closed PR needs no answer, and main's own run needs the machine.
+          if [ "$EVENT" = pull_request ]; then
+            open=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$HEAD_OWNER:$BRANCH" \
+              --jq '[.[] | select(.head.sha == env.HEAD_SHA)] | length')
+            if [ "$open" -eq 0 ]; then
+              echo "No open PR is at this commit any more. Leaving the run alone."
+              exit 0
+            fi
+          fi
+
+          # A re-run joins its concurrency group again, so re-running an old run
+          # would cancel the newer one. The cron has a group of its own.
+          newer=$(gh api -X GET "repos/$REPO/actions/workflows/ci.yml/runs" -f branch="$BRANCH" -F per_page=30 \
+            --jq '[.workflow_runs[] | select(.event != "schedule" and .id > (env.RUN_ID | tonumber))] | length')
+          if [ "$newer" -gt 0 ]; then
+            echo "$newer newer run(s) on this branch. Leaving this one alone."
+            exit 0
+          fi
+
+          gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs" --silent
+          echo "Asked for a machine again."

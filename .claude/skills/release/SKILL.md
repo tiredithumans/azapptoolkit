@@ -70,15 +70,27 @@ lines — no dep churn. Don't `cargo build`/`check` just to refresh a lock (need
 
 ## 4. Wait for the required checks, merge
 
-- 8 required checks: Rust workspace (ubuntu/windows/macos), Frontend (Leptos/WASM),
-  actionlint, cargo-audit, cargo-deny, secrets + hooks. Watch with `gh pr checks <num> --watch`, or a
-  background poll loop on `gh pr view <num> --json statusCheckRollup` (sleep ~45s between
-  polls) so a ~7-minute CI run doesn't burn a tool timeout.
+- 7 required checks: Rust workspace (ubuntu/windows), Frontend (Leptos/WASM), actionlint,
+  cargo-audit, cargo-deny, secrets + hooks. The macOS leg is not required to merge, but it is to
+  tag (step 5). Wait with the two commands in the `land` skill's step 4, in the background, so
+  the CI run doesn't burn a tool timeout.
 - Strict protection: if another merge lands first, this PR goes "behind" →
   `gh pr update-branch <num>` and re-wait (a fresh CI cycle).
 - `gh pr merge <num> --merge --delete-branch`; never merge with `--admin`.
 
 ## 5. Tag the merge commit
+
+First the macOS leg has to have passed on that commit, because no PR waited for it:
+
+```bash
+gh api -X GET repos/{owner}/{repo}/commits/<merge-sha>/check-runs \
+  -f check_name='Rust workspace (macos-latest)' --jq '.check_runs[] | "\(.status) \(.conclusion)"'
+```
+
+Tag only on `completed success`. Nothing printed, or not completed: wait. `cancelled` because GitHub
+had no machine: `retry-macos.yml` asks again, up to five times, then `gh run rerun <run> --failed`.
+`cancelled` because a later merge superseded it: wait until that later run has ended, then re-run
+this one (a re-run cancels a newer run that is still going). `failure`: fix it first.
 
 ```bash
 git checkout main && git pull origin main

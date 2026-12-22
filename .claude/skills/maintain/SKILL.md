@@ -95,8 +95,9 @@ the finished change does something for users that the request did not mention.
   branches that exist only on `origin`, and ones the second command marks `+`
   (checked out in another worktree) are left where they are.
 - **`main`'s CI**, from the third command below: the newest *push* run. The
-  weekly scheduled run is not the answer; it runs only the audit and deny jobs.
-  - Still running: wait for it.
+  daily scheduled run is not the answer; it runs only the audit and deny jobs.
+  - Still running: wait for it. When only its macOS job is left, don't: see "A
+    job that never got a machine" below.
   - `headSha` is not `main`'s head: the run is about to start, because every
     merge here starts one, a bot's included. Look again a minute later. Still
     none: read the merged PR's own checks (`gh pr checks <n>`).
@@ -163,13 +164,20 @@ gh run view <id> --json jobs --jq '.jobs[] | select(.conclusion != "success" and
 gh api repos/{owner}/{repo}/check-runs/<job id>/annotations --jq '.[].message'
 ```
 
-When every job on that list says "not acquired by Runner", nothing failed:
+When every job on that list says "not acquired by Runner", nothing failed.
+`retry-macos.yml` re-runs such a `ci.yml` job by itself, up to five times.
+`gh run view <id> --json attempt,status` shows a new attempt within a few
+minutes; when it does not, `gh run rerun <id> --failed`, and only while no newer
+run on that branch is queued or running, because the re-run would cancel it.
 
-- on `main`: `gh run rerun <id> --failed` once, do not wait, and carry on. It
-  does not count as red;
-- on this run's PR, a Dependabot PR or the release build: re-run and wait, up
-  to three tries ten minutes apart. Without a green macOS check nothing merges;
-  leave the PR open, and the next run finishes it.
+- On `main`: a lost, waiting or running macOS job is not red. Carry on without
+  waiting, but §4 tags nothing without it.
+- On this run's PR or a Dependabot PR: `Rust workspace (macos-latest)` is not a
+  required check, so a lost, waiting or running one holds back no merge, except
+  a breaking bump's (§3). One that failed for another reason is red like any
+  other check.
+- The release build (`release.yml`, which that workflow does not watch): re-run
+  and wait, up to three tries ten minutes apart.
 
 ### Repairing a red `main`
 
@@ -461,7 +469,8 @@ together, because the commit hook reads a second `-m` as the subject. The body
 lists what moved, what was held and why. Start watching the checks a minute
 after the PR is opened: before that, `gh pr checks` finds none and fails.
 Unattended, there is no merging past a check that is red, pending or absent:
-leave the PR open and report it.
+leave the PR open and report it. The one exception is a macOS job that is lost,
+waiting or running (§0).
 
 **Dependabot's PRs.** Read `gh pr diff <n>` before doing anything to one: §2's
 stop list and its build-script read apply to it, and every version it adds is at
@@ -485,8 +494,8 @@ every version it adds: `gh pr close <n>`.
   not happen: `gh pr merge <n> --auto --merge`, and `gh pr update-branch <n>`,
   one PR at a time. Red and up to date: one line under "Left open" with the
   check; this run pushes no fix to it. A red `Enable auto-merge` is the bot
-  token (§0) and not the PR: it is not a required check, and the only one that
-  may be red at a merge.
+  token (§0) and not the PR: it is not a required check, and with a macOS job
+  that got no machine (§0) the only one that may be red at a merge.
 - **Breaking** (a major, a 0.x minor, a 0.0.x patch; an `actions` PR with a
   major in it counts). Thirty days after the first stable release of that
   breaking version line (`-alpha`, `-beta` and `-rc` do not count;
@@ -495,7 +504,9 @@ every version it adds: `gh pr close <n>`.
   PR with each new version. Read the changelog between the two versions, the
   crate's default features, `cargo tree -d` before and after in both trees, and
   every place `crates/` and `apps/` call it. Then `gh pr update-branch <n>`,
-  wait for a fresh run of **every** check, and merge when all are green.
+  wait for a fresh run of **every** check, macOS included, and merge when all
+  are green. No machine for macOS after 20 minutes: "Left open", and the next
+  run looks again.
   Something here has to change for it, a call (two mechanical attempts) or a
   comment the bump makes untrue: a run does not push to Dependabot's branch, so
   branch `maint/bump-<name>` off it, commit the change there and land that as
@@ -583,7 +594,8 @@ patch, and the run cuts it.
 - The version in the root `Cargo.toml` is newer than the newest tag: read its PR
   (`gh pr list --state merged --head release/v<version> --json number,body,mergeCommit`).
   With the `Cut-by: maintain` line, a run died between the merge and the tag:
-  tag that merge commit and go on from there. Without it the owner is cutting
+  tag that merge commit, after both checks under "Before any tag" below, and go
+  on from there. Without it the owner is cutting
   it, so cut nothing.
 - A `release/*` branch on `origin` that never had a PR may be the owner's: one
   line under "Needs you", and cut nothing.
@@ -611,9 +623,8 @@ stop there. The release PR's body ends in the line `Cut-by: maintain`. Use §2's
 gate instead of its `just verify-full`: this Mac has no chromedriver, and
 wasm-pack would download one. A fix without a changelog entry gets one. If
 `[Unreleased]` is empty, give it one `### Changed` line,
-`- Updated third-party dependencies.`, before the roll. Before tagging, repeat
-§0's lockfile read up to the merge commit, which is then the report's
-`Locks read to`; not clean: do not tag, and say so under "Needs you". Stay in
+`- Updated third-party dependencies.`, before the roll. Then "Before any tag"
+below. Stay in
 the session until the whole run has ended, `update-test` included: the build
 keeps its files for one day, so `gh run rerun <id> --failed` works only that
 long, and after it the whole run is re-run (`gh run rerun <id>`). The release
@@ -621,6 +632,16 @@ skill's re-cut pattern deletes a tag, so it is not for this run. A `FAIL` from
 `just verify-draft` after a green run spends the tag as above; a check that
 could not be made is made again first. The run that cuts a draft never publishes
 it: it only gives it a day, below.
+
+**Before any tag**, one an earlier run left untagged included:
+
+1. Repeat §0's lockfile read up to the merge commit, which is then the report's
+   `Locks read to`. Not clean: do not tag, and say so under "Needs you".
+2. The macOS check of the release skill's §5, on that commit. Merge nothing else
+   until it is in: a later merge cancels that run. A bot's merge did: wait until
+   the later run has ended, then re-run the release commit's. No green result
+   today: do not tag, one line under "Left open", and the next run goes on from
+   there.
 
 ### Publish
 
