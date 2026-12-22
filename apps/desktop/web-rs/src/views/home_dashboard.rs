@@ -779,7 +779,7 @@ mod tests {
 
     /// A new finding group must be listed on the card or left out here on
     /// purpose. The healthy line already needs every severity count at zero, so
-    /// what a group left out can still hide is a finding that scores nothing.
+    /// what a group left out can still hide is a finding on an app rated Low.
     #[test]
     fn every_actionable_finding_is_listed_on_home_or_left_out_on_purpose() {
         const LEFT_OUT: [&str; 10] = [
