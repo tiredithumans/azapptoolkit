@@ -8,9 +8,9 @@ argument-hint: "[version bump type: patch, minor, major]"
 
 The pipeline: release PR onto `main` → annotated tag on the **merge commit** →
 `release.yml` builds a 3-OS **draft** with one aggregated `latest.json` → a human publishes.
-Publishing is the only step that reaches users: it flips `/releases/latest`, so NSIS and
-AppImage users auto-update on next launch. `main` is strictly protected — never commit to it
-directly; everything lands via the release PR.
+Publishing is the only step that reaches users: it flips `/releases/latest`, so every
+installed copy but the MSI and `.deb` ones offers the update on its next launch. `main` is
+strictly protected — never commit to it directly; everything lands via the release PR.
 
 ## 0. Determine the bump type
 
@@ -76,8 +76,7 @@ lines — no dep churn. Don't `cargo build`/`check` just to refresh a lock (need
   polls) so a ~7-minute CI run doesn't burn a tool timeout.
 - Strict protection: if another merge lands first, this PR goes "behind" →
   `gh pr update-branch <num>` and re-wait (a fresh CI cycle).
-- `gh pr merge <num> --merge --delete-branch`. Auto-merge is not enabled on this repo;
-  never merge with `--admin`.
+- `gh pr merge <num> --merge --delete-branch`; never merge with `--admin`.
 
 ## 5. Tag the merge commit
 
@@ -111,8 +110,8 @@ release with ONE aggregated `latest.json` + `SHA256SUMS`.
   titled **"Live walkthrough backlog"**. Put its contents in front of the human alongside
   the draft.
 - The `just dev` UI eyeball is a **human-only** gate (GUI + Entra sign-in — cannot run
-  headless). Remind the human it's outstanding; publishing auto-updates users, so skipping
-  it must be their explicit call, never a silent omission.
+  headless). Remind the human it's outstanding; publishing offers the update to users, so
+  skipping it must be their explicit call, never a silent omission.
 
 ## 8. Publish — ONLY on explicit human instruction
 
