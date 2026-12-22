@@ -492,9 +492,9 @@ mod tests {
             .unwrap_or_else(|| panic!("no group {key}"))
     }
 
-    /// The expired-grants Fix keeps a mailbox permission whose grant was
-    /// already gone while Exchange still gives it, so the blurb can't promise
-    /// that every one leaves the manifest. One it revokes itself does leave.
+    /// The expired-grants Fix keeps a mailbox permission declared while
+    /// Exchange still gives it, so the blurb can't promise that every one
+    /// leaves the manifest.
     #[test]
     fn the_expired_grants_blurb_admits_what_stays_declared() {
         let spec = GROUP_CATALOG

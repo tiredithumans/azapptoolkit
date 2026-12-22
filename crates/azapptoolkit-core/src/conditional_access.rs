@@ -145,9 +145,10 @@ fn is_definite(resource_code: &str) -> bool {
 }
 
 /// Whether an axis' attribute filter may take an explicit match back out. An
-/// `include` filter only adds to the include list, so it never weakens one. Any
-/// other mode (`exclude`, one this build doesn't know, none at all) may, and
-/// the rule can't be evaluated here.
+/// `include` filter is read as only adding to the include list (Microsoft
+/// doesn't document how the two combine), so it never weakens one. Any other
+/// mode (`exclude`, one this build doesn't know, none at all) may, and the rule
+/// can't be evaluated here.
 fn filter_may_exempt(filter: Option<&CaApplicationFilter>) -> bool {
     filter.is_some_and(|f| f.mode.as_deref() != Some("include"))
 }

@@ -765,7 +765,9 @@ pub(crate) async fn revoke_expired(
     // Already reported as revoked; a kept declaration is said besides.
     for e in revoked {
         if kept_declared.contains(&e) {
-            result.kept_in_exchange.push(name(&e));
+            if !result.kept_in_exchange.contains(&name(&e)) {
+                result.kept_in_exchange.push(name(&e));
+            }
         } else if !expiry_stays.contains(&e) {
             ended.push(e);
         }
@@ -1497,37 +1499,40 @@ mod tests {
         /// only the declaration shows it.
         #[tokio::test]
         async fn a_mail_permission_revoked_now_is_looked_up_in_exchange_too() {
-            async fn app_with_a_held_mail_grant(server: &MockServer) {
+            async fn app_with_a_held_mail_grant(server: &MockServer, revoke: u16) {
                 mount_sp_tags(server, &[tag(ROLE, "2026-11-01")]).await;
                 mount_app(server).await;
                 mount_resource_naming(server, "Mail.Read").await;
                 mount_assignments(server, &[("a-1", ROLE, "2026-01-01T00:00:00Z")]).await;
-                expect_delete(server, "a-1", 204, 1).await;
+                expect_delete(server, "a-1", revoke, 1).await;
             }
             let mail = vec!["Mail.Read".to_string()];
 
-            // Still given: declared, undated.
-            let server = MockServer::start().await;
-            app_with_a_held_mail_grant(&server).await;
-            no_manifest_write(&server).await;
-            expect_sp_tags(&server, &[], 1).await;
-            let r = fix_the_app_with_exchange(
-                &server,
-                serde_json::json!([{
-                    "RoleName": "Application Mail.Read",
-                    "GrantedPermissions": "Mail.Read",
-                    "AllowedResourceScope": "app_scope",
-                    "ScopeType": "CustomRecipientScope",
-                    "InScope": "Not Run"
-                }]),
-            )
-            .await;
-            assert_eq!((&r.revoked, &r.kept_in_exchange), (&mail, &mail));
-            assert!(r.already_gone.is_empty() && r.warnings.is_empty(), "{r:?}");
+            // Still given: declared, undated, also when the revoke answers 404
+            // (a replayed delete that had landed).
+            for (status, revoked, kept) in [(204, &mail[..], &mail), (404, &[][..], &mail)] {
+                let server = MockServer::start().await;
+                app_with_a_held_mail_grant(&server, status).await;
+                no_manifest_write(&server).await;
+                expect_sp_tags(&server, &[], 1).await;
+                let r = fix_the_app_with_exchange(
+                    &server,
+                    serde_json::json!([{
+                        "RoleName": "Application Mail.Read",
+                        "GrantedPermissions": "Mail.Read",
+                        "AllowedResourceScope": "app_scope",
+                        "ScopeType": "CustomRecipientScope",
+                        "InScope": "Not Run"
+                    }]),
+                )
+                .await;
+                assert_eq!((&r.revoked[..], &r.kept_in_exchange), (revoked, kept));
+                assert!(r.already_gone.is_empty() && r.warnings.is_empty(), "{r:?}");
+            }
 
             // Not given: out of the manifest.
             let server = MockServer::start().await;
-            app_with_a_held_mail_grant(&server).await;
+            app_with_a_held_mail_grant(&server, 204).await;
             expect_manifest_without_role(&server, 204).await;
             expect_sp_tags(&server, &[], 1).await;
             let r = fix_the_app_with_exchange(&server, serde_json::json!([])).await;
@@ -1536,7 +1541,7 @@ mod tests {
 
             // Unreadable: revoked all the same, the rest left with a warning.
             let server = MockServer::start().await;
-            app_with_a_held_mail_grant(&server).await;
+            app_with_a_held_mail_grant(&server, 204).await;
             no_manifest_write(&server).await;
             no_sp_tag_write(&server).await;
             let r = fix_the_app(&AppState::for_test(T, &server.uri())).await;

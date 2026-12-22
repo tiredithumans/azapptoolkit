@@ -607,8 +607,8 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   either mailbox resource whose name can't be read, both stay, with a warning naming it. Exchange's
   error rides the result only when the session is dead, and never over a Graph one. A mailbox grant
   revoked in this same run is looked up the same way, since the app can hold a limited Exchange role
-  beside it that only the declaration shows; the revoke itself never waits on Exchange. A grant created after its date had
-  passed is a re-grant, kept (`regranted`); a pair no longer past its date is left alone
+  beside it that only the declaration shows; the revoke itself never waits on
+  Exchange. A grant created after its date had passed is a re-grant, kept (`regranted`); a pair no longer past its date is left alone
   (`unchanged`); a pair whose resource didn't resolve while some assignment still holds its role is
   never called gone — it keeps its tag and is reported failed with a warning (`unresolved`); a
   revoke refused, or whose outcome Graph never reported, keeps its tag and its declaration, and its
