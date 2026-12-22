@@ -6,7 +6,7 @@ crypto-dependency pins in `src-tauri/Cargo.toml`.
 
 ## Release: a 3-OS matrix → one aggregated `latest.json`
 
-`release.yml` runs three stages:
+`release.yml` runs four stages:
 
 1. **`guard`** — version/pubkey/audit checks, fails fast before any build minutes are spent.
 2. **`build` matrix** — `windows-latest` runs `just build-windows-updater`; `macos-latest` runs
@@ -16,8 +16,11 @@ crypto-dependency pins in `src-tauri/Cargo.toml`.
    (2.35 — Ubuntu 22.04 / Debian 12); a post-build `objdump -T` step fails the release above
    `GLIBC_FLOOR`, and `repo_invariants/release.rs` pins the runner, the guard and the README
    floor together (move to a `debian:bookworm` container before GitHub retires the runner around
-   April 2027). Each leg uploads its `bundle/` tree as an artifact.
-3. **`release`** — downloads all three artifacts and assembles ONE `latest.json` with
+   April 2027, and `update-test`'s Linux leg with it). Each leg uploads its `bundle/` tree as an
+   artifact.
+3. **`update-test`** — starts each leg's build with `--test-updater` (see "Can this build still
+   update itself?" below). `release` does not wait for it, but a red leg makes the run red.
+4. **`release`** — downloads all three artifacts and assembles ONE `latest.json` with
    `windows-x86_64` (NSIS `-setup.exe`) + `darwin-aarch64` (`.app.tar.gz`) + `linux-x86_64`
    (`.AppImage`) updater entries from each platform's `.sig`. It then puts exactly the files to
    publish into one folder, `release-files/`; `SHA256SUMS`, the build-provenance attestation and
@@ -145,6 +148,21 @@ or a signed-version mismatch → `update_unverified`; a transfer failure (`Reqwe
 everything else → `updater`. For a non-retryable error the splash disables **Update & restart**
 (a retry would fail the same way), links the Releases page for a manual install and shows the log
 folder (`components::support_paths`); a newer `info` clears the error.
+
+### Can this build still update itself?
+
+A build whose updater is broken strands every copy that installs it: a later fix only arrives by
+hand. A bump of `reqwest`, `rustls`, `hyper` or `aws-lc` is enough to break it, because the updater
+connects through them. So `release.yml`'s `update-test` job starts the NSIS install, the `.app` and the
+AppImage with the hidden switch `--test-updater`. `commands::updater::test_updater` then does what
+`perform_update` does up to the install, before any window opens: gate, live feed, download,
+signature check with the key in `tauri.conf.json`. It also changes one byte of the file and expects
+the signature check to refuse it. The draft is newer than the live feed, so this one check accepts
+any version. The switch takes no address or key and never installs, so it is safe in the shipped
+app. By hand: `<app> --test-updater` prints `updater OK: …` and exits 0, or `updater FAILED: …` and
+exits 1. **Not covered:** the install step itself, and whether installed copies accept the new
+release. A red leg after a network failure needs only a re-run of the failed jobs, on the same day
+(the artifacts last one day).
 
 ### Release notes are rendered summary-first
 

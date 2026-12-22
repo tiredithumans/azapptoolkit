@@ -685,25 +685,25 @@ fn docs_only_ci_detector_runs_the_tests_that_pin_docs() {
 }
 
 /// The documented opt-out and the MSI / .deb / .rpm formats are honoured only
-/// if both updater commands ask `update_gate` BEFORE they touch the updater
-/// plugin — building the updater (`app.updater()`, or `app.updater_builder()`
-/// to give its client a transfer budget) is the first step towards the release
-/// endpoint. The gate was once documented but never read by either command.
+/// if both updater commands, and `--test-updater`'s `fetch_and_verify`, ask
+/// `update_gate` BEFORE they touch the updater plugin — building the updater
+/// (`app.updater()`, or `app.updater_builder()` to give its client a transfer
+/// budget) is the first step towards the release endpoint. The gate was once
+/// documented but never read by either command.
 #[test]
 fn updater_commands_consult_the_update_gate_before_the_network() {
-    let commands = super::sources::commands();
-    for name in ["check_for_update", "perform_update"] {
+    let commands = super::sources::command_functions();
+    for name in ["check_for_update", "perform_update", "fetch_and_verify"] {
         let cmd = commands.iter().find(|c| c.name == name).unwrap_or_else(|| {
             panic!(
-                "updater command `{name}` not found under src/commands — renamed? Update this \
+                "updater function `{name}` not found under src/commands — renamed? Update this \
                      rule rather than letting it pass vacuously"
             )
         });
         let gate = cmd.body.find("update_gate(").unwrap_or_else(|| {
             panic!(
-                "`{name}` ({}) never calls `update_gate()`: the auto-update opt-out and the \
-                 MSI/.deb gate would be ignored",
-                cmd.module
+                "`{name}` never calls `update_gate()`: the auto-update opt-out and the \
+                 MSI/.deb gate would be ignored"
             )
         });
         // The FIRST touch of the plugin, whichever spelling: a body that kept
@@ -714,16 +714,14 @@ fn updater_commands_consult_the_update_gate_before_the_network() {
             .min()
             .unwrap_or_else(|| {
                 panic!(
-                    "`{name}` ({}) no longer calls `.updater()` or `.updater_builder(` — the \
-                     scan cannot place the gate",
-                    cmd.module
+                    "`{name}` no longer calls `.updater()` or `.updater_builder(` — the \
+                     scan cannot place the gate"
                 )
             });
         assert!(
             gate < network,
-            "`{name}` ({}) builds the updater before `update_gate()`: an opted-out or \
-             externally managed install would still contact the release endpoint",
-            cmd.module
+            "`{name}` builds the updater before `update_gate()`: an opted-out or \
+             externally managed install would still contact the release endpoint"
         );
     }
 }
@@ -776,13 +774,18 @@ fn only_the_update_splash_installs_an_update() {
         vec!["perform_update".to_string()],
         "only the `perform_update` command may download and install an update"
     );
-    let total: usize = super::sources::command_modules()
-        .iter()
-        .map(|(_, src)| src.matches(".download_and_install(").count())
-        .sum();
+    // `.install(` takes bytes fetched earlier, as `--test-updater` holds them.
+    let count = |call: &str| -> usize {
+        super::sources::command_modules()
+            .iter()
+            .map(|(_, src)| src.matches(call).count())
+            .sum()
+    };
     assert_eq!(
-        total, 1,
-        "exactly one `.download_and_install(` may exist under src/commands (in `perform_update`)"
+        (count(".download_and_install("), count(".install(")),
+        (1, 0),
+        "the one call under src/commands that installs is `.download_and_install(` in \
+         `perform_update`"
     );
 }
 
@@ -794,7 +797,7 @@ fn only_the_update_splash_installs_an_update() {
 fn the_linux_release_leg_is_pinned_to_its_glibc_floor() {
     let release = include_str!("../../../../../.github/workflows/release.yml");
     assert!(
-        release.contains("- os: ubuntu-22.04"),
+        release_job("build").contains(&"- os: ubuntu-22.04"),
         "release.yml's Linux matrix leg must build on ubuntu-22.04 (glibc 2.35), the floor the \
          README documents"
     );
@@ -812,6 +815,66 @@ fn the_linux_release_leg_is_pinned_to_its_glibc_floor() {
         readme.contains("glibc 2.35"),
         "README no longer states the Linux glibc floor (2.35) the release leg is pinned to"
     );
+}
+
+/// release.yml's `update-test` starts each build and has it fetch and verify a
+/// real update. This refuses the likeliest changes that would leave the job green
+/// while it proves less: a platform left out, a step that can be skipped or cannot fail,
+/// no try with a changed file, or a feed or key other than the users'.
+#[test]
+fn every_release_tests_that_its_builds_can_update_themselves() {
+    let build = release_job("build");
+    let test = release_job("update-test");
+    let legs = |job: &[&'static str]| -> Vec<&'static str> {
+        job.iter()
+            .copied()
+            .filter(|e| e.starts_with("- os: ") || e.starts_with("artifact: "))
+            .collect()
+    };
+    assert_eq!(
+        legs(&test),
+        legs(&build),
+        "`update-test` must start the bundle of every `build` leg, on the same runner image"
+    );
+    for needed in [
+        "needs: build",
+        // With pipefail, so an app that fails is not hidden by `tee`.
+        "shell: bash",
+        "\"${app[@]}\" --test-updater | tee out.txt",
+        // An app that says nothing and exits 0 has proven nothing.
+        "grep '^updater OK' out.txt",
+    ] {
+        assert!(test.contains(&needed), "`update-test` lost `{needed}`");
+    }
+    for entry in &test {
+        let key = entry.trim_start_matches("- ");
+        assert!(
+            !key.starts_with("if:") && !key.starts_with("continue-on-error:"),
+            "`update-test` has `{entry}`: it must run, and count, on every release"
+        );
+    }
+
+    assert!(
+        include_str!("../../src/lib.rs").contains("arg == \"--test-updater\""),
+        "lib.rs no longer handles `--test-updater`"
+    );
+    let body = super::sources::command_functions()
+        .into_iter()
+        .find(|f| f.name == "fetch_and_verify")
+        .expect("`fetch_and_verify` is what `--test-updater` runs")
+        .body;
+    assert!(
+        body.contains("bytes[0] ^= 1;") && body.contains("if update.verify(&bytes).is_ok() {"),
+        "`fetch_and_verify` no longer checks that a changed file is refused"
+    );
+    for (module, src) in super::sources::command_modules() {
+        for call in [".endpoints(", ".pubkey("] {
+            assert!(
+                !src.contains(call),
+                "{module} calls `{call}`: the updater uses the feed and key in tauri.conf.json"
+            );
+        }
+    }
 }
 
 /// Every permission the auth crate's scope catalog names, or what in it cannot
@@ -1208,6 +1271,18 @@ fn release_workflow_grants_write_and_secrets_only_where_needed() {
             );
         }
     }
+}
+
+/// The entries of one release.yml job ([`yaml_entry`]).
+fn release_job(name: &str) -> Vec<&'static str> {
+    let lines: Vec<&str> = include_str!("../../../../../.github/workflows/release.yml")
+        .lines()
+        .collect();
+    let (_, body) = workflow_jobs(&lines, "release.yml")
+        .into_iter()
+        .find(|(job, _)| job == name)
+        .unwrap_or_else(|| panic!("release.yml has no `{name}` job"));
+    body.into_iter().map(yaml_entry).collect()
 }
 
 /// Split a workflow's `jobs:` section into `(job name, body lines)` pairs: a job

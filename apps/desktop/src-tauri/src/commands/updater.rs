@@ -220,6 +220,48 @@ pub async fn perform_update(app: AppHandle) -> Result<(), UiError> {
     app.restart()
 }
 
+/// `--test-updater`, which release.yml runs on every build: prints the outcome
+/// and returns the exit code.
+pub(crate) fn test_updater(app: &AppHandle) -> i32 {
+    match tauri::async_runtime::block_on(fetch_and_verify(app)) {
+        Ok(verified) => {
+            println!("updater OK: {verified}");
+            0
+        }
+        Err(e) => {
+            println!("updater FAILED: {e}");
+            1
+        }
+    }
+}
+
+/// The same steps as [`perform_update`] up to the install, on the live feed. It
+/// takes no address and no key, and never installs, so the switch is of no use
+/// to anyone else.
+async fn fetch_and_verify(app: &AppHandle) -> Result<String, Box<dyn std::error::Error>> {
+    if let Some(reason) = update_gate() {
+        return Err(reason.description().into());
+    }
+    // A build under test is newer than the feed, which would end the check here.
+    let update = with_transfer_budget(app.updater_builder())
+        .version_comparator(|_, _| true)
+        .build()?
+        .check()
+        .await?
+        .ok_or("the feed has no release")?;
+    // `download` verifies the signature. A check that also takes a changed file
+    // would prove nothing, so it has to refuse one.
+    let mut bytes = update.download(|_, _| {}, || {}).await?;
+    bytes[0] ^= 1;
+    if update.verify(&bytes).is_ok() {
+        return Err("a changed file passed the signature check".into());
+    }
+    Ok(format!(
+        "{} fetched and verified {}",
+        update.current_version, update.download_url
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
