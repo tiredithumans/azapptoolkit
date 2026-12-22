@@ -269,7 +269,7 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
     GroupSpec {
         key: "scoped_directory_write",
         title: "Directory writes limited to admin units",
-        blurb: "Apps whose user, group or device writes reach only an administrative unit's members: they hold the matching admin role at the unit and no tenant-wide write permission.",
+        blurb: "Apps whose user, group or device writes reach only an administrative unit's members: they hold the matching admin role at the unit, and nothing that writes tenant-wide or lets the app give itself that write.",
         tab: "permissions",
         section: GroupSection::Healthy,
     },

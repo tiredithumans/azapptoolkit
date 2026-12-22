@@ -40,6 +40,14 @@ After 0.34.1, each change is one line written for the person using the app.
 - Rotate into Key Vault now reports an old secret it could not remove even if you closed that app's details.
 - The security audit no longer misses a service principal that was added in the last hour.
 - Home no longer says the tenant looks healthy while the audit rates any app Medium, High or Critical.
+- A network lock is no longer reported as on when a filter in the Conditional Access policy may exempt the app.
+- An app that can give itself tenant-wide directory writes no longer shows, or scores, as limited to an admin unit.
+- Scoping mailbox access warns when the app still reaches every mailbox through full_access_as_app.
+- Scoping mailbox access for several apps now lists each app where it didn't fully take effect, with the reason.
+- Scoping an app's mailbox access, except in Grant access, now names other mail permissions left organization-wide.
+- Scoping SharePoint access for several apps no longer counts an app as scoped when it still reaches every site.
+- Removing an organization-wide permission that is already gone no longer reads as still granted.
+- Removing SharePoint item access keeps the item listed, and says so, while the app still has other access there.
 
 ### Security
 

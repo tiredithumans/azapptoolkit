@@ -88,7 +88,7 @@ pub fn ExchangeScopingSection(
     });
     let derivation = Signal::derive(move || {
         if target.with(|t| t.object_id.is_some()) {
-            "Roles are derived from the app's declared Mail/Calendars/Contacts permissions."
+            "Roles are derived from the app's declared Mail/Calendars/Contacts permissions; one it holds but doesn't declare isn't scoped."
         } else {
             "Roles are derived from the Mail/Calendars/Contacts permissions it holds."
         }
@@ -272,7 +272,8 @@ pub fn ExchangeScopingSection(
             move |tenant_id| async move {
                 // `object_id` IS the app-vs-SP distinction: an app
                 // registration lets the backend read the manifest, a bare
-                // service principal must be told which values it holds.
+                // service principal must be told which values it holds. Nobody
+                // picks permissions here, hence the `false`.
                 match &target.object_id {
                     Some(object_id) => {
                         exchange::grant_exchange_mailbox_access(
@@ -281,6 +282,7 @@ pub fn ExchangeScopingSection(
                             None,
                             &groups,
                             remove_unscoped,
+                            false,
                         )
                         .await
                     }
@@ -293,6 +295,7 @@ pub fn ExchangeScopingSection(
                             &held,
                             &groups,
                             remove_unscoped,
+                            false,
                         )
                         .await
                     }
@@ -457,11 +460,13 @@ pub fn ExchangeScopingSection(
 
             // The recommended path strips org-wide grants, so it states that in
             // a confirm instead of leaving it to the hint above
-            // (`frontend-workspace.md`, "Confirmation tiers").
+            // (`frontend-workspace.md`, "Confirmation tiers"). It speaks for the
+            // scoped permissions only: the principal may hold another, undeclared
+            // or granted since this tab loaded.
             <ConfirmDialog
                 open=confirm_strip
                 title="Grant scoped access and remove org-wide grants?"
-                body="Scoped access is granted first. Then the org-wide Microsoft Entra grants for the scoped mail permissions are removed, so this principal can reach only the mailboxes in the managed group. Exchange can take 30 min–2 h to apply the change."
+                body="Scoped access is granted first. Then the org-wide Microsoft Entra grants for the scoped mail permissions are removed, so this principal reaches only the mailboxes in the managed group with those permissions. If it holds another mail permission that Exchange can scope, that one stays organization-wide and the result names it. Exchange can take 30 min–2 h to apply the change."
                 subject=Signal::derive(move || target.with(|t| t.display_name.clone()))
                 confirm_label="Grant scoped access"
                 on_confirm=Callback::new(move |_| {
@@ -476,7 +481,7 @@ pub fn ExchangeScopingSection(
             <ConfirmDialog
                 open=confirm_strip_advanced
                 title="Grant scoped access to these groups and remove org-wide grants?"
-                body="Scoped access to the groups you entered is granted first. Then the org-wide Microsoft Entra grants for the scoped mail permissions are removed, so this principal can reach only the mailboxes in those groups. Exchange can take 30 min–2 h to apply the change."
+                body="Scoped access to the groups you entered is granted first. Then the org-wide Microsoft Entra grants for the scoped mail permissions are removed, so this principal reaches only the mailboxes in those groups with those permissions. If it holds another mail permission that Exchange can scope, that one stays organization-wide and the result names it. Exchange can take 30 min–2 h to apply the change."
                 subject=Signal::derive(move || target.with(|t| t.display_name.clone()))
                 confirm_label="Grant scoped access"
                 on_confirm=Callback::new(move |_| {

@@ -596,11 +596,17 @@ pub(super) async fn migrate_one(
 
     // 4. remove the unscoped Entra grants so scoping is effective — but only for
     //    permissions whose scoped role actually landed (never strand the app).
-    //    `still_orgwide` is deliberately not consulted: whether the policies go
-    //    stays `policies_safe_to_remove`'s decision, below.
-    let removed_entra_grants = remove_unscoped_grants(graph, &entra_sp.id, &scoped, &mut warnings)
-        .await
-        .removed;
+    //    `still_orgwide` and `untargeted` are deliberately not consulted:
+    //    whether the policies go stays `policies_safe_to_remove`'s decision,
+    //    below. The targets are every held grant a policy could confine, a
+    //    blanket `full_access_as_app` included, so one that stays keeps the
+    //    policy (and the KEPT note names it), and an unresolved Exchange
+    //    Online does too. A held grant no policy governed is left alone on
+    //    purpose (`targets_from_grants`).
+    let removed_entra_grants =
+        remove_unscoped_grants(graph, resources, &entra_sp.id, &scoped, &mut warnings)
+            .await
+            .removed;
 
     // 5. remove the legacy policies — ONLY once nothing they were constraining is
     //    still granted org-wide (see `policies_safe_to_remove`).

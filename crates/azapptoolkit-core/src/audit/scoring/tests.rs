@@ -3336,14 +3336,39 @@ fn app_rows_get_rule_26_too() {
     );
 }
 
+/// A permission that writes everyone, or lets the app give itself that write
+/// back, voids the limit: neither the healthy line nor its scoped weight.
 #[test]
-fn a_tenant_wide_directory_readwrite_voids_the_limit() {
-    let mut perms = sp_perms(&["User.Read.All", "Directory.ReadWrite.All"]);
+fn a_covering_graph_permission_voids_the_limit() {
+    for covering in [
+        "Directory.ReadWrite.All",
+        "RoleManagement.ReadWrite.Directory",
+        "AppRoleAssignment.ReadWrite.All",
+    ] {
+        let mut perms = sp_perms(&["User.Read.All", covering]);
+        let unlimited = score_service_principal(&base_sp(), &perms, now());
+        perms.directory_roles = Some(vec![unit_role(USER_ADMIN_ROLE, "Finance")]);
+        let item = score_service_principal(&base_sp(), &perms, now());
+        assert!(
+            !item
+                .issues
+                .iter()
+                .any(|x| x.starts_with(issue::SCOPED_DIRECTORY_WRITE)),
+            "{covering}: {:?}",
+            item.issues
+        );
+        assert_eq!(item.risk_score, unlimited.risk_score, "{covering}");
+    }
+    // The same value on another resource is no such permission.
+    let mut perms = sp_perms(&["User.Read.All"]);
+    perms.app_role_grants.push(ResourcePermission {
+        resource_app_id: Some("00000002-0000-0ff1-ce00-000000000000".into()),
+        value: "RoleManagement.ReadWrite.Directory".into(),
+    });
     perms.directory_roles = Some(vec![unit_role(USER_ADMIN_ROLE, "Finance")]);
     let item = score_service_principal(&base_sp(), &perms, now());
     assert!(
-        !item
-            .issues
+        item.issues
             .iter()
             .any(|x| x.starts_with(issue::SCOPED_DIRECTORY_WRITE))
     );
