@@ -66,8 +66,9 @@ jobs:
             fi
           fi
 
-          # A re-run joins its concurrency group again, so re-running an old run
-          # would cancel the newer one. The cron has a group of its own.
+          # A PR's re-run joins its concurrency group again, so re-running an old
+          # run would cancel the newer one. On main it would cancel nothing, but
+          # the newer run tests this commit's changes too, and Macs are scarce.
           newer=$(gh api -X GET "repos/$REPO/actions/workflows/ci.yml/runs" -f branch="$BRANCH" -F per_page=30 \
             --jq '[.workflow_runs[] | select(.event != "schedule" and .id > (env.RUN_ID | tonumber))] | length')
           if [ "$newer" -gt 0 ]; then

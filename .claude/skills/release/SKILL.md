@@ -88,9 +88,9 @@ gh api -X GET repos/{owner}/{repo}/commits/<merge-sha>/check-runs \
 ```
 
 Tag only on `completed success`. Nothing printed, or not completed: wait. `cancelled` because GitHub
-had no machine: `retry-macos.yml` asks again, up to five times, then `gh run rerun <run> --failed`.
-`cancelled` because a later merge superseded it: wait until that later run has ended, then re-run
-this one (a re-run cancels a newer run that is still going). `failure`: fix it first.
+had no machine: `retry-macos.yml` asks again, up to five times, but not once a later merge has
+landed. Then `gh run rerun <run> --failed` yourself; on `main` that cancels no other run. `failure`:
+fix it first.
 
 ```bash
 git checkout main && git pull origin main

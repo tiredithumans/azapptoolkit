@@ -23,7 +23,8 @@ on:
     # audit/deny jobs.
     - cron: "0 6 * * 3"
 
-# A new push to the same branch/PR supersedes the in-flight run (mirrors ci.yml).
+# A new push to main supersedes the in-flight run, unlike in ci.yml: the Security
+# tab shows the newest analysis, and that one covers the older commit's code too.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
