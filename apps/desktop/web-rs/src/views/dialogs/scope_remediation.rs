@@ -112,6 +112,8 @@ pub fn ScopeMailboxButton(
                         &targets,
                         &groups,
                         true,
+                        // The audit's list; nobody picked it.
+                        false,
                     )
                     .await
                 }

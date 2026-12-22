@@ -200,7 +200,8 @@ Per-mechanism apply (each does grant-before-strip, so a failure never strands th
 
 - **Exchange** — declare-only: `declare_app_permission` per permission using the cart's id
   (manifest only, **no** runtime grant) then `grant_exchange_mailbox_access(Some([…]))` /
-  `grant_managed_identity_scoped_exchange_access` with `remove_unscoped=true`. RBAC for
+  `grant_managed_identity_scoped_exchange_access` with `remove_unscoped=true` and
+  `permissions_picked=true` (the wizard only; the audit's Fix leaves it unset). RBAC for
   Applications authorizes independently of the Entra grant — reach is the **union**, so leaving an
   org-wide Entra grant in place defeats the scoping. Targets: `ManagedScopeGroupPanel` (mailbox
   group membership) or existing groups.

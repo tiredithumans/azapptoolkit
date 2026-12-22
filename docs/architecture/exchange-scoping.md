@@ -245,12 +245,15 @@ effective" warning, phrased by the same `still_granted_orgwide` the AAP migratio
 It also reads the mailbox grants the run did **not** target (`UnscopedStrip.untargeted`), and
 `ReportUntargeted` says which to report. A **blanket** one always is: a per-permission run never asks
 about `full_access_as_app`, and that grant defeats every scope the run set. The others are reported
-only where nobody picked the permissions (no `permissions` list: the bulk run's
-`scope_all_mailbox_access` and the Exchange scoping section's "scope all";
-`ReportUntargeted::for_picked`): the targets come from what the app *declares*, so a
-`Mail.ReadWrite` it only holds would leave it reaching every mailbox behind a clean "scoped" result.
-Where someone picked them (the wizard, the audit Fix), the rest is their choice.
-Neither is ever stripped. An Exchange Online index that couldn't be read is looked up again and, if
+**unless the caller states that a person picked the permissions**: both commands take
+`permissions_picked: Option<bool>`, only the "Grant access" wizard passes true, and an omitted flag
+means "not picked" (`ReportUntargeted::for_picked`). A list of permissions proves nothing. The bulk
+run, the Exchange scoping section and the audit's Fix work theirs out from what the app *declares*,
+and a bare service principal's comes from a tab or an audit that may be older than its newest grant,
+so a `Mail.ReadWrite` the principal only holds would leave it reaching every mailbox behind a clean
+"scoped" result. In the wizard the rest is the operator's choice. `repo_invariants/commands.rs` reads
+every caller of the two commands. Neither kind is ever stripped, and a permission Exchange can't
+scope is not named. An Exchange Online index that couldn't be read is looked up again and, if
 still unreadable, warned about ("cannot say"), never taken as "not held". The bulk command keeps
 every warning (`bulk::scoped_outcome`): an app whose grant came back with any is not counted as
 scoped. The migration needs no line of its own: its targets are every held grant a policy could

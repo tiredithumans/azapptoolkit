@@ -224,6 +224,10 @@ async fn exchange_scoped_path_declares_then_scopes_without_orgwide() {
             .and_then(|v| v.as_bool()),
         Some(true)
     );
+    assert_eq!(
+        call.args["permissionsPicked"], true,
+        "the operator chose these, so another left org-wide is their choice"
+    );
 }
 
 #[wasm_bindgen_test]

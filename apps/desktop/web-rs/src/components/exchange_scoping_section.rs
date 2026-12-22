@@ -287,7 +287,8 @@ pub fn ExchangeScopingSection(
             move |tenant_id| async move {
                 // `object_id` IS the app-vs-SP distinction: an app
                 // registration lets the backend read the manifest, a bare
-                // service principal must be told which values it holds.
+                // service principal must be told which values it holds. Nobody
+                // picks permissions here, hence the `false`.
                 match &target.object_id {
                     Some(object_id) => {
                         exchange::grant_exchange_mailbox_access(
@@ -296,6 +297,7 @@ pub fn ExchangeScopingSection(
                             None,
                             &groups,
                             remove_unscoped,
+                            false,
                         )
                         .await
                     }
@@ -308,6 +310,7 @@ pub fn ExchangeScopingSection(
                             &held,
                             &groups,
                             remove_unscoped,
+                            false,
                         )
                         .await
                     }

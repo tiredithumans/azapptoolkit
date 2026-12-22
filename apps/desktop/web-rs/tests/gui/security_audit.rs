@@ -217,6 +217,10 @@ async fn sp_mailbox_fix_routes_to_the_sp_only_command() {
         Some(true),
         "the org-wide grant is stripped so RBAC scoping is effective"
     );
+    assert_eq!(
+        call.args["permissionsPicked"], false,
+        "the audit's list, so one granted since must be reported"
+    );
 }
 
 /// A missing Exchange admin-API consent used to leave the mailbox Fix with a

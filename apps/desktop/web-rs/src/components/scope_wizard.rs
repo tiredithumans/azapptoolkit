@@ -300,6 +300,10 @@ async fn apply_exchange_scoped(
     groups: Vec<String>,
 ) -> Result<Applied, UiError> {
     let perms = perm_values(&items);
+    // The operator chose these in step 1, so another mail permission left
+    // org-wide is their choice, not something to warn about. The only caller
+    // that may say so (`repo_invariants/commands.rs`).
+    let permissions_picked = true;
     let r = if let Some(object_id) = &target.object_id {
         for item in &items {
             permissions::declare_app_permission(
@@ -311,8 +315,15 @@ async fn apply_exchange_scoped(
             )
             .await?;
         }
-        exchange::grant_exchange_mailbox_access(&tenant_id, object_id, Some(&perms), &groups, true)
-            .await?
+        exchange::grant_exchange_mailbox_access(
+            &tenant_id,
+            object_id,
+            Some(&perms),
+            &groups,
+            true,
+            permissions_picked,
+        )
+        .await?
     } else {
         exchange::grant_managed_identity_scoped_exchange_access(
             &tenant_id,
@@ -322,6 +333,7 @@ async fn apply_exchange_scoped(
             &perms,
             &groups,
             true,
+            permissions_picked,
         )
         .await?
     };
