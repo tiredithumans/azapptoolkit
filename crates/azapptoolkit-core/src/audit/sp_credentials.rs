@@ -124,16 +124,21 @@ impl std::fmt::Display for DirectSpCredential {
 /// - expired ones, by the audit's shared whole-day rule;
 /// - token-encryption keys (usage `Encrypt`): they encrypt tokens for the app
 ///   and can't sign in;
-/// - a SAML token-signing set. Entra stores one certificate as a `Sign` key, a
-///   `Verify` key and the private key's password, all with the same
-///   `customKeyIdentifier`; the password also has the `Sign` key's `keyId`.
-///   (`servicePrincipal: addTokenSigningCertificate`, and the
-///   `application-saml-sso-configure-api` tutorial.) A set holds one of each,
-///   so when a second credential claims the same set, none of them is excused:
-///   the label is free text and can't say which one is Entra's.
+/// - a live SAML token-signing set. Entra stores one certificate as a `Sign`
+///   key, a `Verify` key and the private key's password. "All the objects have
+///   the same value of customKeyIdentifier", and the password "and the
+///   associated private key object have the same value of keyId"
+///   (`servicePrincipal: addTokenSigningCertificate`; the
+///   `application-saml-sso-configure-api` tutorial writes the same three). So
+///   all three parts must be there, and an expired `Sign` key excuses nothing:
+///   its whole set has expired with it. A set holds one of each, so when two
+///   certificates (or two passwords) claim it, neither is excused: the label is
+///   free text and can't say which one is Entra's.
 ///
 /// Everything else counts, a `Verify` certificate without its `Sign` twin and a
-/// key whose usage is missing or new included.
+/// key whose usage is missing or new included. What this can't see: a whole
+/// set somebody else made, or a `Verify` key or password that replaced the one
+/// in a live set and copies its label (and the password's `keyId`).
 fn direct_sign_in_credentials(row: &SpCredentialRow, now: Timestamp) -> Vec<DirectSpCredential> {
     if row
         .service_principal_type
@@ -152,22 +157,31 @@ fn direct_sign_in_credentials(row: &SpCredentialRow, now: Timestamp) -> Vec<Dire
         .collect();
     let secrets: Vec<&SpCredential> = row.password_credentials.iter().collect();
 
-    let same_cert = |s: &SpCredential, c: &SpCredential| s.shares_identifier(c);
-    let same_password =
-        |s: &SpCredential, c: &SpCredential| s.shares_identifier(c) || s.shares_key_id(c);
+    let mut excused: Vec<&SpCredential> = Vec::new();
+    for s in signing.iter().filter(|s| !is_expired(s.end_date_time, now)) {
+        let verify: Vec<&SpCredential> = certificates
+            .iter()
+            .copied()
+            .filter(|c| s.shares_identifier(c))
+            .collect();
+        let password: Vec<&SpCredential> = secrets
+            .iter()
+            .copied()
+            .filter(|p| s.shares_identifier(p) && s.shares_key_id(p))
+            .collect();
+        if verify.is_empty() || password.is_empty() {
+            continue;
+        }
+        for claims in [verify, password] {
+            if let [only] = claims[..] {
+                excused.push(only);
+            }
+        }
+    }
     let mut out = Vec::new();
-    for (kind, candidates, belongs) in [
-        (
-            "secret",
-            &secrets,
-            &same_password as &dyn Fn(&SpCredential, &SpCredential) -> bool,
-        ),
-        ("certificate", &certificates, &same_cert),
-    ] {
-        for c in candidates {
-            let in_signing_set = signing.iter().any(|s| {
-                belongs(s, c) && candidates.iter().filter(|other| belongs(s, other)).count() == 1
-            });
+    for (kind, candidates) in [("secret", &secrets), ("certificate", &certificates)] {
+        for c in candidates.iter().copied() {
+            let in_signing_set = excused.iter().any(|e| std::ptr::eq(*e, c));
             if !in_signing_set && !is_expired(c.end_date_time, now) {
                 out.push(DirectSpCredential::new(kind, c));
             }
@@ -361,16 +375,73 @@ mod tests {
                  11111111-2222-3333-4444-555555555555 (expires 2027-01-22)",
             ]
         );
+    }
 
-        // Two credentials with no identifier at all are not a set.
-        let mut set = documented_signing_set();
-        set["keyCredentials"][0]["customKeyIdentifier"] = Value::Null;
-        set["keyCredentials"][1]["customKeyIdentifier"] = Value::Null;
+    /// Microsoft writes all three parts under one `customKeyIdentifier`, and
+    /// the password under the `Sign` key's `keyId`
+    /// (`addTokenSigningCertificate`). Anything less is no signing set, so what
+    /// is left of it is reported.
+    #[test]
+    fn a_signing_set_with_a_part_missing_or_mislabelled_is_a_finding() {
+        const VERIFY: &str = "certificate \"CN=AWSContoso\" with key ID \
+                              e35a7d11-fef0-49ad-9f3e-aacbe0a42c42 (expires 2027-01-22)";
+        const PASSWORD: &str =
+            "secret with key ID 4c266507-3e74-4b91-aeba-18a25b450f6e (expires 2022-01-27)";
+        let changed = |change: &dyn Fn(&mut Value)| {
+            let mut set = documented_signing_set();
+            change(&mut set);
+            described(set)
+        };
         assert_eq!(
-            described(set),
-            ["certificate \"CN=AWSContoso\" with key ID \
-                 e35a7d11-fef0-49ad-9f3e-aacbe0a42c42 (expires 2027-01-22)"]
+            changed(&|set| set["passwordCredentials"] = json!([])),
+            [VERIFY]
         );
+        assert_eq!(
+            changed(&|set| {
+                set["keyCredentials"].as_array_mut().unwrap().remove(1);
+            }),
+            [PASSWORD]
+        );
+        // Two credentials with no label at all don't match each other.
+        assert_eq!(
+            changed(&|set| {
+                set["keyCredentials"][0]["customKeyIdentifier"] = Value::Null;
+                set["keyCredentials"][1]["customKeyIdentifier"] = Value::Null;
+            }),
+            [PASSWORD, VERIFY]
+        );
+        // A password that copies only the key id is not the set's, and it
+        // can't take the excuse from the one that is.
+        assert_eq!(
+            changed(&|set| {
+                set["passwordCredentials"][0]["customKeyIdentifier"] = Value::Null;
+            }),
+            [PASSWORD, VERIFY]
+        );
+        let planted = changed(&|set| {
+            let mut copy = set["passwordCredentials"][0].clone();
+            copy["customKeyIdentifier"] = Value::Null;
+            copy["displayName"] = json!("planted");
+            set["passwordCredentials"]
+                .as_array_mut()
+                .unwrap()
+                .push(copy);
+        });
+        assert_eq!(planted.len(), 1, "{planted:?}");
+        assert!(planted[0].contains("\"planted\""), "{planted:?}");
+    }
+
+    /// An expired `Sign` key belongs to a set that has expired with it, so a
+    /// live certificate or password under its label is somebody's swap.
+    #[test]
+    fn an_expired_sign_key_excuses_nothing() {
+        let mut set = documented_signing_set();
+        set["keyCredentials"][0]["endDateTime"] = json!("2021-01-22T00:00:00Z");
+        assert_eq!(described(set.clone()).len(), 2, "both live halves");
+        // The genuine case: every part ended on the same day.
+        set["keyCredentials"][1]["endDateTime"] = json!("2021-01-22T00:00:00Z");
+        set["passwordCredentials"][0]["endDateTime"] = json!("2021-01-22T00:00:00Z");
+        assert!(described(set).is_empty());
     }
 
     /// The documented token-encryption key ("Configure Microsoft Entra SAML

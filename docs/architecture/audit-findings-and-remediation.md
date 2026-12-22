@@ -695,15 +695,17 @@ puts one.
 - **Not findings** (`audit::sp_credentials`): a managed identity's credentials (Azure rotates them),
   expired ones (the shared whole-day rule), `Encrypt` keys
   ([token encryption](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/howto-saml-token-encryption)),
-  and a SAML signing set: the `Sign` key plus the one `Verify` key and the one password that share its
-  `customKeyIdentifier` (the password also shares its `keyId`), as
+  and a live SAML signing set: a `Sign` key that has not expired, the one `Verify` key with its
+  `customKeyIdentifier`, and the one password with both its `customKeyIdentifier` and its `keyId`, as
   [addTokenSigningCertificate](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-addtokensigningcertificate)
-  and the
+  ("All the objects have the same value of customKeyIdentifier") and the
   [SAML tutorial](https://learn.microsoft.com/en-us/graph/application-saml-sso-configure-api) write
-  it. When two credentials claim one set, neither is excused. A `Verify` certificate with no `Sign`
-  twin signs in, so it is a finding, and so is a key whose usage is missing or unknown.
-- **Limitation:** a whole signing set is excused whoever made it, and the SSO certificates lens lists
-  it only when the app is set up for SAML.
+  it. All three parts must be there. When two certificates or two passwords claim one set, neither is
+  excused. A `Verify` certificate with no live `Sign` twin signs in, so it is a finding, and so is a
+  key whose usage is missing or unknown.
+- **Limitation:** the label and the key id are free text, so two things are excused whoever made
+  them: a whole signing set, and a `Verify` key or password that replaced the one in a live set and
+  copies its labels. The SSO certificates lens lists a set only when the app is set up for SAML.
 - **Advice only, and it must not cost a certificate somebody meant to keep.**
   `Remove-MgServicePrincipalPassword` needs just the key id. `Remove-MgServicePrincipalKey` needs a
   proof signed with the private key of a certificate already on the service principal, which an

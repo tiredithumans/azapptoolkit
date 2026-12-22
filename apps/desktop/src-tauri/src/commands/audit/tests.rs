@@ -3168,6 +3168,12 @@ async fn a_credential_on_the_service_principal_is_found_on_both_row_kinds() {
             "displayName": "CN=AWSContoso"
         })
     };
+    // The third object of the documented set: the private key's password.
+    let signing_password = serde_json::json!({
+        "customKeyIdentifier": "5214D6BA9438F984A0CC2C856CCEA6A76EDCEC3A",
+        "endDateTime": "2099-01-22T00:00:00Z",
+        "keyId": "4c266507-3e74-4b91-aeba-18a25b450f6e"
+    });
     wiremock::Mock::given(method("GET"))
         .and(path("/v1.0/servicePrincipals"))
         .and(query_param(
@@ -3182,7 +3188,7 @@ async fn a_credential_on_the_service_principal_is_found_on_both_row_kinds() {
                     { "id": "sp-paired", "appId": "app-1", "servicePrincipalType": "Application",
                       "passwordCredentials": [secret], "keyCredentials": [] },
                     { "id": "sp-saml", "appId": "gallery-app", "servicePrincipalType": "Application",
-                      "passwordCredentials": [],
+                      "passwordCredentials": [signing_password],
                       "keyCredentials": [
                           half("Sign", "4c266507-3e74-4b91-aeba-18a25b450f6e", "X509CertAndPassword"),
                           half("Verify", "e35a7d11-fef0-49ad-9f3e-aacbe0a42c42", "AsymmetricX509Cert")
