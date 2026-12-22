@@ -115,6 +115,8 @@ pub struct ExchangeTarget {
     pub graph_value: String,
     pub exchange_role: &'static str,
     pub app_role_id: String,
+    /// The resource's appId: a grant's expiry tag names the resource by it.
+    pub resource_app_id: String,
     /// Object id of the resource service principal the grant is against.
     pub resource_sp_object_id: String,
     /// Whether a legacy Application Access Policy could govern this grant
@@ -188,6 +190,7 @@ pub fn exchange_target(
             graph_value,
             exchange_role,
             app_role_id,
+            resource_app_id: resource_app_id.to_string(),
             resource_sp_object_id: resource_sp_object_id.to_string(),
         }
     })
@@ -986,6 +989,7 @@ mod tests {
             graph_value: value.to_string(),
             exchange_role: "Application Mail.Read",
             app_role_id: "role-id".to_string(),
+            resource_app_id: MICROSOFT_GRAPH_APP_ID.to_string(),
             resource_sp_object_id: "graph-sp".to_string(),
             aap_confinable: true,
         }
@@ -1185,6 +1189,7 @@ mod tests {
             graph_value: value.to_string(),
             exchange_role: role,
             app_role_id: "role-id".to_string(),
+            resource_app_id: MICROSOFT_GRAPH_APP_ID.to_string(),
             resource_sp_object_id: "graph-sp".to_string(),
             aap_confinable: true,
         }

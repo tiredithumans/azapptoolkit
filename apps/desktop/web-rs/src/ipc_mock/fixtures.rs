@@ -1238,6 +1238,7 @@ pub fn conditional_access_policy(
         state: state.to_string(),
         applies_reason: applies_reason.to_string(),
         workload_clients: false,
+        filter_may_exempt: false,
         grant_controls: grant_controls.iter().map(|c| c.to_string()).collect(),
         grant_operator: Some("OR".to_string()),
     }
@@ -1661,6 +1662,7 @@ pub fn exchange_access_result() -> ExchangeAccessResult {
         roles_skipped: Vec::new(),
         removed_entra_grants: vec!["Mail.Read".to_string()],
         warnings: Vec::new(),
+        expiries_ended: 0,
     }
 }
 

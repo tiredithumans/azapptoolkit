@@ -36,6 +36,17 @@ use crate::state::use_session;
 use crate::util::{count_noun, no_tenant, parse_lines};
 use crate::views::dialogs::confirm_dialog::ConfirmDialog;
 
+/// The sentence over the notes of a grant that came back with some. Not every
+/// note doubts the grant: an expiry date that ended with the org-wide grant
+/// leaves the access limited as asked.
+pub(crate) fn what_the_notes_say(r: &exchange::ExchangeAccessResult) -> &'static str {
+    if r.limited_as_asked() {
+        "Access is limited as you asked. The notes below name each expiry date it doesn't carry."
+    } else {
+        "Some of what you asked for may not have been applied — read the notes below."
+    }
+}
+
 // The principal this section addresses is a `ScopeTarget` — the SAME model the
 // scoping wizard uses, and the one this file already imported for other reasons.
 //
@@ -497,11 +508,12 @@ pub fn ExchangeScopingSection(
                     .get()
                     .map(|r| {
                         let summary = format!(
-                            "Scope “{}”: assigned {}, skipped {}, removed {}. Some of what you asked for may not have been applied — read the notes below.",
+                            "Scope “{}”: assigned {}, skipped {}, removed {}. {}",
                             r.scope_name,
                             count_noun(r.roles_assigned.len(), "role", "roles"),
                             r.roles_skipped.len(),
                             count_noun(r.removed_entra_grants.len(), "org-wide grant", "org-wide grants"),
+                            what_the_notes_say(&r),
                         );
                         let filter = r.scope_filter.clone();
                         let warnings = r.warnings.clone();
@@ -1013,6 +1025,26 @@ mod tests {
             custom_recipient_write_scope: None,
             recipient_administrative_unit_scope: None,
         }
+    }
+
+    #[test]
+    fn only_a_note_about_the_scoping_doubts_it() {
+        let mut r = exchange::ExchangeAccessResult {
+            app_id: "app-1".into(),
+            service_principal_object_id: None,
+            scope_name: "s".into(),
+            scope_filter: String::new(),
+            groups: Vec::new(),
+            roles_assigned: Vec::new(),
+            roles_skipped: Vec::new(),
+            removed_entra_grants: vec!["Mail.Read".into()],
+            warnings: vec!["Mail.Read was set to expire on 2099-01-01.".into()],
+            expiries_ended: 1,
+        };
+        assert!(what_the_notes_say(&r).starts_with("Access is limited as you asked."));
+        r.warnings
+            .push("group 'Sales' not found in Exchange".into());
+        assert!(what_the_notes_say(&r).contains("may not have been applied"));
     }
 
     #[test]

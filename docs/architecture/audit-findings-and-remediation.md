@@ -552,7 +552,7 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   (fails closed). A grant **expires at the end of its day,
   UTC** (`expiry_has_passed`); today is not yet expired.
 - **Writers** (`set_grant_expiry`, which takes every pair in one read-modify-write, the Fix, the
-  revoke-path prune and the HideApp toggle) re-read the live tags and write the whole collection
+  revoke-path prune, the scoping strip's `end_expiries` and the HideApp toggle) re-read the live tags and write the whole collection
   back under one per-SP gate, `sp_tags_gate_key` — pinned by
   `repo_invariants::every_sp_tag_writer_holds_the_shared_gate` (the DR restore is exempt: it writes
   the tags of a service principal it has just created). A landed write calls `record_sp_tags`,
@@ -570,7 +570,16 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   drops the broad grant's expiry only once the permission is neither held (after a 404 on the revoke,
   only if a new list no longer has it) nor declared. A prune after some other revoke still drops an
   expiry not yet past its date while the permission is declared; that is accepted.
-  The scope converters' org-wide strip is exempt: a stale expiry there only reads as already gone.
+  A scoping ends the expiry of each org-wide grant it removes, whatever its date
+  (`end_expiries`, called by `graph_roles::strip_app_role_grants` itself, so the Exchange grant, the
+  legacy-policy migration, the SharePoint conversion and the admin-unit command all do it). It
+  matches the resource and the role id, leaves every other tag alone, and is best-effort. A prune
+  would not do: a scoping leaves the permission declared, so a passed expiry would stay and the audit
+  would list access the app no longer has. The date does not pass to the scoped access, so the
+  result's warnings name it and say where to end that access (a role assignment in Exchange or on an
+  admin unit can't be dated; `Sites.Selected` can). Those lines say nothing against the scoping, so
+  the mailbox and SharePoint results count them (`expiries_ended`), and `limited_as_asked` is true
+  when there is no other warning: a bulk row then counts the app as scoped and still lists the date.
 - **Rule 25** reads every row's tags from the run's SP index (which selects `tags`), so it costs
   no Graph call per app; an SP past the index cap gets no expiry check. Names come from the cached
   resource-SP read, **not** the run's `ResourceResolver`: a tag naming a deleted resource or a role
@@ -1032,8 +1041,11 @@ scope targets (mailbox groups / site URLs + role) are **uniform across the selec
 
 The two scoping commands build their rows through `bulk::scoped_outcome`: a core that answered `Ok`
 with warnings did not confine the app as asked, so its row carries them under
-`SCOPED_WITH_WARNINGS`. The bulk bar counts those rows as "not fully scoped", apart from the scoped
-apps and the failures, and its "Select only the N …" button names both kinds it selects.
+`SCOPED_WITH_WARNINGS`, unless all they say is that an expiry date ended with the org-wide grant
+(`limited_as_asked`): that app is scoped, and its row carries the date under `SCOPED_EXPIRY_ENDED`.
+The bulk bar counts the first kind as "not fully scoped", apart from the scoped apps and the
+failures, and the second as scoped, listed for its date. Its "Select only the N …" button names both
+kinds it selects, the failures and the not fully scoped; a dated row has nothing left to run.
 
 ## SP-only principals in the audit (no local application)
 

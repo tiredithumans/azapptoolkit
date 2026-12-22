@@ -8,9 +8,9 @@
 
 use std::collections::HashMap;
 
+use jiff::civil::Date;
 use tauri::State;
 
-use azapptoolkit_core::cache::Cache;
 use azapptoolkit_core::guid::is_guid;
 use azapptoolkit_core::models::{AdministrativeUnit, DirectoryRoleAssignment};
 use azapptoolkit_core::scoping::MICROSOFT_GRAPH_APP_ID;
@@ -22,7 +22,7 @@ use azapptoolkit_graph::{GraphClient, GraphError};
 
 use crate::commands::applications::invalidate_app_detail_state;
 use crate::commands::graph_err::forbidden_remediation;
-use crate::commands::graph_roles::{graph_resource_roles, strip_app_role_grants};
+use crate::commands::graph_roles::{OrgwideGrant, graph_resource_roles, strip_app_role_grants};
 use crate::commands::permissions::remove_declared_access;
 use crate::commands::sharepoint::{
     GraphRolePrincipal, declare_and_grant_graph_role, require_same_app,
@@ -172,17 +172,18 @@ fn kept_reason(
     }
 }
 
-/// [`scope_directory_write`]'s core, over a client and a cache so the
-/// orchestration is testable against a mock Graph.
+/// [`scope_directory_write`]'s core, over `&AppState` so the orchestration is
+/// testable against a mock Graph.
 pub(crate) async fn scope_directory_write_core(
-    client: &GraphClient,
-    cache: &Cache,
+    state: &AppState,
     principal: &GraphRolePrincipal<'_>,
     mapping: &'static DirectoryWriteMapping,
     admin_unit_id: &str,
     created_now: bool,
     require_held: bool,
 ) -> Result<DirectoryWriteScopeResult, UiError> {
+    let client = &*state.graph_for(principal.tenant_id);
+    let cache = &state.cache;
     // 1. Every read the decision rests on, before any write.
     let sp = client
         .get_service_principal_by_object_id(principal.sp_object_id)
@@ -347,45 +348,45 @@ pub(crate) async fn scope_directory_write_core(
     if result.kept_reason.is_some() {
         return Ok(result);
     }
+    // An expiry set on the write ends with it: a role assignment can't be
+    // dated, nor is the read given the date. Say so.
+    let read_granted = result.read_granted;
+    let date_lost = |permission: &str, date: Date| {
+        let (outlives, also_remove) = if read_granted {
+            (
+                format!(
+                    "The admin role and the {} granted now don't carry",
+                    mapping.read_permission
+                ),
+                " and the read from its permissions",
+            )
+        } else {
+            ("The admin role doesn't carry".to_string(), "")
+        };
+        format!(
+            "{permission} was set to expire on {date}. {outlives} that date: if the app's access \
+             should end then, remove the role from its Directory roles{also_remove}."
+        )
+    };
     let removed = strip_app_role_grants(
-        client,
+        state,
+        principal.tenant_id,
         principal.sp_object_id,
         &existing,
-        |a| is_write_grant(a).then(|| mapping.permission.to_string()),
+        |a| {
+            is_write_grant(a).then(|| OrgwideGrant {
+                value: mapping.permission.to_string(),
+                resource_app_id: MICROSOFT_GRAPH_APP_ID.to_string(),
+            })
+        },
+        date_lost,
         &mut result.warnings,
     )
-    .await;
+    .await
+    .removed;
     result.orgwide_removed = !removed.is_empty();
     if result.orgwide_removed {
         invalidate_app_detail_state(cache, principal.tenant_id);
-        // An expiry set on the write ends with it: a role assignment can't be
-        // dated, nor is the read given the date. Say so (the command prunes
-        // the stale tag).
-        if let Some(e) = azapptoolkit_core::audit::expiries_in(&sp.tags)
-            .iter()
-            .find(|e| {
-                e.resource_app_id
-                    .eq_ignore_ascii_case(MICROSOFT_GRAPH_APP_ID)
-                    && e.app_role_id.eq_ignore_ascii_case(&write_role_id)
-            })
-        {
-            let (outlives, also_remove) = if result.read_granted {
-                (
-                    format!(
-                        "The admin role and the {} granted now don't carry",
-                        mapping.read_permission
-                    ),
-                    " and the read from its permissions",
-                )
-            } else {
-                ("The admin role doesn't carry".to_string(), "")
-            };
-            result.warnings.push(format!(
-                "{} was set to expire on {}. {outlives} that date: if the app's access should end \
-                 then, remove the role from its Directory roles{also_remove}.",
-                mapping.permission, e.expires_on
-            ));
-        }
     }
     // On an app registration the declaration goes too, so "Grant admin
     // consent" can't restore the tenant-wide grant — but only once every held
@@ -491,9 +492,8 @@ pub async fn scope_directory_write(
     }
     let client = state.graph_for(&tenant_id);
     let sp_object_id = resolve_sp_object_id(&client, sp_object_id.as_deref(), &app_id).await?;
-    let result = scope_directory_write_core(
-        &client,
-        &state.cache,
+    scope_directory_write_core(
+        &state,
         &GraphRolePrincipal {
             tenant_id: &tenant_id,
             object_id: object_id.as_deref(),
@@ -505,13 +505,7 @@ pub async fn scope_directory_write(
         created_now,
         require_held,
     )
-    .await?;
-    // The stripped write's expiry tag names a grant no longer held.
-    if result.orgwide_removed {
-        crate::commands::grant_expiry::prune_unheld_expiries(&state, &tenant_id, &sp_object_id)
-            .await;
-    }
-    Ok(result)
+    .await
 }
 
 /// The tenant's administrative units.
@@ -655,6 +649,16 @@ mod tests {
 
     fn client(server: &MockServer) -> GraphClient {
         mock_graph(server).with_admin_unit_roles_token(StaticTokenProvider::new("aur"))
+    }
+
+    /// The app state whose Graph client for [`T`] is `client`.
+    fn state_with(client: GraphClient) -> AppState {
+        let state = AppState::for_test(T, "http://127.0.0.1:9");
+        state
+            .graph_clients
+            .lock()
+            .insert(T.to_string(), Arc::new(client));
+        state
     }
 
     fn user_mapping() -> &'static DirectoryWriteMapping {
@@ -836,10 +840,8 @@ mod tests {
         created_now: bool,
         require_held: bool,
     ) -> Result<DirectoryWriteScopeResult, UiError> {
-        let cache = azapptoolkit_core::cache::Cache::new();
         scope_directory_write_core(
-            &client(server),
-            &cache,
+            &state_with(client(server)),
             &principal(object_id),
             user_mapping(),
             AU,
@@ -901,6 +903,8 @@ mod tests {
         expect_role_post(&server, 201, 1).await;
         expect_read_grant(&server, 201, 1).await;
         expect_strip(&server, 1).await;
+        // The tag goes with the grant.
+        expect_tags_cleared(&server).await;
         let r = run(&server, None, false).await;
         assert!(r.orgwide_removed, "{r:?}");
         assert!(
@@ -917,6 +921,46 @@ mod tests {
         expect_strip(&server, 1).await;
         let r = run(&server, None, false).await;
         assert!(r.warnings.iter().all(|w| !w.contains("expire")), "{r:?}");
+    }
+
+    async fn expect_tags_cleared(server: &MockServer) {
+        Mock::given(method("PATCH"))
+            .and(path(format!("/v1.0/servicePrincipals/{SP}")))
+            .and(body_json(serde_json::json!({ "tags": [] })))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    /// A passed date goes too, with the write still declared: this caller
+    /// names no app registration, so nothing is undeclared.
+    #[tokio::test]
+    async fn a_passed_expiry_ends_with_the_stripped_write() {
+        let server = MockServer::start().await;
+        let tag =
+            format!("azapptoolkit:grantExpiry:v1|{MICROSOFT_GRAPH_APP_ID}|{USER_RW}|2020-01-01");
+        mount(
+            &server,
+            &World {
+                held: &[USER_RW, USER_R],
+                tags: &[tag.as_str()],
+                ..World::default()
+            },
+        )
+        .await;
+        expect_role_post(&server, 201, 1).await;
+        expect_strip(&server, 1).await;
+        expect_tags_cleared(&server).await;
+        let r = run(&server, None, false).await;
+        assert_eq!(
+            r.warnings,
+            [
+                "User.ReadWrite.All was set to expire on 2020-01-01. The admin role doesn't carry \
+              that date: if the app's access should end then, remove the role from its Directory \
+              roles."
+            ]
+        );
     }
 
     #[tokio::test]
@@ -1337,10 +1381,8 @@ mod tests {
             format!("{}/v1.0", server.uri()),
         )
         .with_admin_unit_roles_token(StaticTokenProvider::new("aur"));
-        let cache = azapptoolkit_core::cache::Cache::new();
         let err = scope_directory_write_core(
-            &client,
-            &cache,
+            &state_with(client),
             &principal(None),
             user_mapping(),
             AU,

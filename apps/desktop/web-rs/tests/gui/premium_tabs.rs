@@ -101,6 +101,40 @@ async fn the_ca_tab_grants_the_policy_consent_and_reloads() {
     assert_eq!(ts::call_count("list_conditional_access_for_app"), 2);
 }
 
+/// A policy that names this app but also carries a filter that may exempt it
+/// is not shown as a certain match.
+#[wasm_bindgen_test]
+async fn the_ca_tab_says_when_a_filter_may_leave_the_app_out() {
+    ts::reset();
+    ts::mock_ok(
+        "list_conditional_access_for_app",
+        &vec![
+            fixtures::conditional_access_policy("Plain block", "enabled", "all", &["block"]),
+            ConditionalAccessPolicyDto {
+                filter_may_exempt: true,
+                ..fixtures::conditional_access_policy(
+                    "Filtered block",
+                    "enabled",
+                    "all",
+                    &["block"],
+                )
+            },
+        ],
+    );
+    let _m = mount_ca();
+
+    ts::wait_for(|| ts::body_contains("Filtered block")).await;
+    let row = |name: &str| {
+        ts::query_all("tbody tr")
+            .into_iter()
+            .map(|r| r.text_content().unwrap_or_default())
+            .find(|t| t.contains(name))
+            .expect("the policy's row")
+    };
+    assert!(row("Filtered block").contains("All apps — unless a filter leaves it out"));
+    assert!(!row("Plain block").contains("unless a filter"));
+}
+
 #[wasm_bindgen_test]
 async fn a_ca_role_gap_is_a_notice_without_a_grant_button() {
     ts::reset();

@@ -2936,24 +2936,18 @@ fn every_sp_tag_writer_holds_the_shared_gate() {
 /// the same permission would inherit its date (and Rule 25 would revoke it).
 /// So every path that revokes an app-role assignment prunes the expiries the
 /// service principal no longer holds a grant for — or, for a downgrade,
-/// carries the expiry onto the narrower grant it made.
+/// carries the expiry onto the narrower grant it made. The org-wide strip every
+/// scoping goes through ends the expiries of exactly the grants it removed
+/// (`end_expiries`): it leaves them declared, so a prune would keep one past its
+/// date, and the audit would list access the app no longer has.
 #[test]
 fn every_app_role_revoke_prunes_unheld_expiries() {
     use super::sources::{calls, command_functions};
     /// `(revoker, why it needs no prune)`.
-    const EXEMPT: &[(&str, &str)] = &[
-        (
-            "revoke_expired",
-            "the Rule 25 Fix clears the expiries of the grants it ends itself",
-        ),
-        (
-            "strip_app_role_grants",
-            "strips an org-wide grant a scoped one just replaced; a stale expiry on it only \
-             reads as already gone at the Fix, which clears it, and keeps the declaration while \
-             Exchange still gives the app the permission (the admin-unit command prunes after \
-             its strip)",
-        ),
-    ];
+    const EXEMPT: &[(&str, &str)] = &[(
+        "revoke_expired",
+        "the Rule 25 Fix clears the expiries of the grants it ends itself",
+    )];
     /// `(stateless core, the caller that prunes for it)`.
     const DELEGATED: &[(&str, &str)] = &[(
         "downgrade_application_permission_core",
@@ -2972,12 +2966,23 @@ fn every_app_role_revoke_prunes_unheld_expiries() {
         .filter(|f| !EXEMPT.iter().any(|(name, _)| *name == f.name))
         .collect();
     assert!(
-        revokers.len() >= 3,
-        "expected the Permissions-tab revoke, the downgrade and the redundant-permissions Fix, \
-         found {:?}",
+        revokers.len() >= 4,
+        "expected the Permissions-tab revoke, the downgrade, the redundant-permissions Fix and \
+         the org-wide strip, found {:?}",
         revokers.iter().map(|f| &f.name).collect::<Vec<_>>()
     );
-    for f in &revokers {
+    // Every scoping's removal is the strip's, so it ends the expiries for all
+    // its callers: they can't forget to, and must word what the date's end means.
+    let strip = revokers
+        .iter()
+        .find(|f| f.name == "strip_app_role_grants")
+        .expect("the org-wide strip revokes app-role assignments");
+    assert!(
+        calls(&strip.body, "end_expiries") && !calls(&strip.body, "prune_unheld_expiries"),
+        "`strip_app_role_grants` must end the expiries of the grants it removed whatever their \
+         date (`grant_expiry::end_expiries`); a prune keeps a passed one that is still declared"
+    );
+    for f in revokers.iter().filter(|f| f.name != strip.name) {
         let pruner = DELEGATED
             .iter()
             .find(|(core, _)| *core == f.name)

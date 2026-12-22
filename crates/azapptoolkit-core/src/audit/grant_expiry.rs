@@ -27,6 +27,15 @@ pub struct GrantExpiry {
     pub expires_on: Date,
 }
 
+impl GrantExpiry {
+    /// Whether this is the expiry of the grant of `app_role_id` on
+    /// `resource_app_id`. Both ids: a role id is only read on its resource.
+    pub fn is_for(&self, resource_app_id: &str, app_role_id: &str) -> bool {
+        self.resource_app_id.eq_ignore_ascii_case(resource_app_id)
+            && self.app_role_id.eq_ignore_ascii_case(app_role_id)
+    }
+}
+
 /// The tag for `e`, or `None` when either id isn't a GUID.
 pub fn encode_expiry_tag(e: &GrantExpiry) -> Option<String> {
     if !is_guid(&e.resource_app_id) || !is_guid(&e.app_role_id) {

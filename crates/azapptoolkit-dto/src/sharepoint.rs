@@ -166,9 +166,22 @@ pub struct SiteScopeResult {
     /// and `warnings` then says "Scoping is NOT effective".
     pub removed_orgwide_grants: Vec<String>,
     /// What did not go as asked: sites that failed, removals that failed, and
-    /// any org-wide SharePoint reach the app still holds. Shown in full, never
-    /// only counted.
+    /// any org-wide SharePoint reach the app still holds; and each expiry date
+    /// that ended with a removed grant. Shown in full, never only counted.
     pub warnings: Vec<String>,
+    /// How many of `warnings` only name an expiry date that ended with the
+    /// org-wide grant it was on. Every other one says the app is not limited as
+    /// asked, or may not be.
+    #[serde(default)]
+    pub expiries_ended: usize,
+}
+
+impl SiteScopeResult {
+    /// Whether the app is limited as asked: nothing to warn about but expiry
+    /// dates that ended with the grants they were on.
+    pub fn limited_as_asked(&self) -> bool {
+        self.warnings.len() == self.expiries_ended
+    }
 }
 
 #[cfg(test)]
@@ -202,6 +215,24 @@ mod tests {
             cancelled,
             truncated,
         }
+    }
+
+    /// One real problem beside an ended expiry date still means the app is not
+    /// limited as asked.
+    #[test]
+    fn only_ended_expiry_dates_leave_a_conversion_limited_as_asked() {
+        let result = |warnings: &[&str], expiries_ended| SiteScopeResult {
+            granted_role_added: true,
+            declared_permission: true,
+            sites_granted: Vec::new(),
+            removed_orgwide_grants: vec!["Sites.Read.All".into()],
+            warnings: warnings.iter().map(|w| w.to_string()).collect(),
+            expiries_ended,
+        };
+        assert!(result(&[], 0).limited_as_asked());
+        assert!(result(&["date"], 1).limited_as_asked());
+        assert!(!result(&["date", "still org-wide"], 1).limited_as_asked());
+        assert!(!result(&["still org-wide"], 0).limited_as_asked());
     }
 
     #[test]

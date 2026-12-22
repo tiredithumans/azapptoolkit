@@ -120,7 +120,8 @@ root of inheritance.
 
 Both SharePoint apply paths reach `declare_graph_role` through `declare_and_grant_graph_role`, which
 also owns the idempotent assign; the `Sites.Selected` conversion's org-wide strip is
-`graph_roles::strip_app_role_grants`, shared with the Exchange core. `declare_graph_role` runs
+`graph_roles::strip_app_role_grants`, shared with the Exchange core (it also ends the expiry set on a
+grant it removes; the warning says to date `Sites.Selected` instead). `declare_graph_role` runs
 before the appRole is granted: it patches the app
 registration's `requiredResourceAccess`, exactly as `permissions::grant_single_permission_core`
 does. This is not cosmetic. The Permissions tab renders **declarations** and joins runtime
@@ -171,13 +172,14 @@ keeps a warned conversion open and keeps the row's Fix (as a warned mailbox Fix 
 access wizard stays on its review step, listing them, with Done in place of Grant access; its
 host's reload waits until the wizard closes, because the hosts rebuild the subtree holding it. A
 bulk run lists each warned app with its warnings and counts it as "not fully scoped", never as
-scoped (`bulk::scoped_outcome`): one mistyped URL leaves every selected app with its org-wide grant.
+scoped (`bulk::scoped_outcome`), unless its warnings only name an ended expiry date: one mistyped URL
+leaves every selected app with its org-wide grant.
 
 The site list goes through `dedupe_targets`, as the item path's does, and a site already granted
 in this run (another spelling of its URL) is skipped: one site, one grant, one row in the count.
-The body is `convert_site_access_core`, State-free over a `GraphClient` and a `Cache`, so wiremock
-tests pin the grant-before-strip order, the no-site-landed path and the residual report; the
-command is a thin wrapper (role gate, SharePoint pre-acquire).
+The body is `convert_site_access_core`, over `&AppState` and the checked `GraphClient` rather than
+`State`, so wiremock tests pin the grant-before-strip order, the no-site-landed path and the residual
+report; the command is a thin wrapper (role gate, SharePoint pre-acquire).
 
 ## Input boundary: URLs and ids in Graph paths
 

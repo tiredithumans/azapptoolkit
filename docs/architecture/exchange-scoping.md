@@ -242,6 +242,9 @@ principal (the inline MI scope panel is retired); non-scopable permissions grant
 assignments**, never from the targets (the wizard declares a permission before scoping it, so a
 target is routinely declared but not held); the core names those permissions in one "Scoping is NOT
 effective" warning, phrased by the same `still_granted_orgwide` the AAP migration's KEPT note uses.
+The strip also ends the expiry set on each grant it removes and warns with the date, since an
+Exchange role assignment can't carry one (see "An expiry ends with its grant" in
+audit-findings-and-remediation.md).
 It also reads the mailbox grants the run did **not** target (`UnscopedStrip.untargeted`), and
 `ReportUntargeted` says which to report. A **blanket** one always is: a per-permission run never asks
 about `full_access_as_app`, and that grant defeats every scope the run set. The others are reported
@@ -256,7 +259,7 @@ every caller of the two commands. Neither kind is ever stripped, and a permissio
 scope is not named. An Exchange Online index that couldn't be read is looked up again and, if
 still unreadable, warned about ("cannot say"), never taken as "not held". The bulk command keeps
 every warning (`bulk::scoped_outcome`): an app whose grant came back with any is not counted as
-scoped. The migration needs no line of its own: its targets are every held grant a policy could
+scoped, unless all they name is an ended expiry date (`limited_as_asked`). The migration needs no line of its own: its targets are every held grant a policy could
 confine, so a blanket grant that stays keeps the legacy policy, and the KEPT note names it. A removal
 Graph answers with 404 is checked against one new list of the principal's assignments
 (`strip_app_role_grants`, as the downgrade's revoke does): gone is removed (often by the same delete

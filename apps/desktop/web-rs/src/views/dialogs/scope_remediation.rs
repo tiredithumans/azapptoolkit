@@ -10,6 +10,7 @@ use azapptoolkit_core::audit::RemediationAction;
 
 use crate::bindings::remediation::{ExchangeAccessResult, SiteScopeResult};
 use crate::bindings::{auth, exchange, remediation, sharepoint};
+use crate::components::exchange_scoping_section::what_the_notes_say;
 use crate::components::group_autocomplete::MailboxGroupsField;
 use crate::components::modal_shell::ModalShell;
 use crate::components::ui::{Button, ButtonAppearance, Callout, FormError, Spinner, Textarea};
@@ -220,9 +221,10 @@ pub fn ScopeMailboxButton(
                         .get()
                         .map(|r| {
                             let summary = format!(
-                                "Scope “{}”: removed {}, but some of what you asked for may not have been applied — read the notes below.",
+                                "Scope “{}”: removed {}. {}",
                                 r.scope_name,
                                 count_noun(r.removed_entra_grants.len(), "org-wide grant", "org-wide grants"),
+                                what_the_notes_say(&r),
                             );
                             view! {
                                 <Callout tone="warn" role="status">

@@ -276,6 +276,7 @@ fn graph_target(value: &str) -> ExchangeTarget {
         graph_value: value.to_string(),
         exchange_role: "Application Mail.Read",
         app_role_id: format!("role-{value}"),
+        resource_app_id: MICROSOFT_GRAPH_APP_ID.to_string(),
         resource_sp_object_id: "graph-sp".to_string(),
         aap_confinable: true,
     }
@@ -731,6 +732,108 @@ async fn a_scoped_grant_lands_before_the_org_wide_grant_is_stripped() {
         "pairing {pairing} < exchange {exchange}; guard {guard} < scope {scope} < \
          role {assign} < strip {strip}"
     );
+}
+
+const GRAPH_MAIL_READ: &str = "810c84a8-4a9e-49e6-bf7d-12d183f40d01";
+
+/// Mounts service principal `sp_id` holding one Graph `Mail.Read` grant set to
+/// expire on `date`, over the tenant's own mocks, and accepts its removal and
+/// the tag write.
+async fn mount_expiring_mail_read(
+    server: &wiremock::MockServer,
+    sp_id: &str,
+    app_id: &str,
+    date: &str,
+) {
+    use wiremock::matchers::{method, path, path_regex, query_param};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let ok = |body: serde_json::Value| ResponseTemplate::new(200).set_body_json(body);
+    let tag =
+        format!("azapptoolkit:grantExpiry:v1|{MICROSOFT_GRAPH_APP_ID}|{GRAPH_MAIL_READ}|{date}");
+    Mock::given(method("GET"))
+        .and(path(format!("/v1.0/servicePrincipals/{sp_id}")))
+        .respond_with(ok(serde_json::json!({
+            "id": sp_id, "appId": app_id, "displayName": "App", "tags": ["HideApp", tag]
+        })))
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/servicePrincipals"))
+        .and(query_param(
+            "$filter",
+            format!("appId eq '{MICROSOFT_GRAPH_APP_ID}'"),
+        ))
+        .respond_with(ok(serde_json::json!({ "value": [{
+            "id": "graph-sp", "appId": MICROSOFT_GRAPH_APP_ID,
+            "appRoles": [{ "id": GRAPH_MAIL_READ, "value": "Mail.Read" }]
+        }] })))
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/v1.0/servicePrincipals/{sp_id}/appRoleAssignments"
+        )))
+        .respond_with(ok(serde_json::json!({ "value": [{
+            "id": "a-mail", "principalId": sp_id, "resourceId": "graph-sp",
+            "appRoleId": GRAPH_MAIL_READ
+        }] })))
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path_regex("/appRoleAssignments/a-mail$"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/v1.0/servicePrincipals/{sp_id}")))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(server)
+        .await;
+}
+
+/// The bodies of the service principal writes `server` got.
+async fn sp_patches(server: &wiremock::MockServer) -> Vec<serde_json::Value> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method == wiremock::http::Method::PATCH)
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect()
+}
+
+/// A scoped grant ends the expiry of the org-wide grant it strips, passed or
+/// not, and says the scoped access has no date and where to remove it.
+#[tokio::test]
+async fn a_scoped_grant_ends_the_expiry_of_the_grant_it_strips() {
+    for date in ["2020-01-01", "2099-01-01"] {
+        let (server, state, exo) = mi_scope_tenant(None, role_assigned()).await;
+        mount_expiring_mail_read(&server, MI, MI_APP, date).await;
+
+        let out = scope_mi(&state, &exo, MI_APP)
+            .await
+            .expect("the grant runs");
+
+        assert_eq!(out.removed_entra_grants, ["Mail.Read"]);
+        assert_eq!(
+            sp_patches(&server).await,
+            [serde_json::json!({ "tags": ["HideApp"] })]
+        );
+        assert_eq!(
+            out.warnings,
+            [format!(
+                "Mail.Read was set to expire on {date}. The limited mailbox access doesn't carry \
+                 that date and can't be given one: if the app's access should end then, remove \
+                 it under Exchange scoping on the Permissions tab."
+            )]
+        );
+        assert!(out.limited_as_asked(), "only a date ended");
+    }
 }
 
 /// A scoped role Exchange refuses keeps its org-wide grant: nothing is
@@ -2050,7 +2153,7 @@ const UPPER_APP: &str = "71487ACD-EC93-476D-BD0E-6C8B31831053";
 /// resolves, it holds no grants, the policy group is `CN=Src`.
 async fn migration_mocks() -> (
     wiremock::MockServer,
-    GraphClient,
+    AppState,
     wiremock::MockServer,
     ExchangeClient,
 ) {
@@ -2069,7 +2172,7 @@ async fn migration_mocks() -> (
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [] })))
         .mount(&graph_server)
         .await;
-    let graph = crate::commands::test_support::mock_graph(&graph_server);
+    let state = AppState::for_test("t1", &graph_server.uri());
 
     let (exo_server, exo) = exo_for_consolidation(&[]).await;
     Mock::given(method("POST"))
@@ -2079,7 +2182,7 @@ async fn migration_mocks() -> (
         })))
         .mount(&exo_server)
         .await;
-    (graph_server, graph, exo_server, exo)
+    (graph_server, state, exo_server, exo)
 }
 
 fn policy() -> ExoApplicationAccessPolicy {
@@ -2097,11 +2200,12 @@ fn policy() -> ExoApplicationAccessPolicy {
 /// with every other path (and with the scope a previous run created).
 #[tokio::test]
 async fn migrate_one_names_scope_and_group_from_the_lowercased_app_id() {
-    let (_g, graph, exo_server, exo) = migration_mocks().await;
+    let (_g, state, exo_server, exo) = migration_mocks().await;
     let defaults = TenantDefaults::default();
     let cancel = crate::state::CancelFlag::new().claim();
     let ctx = MigrationContext {
-        graph: &graph,
+        state: &state,
+        tenant_id: "t1",
         exo: &exo,
         resources: &[],
         scope_override: None,
@@ -2130,13 +2234,14 @@ async fn migrate_one_names_scope_and_group_from_the_lowercased_app_id() {
 /// grant or policy write, reports it `partial`, and marks the run stopped.
 #[tokio::test]
 async fn a_cancel_during_the_copy_stops_the_app_before_any_scope_write() {
-    let (graph_server, graph, exo_server, exo) = migration_mocks().await;
+    let (graph_server, state, exo_server, exo) = migration_mocks().await;
     let defaults = TenantDefaults::default();
     let flag = crate::state::CancelFlag::new();
     let cancel = flag.claim();
     flag.cancel();
     let ctx = MigrationContext {
-        graph: &graph,
+        state: &state,
+        tenant_id: "t1",
         exo: &exo,
         resources: &[],
         scope_override: None,
@@ -2449,7 +2554,7 @@ async fn retired_groups_are_named_in_one_pass_and_match_each_app_s_own_check() {
 async fn a_whole_tenant_run_reads_the_reference_authorities_once() {
     use wiremock::matchers::{body_string_contains, method};
     use wiremock::{Mock, ResponseTemplate};
-    let (_g, graph, exo_server, exo) = migration_mocks().await;
+    let (_g, state, exo_server, exo) = migration_mocks().await;
     // Each app's managed group already holds the source's two mailboxes, so
     // every consolidation verifies; the scope and the SP pointer are new.
     Mock::given(method("POST"))
@@ -2475,7 +2580,8 @@ async fn a_whole_tenant_run_reads_the_reference_authorities_once() {
     let defaults = TenantDefaults::default();
     let cancel = crate::state::CancelFlag::new().claim();
     let ctx = MigrationContext {
-        graph: &graph,
+        state: &state,
+        tenant_id: "t1",
         exo: &exo,
         resources: &[],
         scope_override: None,
@@ -2531,6 +2637,78 @@ async fn a_whole_tenant_run_reads_the_reference_authorities_once() {
     }
 }
 
+/// Migrating a legacy policy strips the org-wide grant too, so its expiry ends
+/// with it and the result names the date.
+#[tokio::test]
+async fn a_migration_ends_the_expiry_of_the_grant_it_strips() {
+    use wiremock::matchers::{body_string_contains, method};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let (graph_server, state, exo_server, exo) = migration_mocks().await;
+    mount_expiring_mail_read(
+        &graph_server,
+        "sp-1",
+        &UPPER_APP.to_ascii_lowercase(),
+        "2020-01-01",
+    )
+    .await;
+    for (cmdlet, object) in [
+        (
+            "New-ServicePrincipal",
+            serde_json::json!({ "ObjectId": "sp-1" }),
+        ),
+        (
+            "New-ManagementScope",
+            serde_json::json!({ "Name": "app_scope" }),
+        ),
+        (
+            "New-ManagementRoleAssignment",
+            serde_json::json!({ "Role": "Application Mail.Read" }),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(body_string_contains(cmdlet))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [object] })),
+            )
+            .mount(&exo_server)
+            .await;
+    }
+    let resources = [ResourceRoles {
+        app_id: MICROSOFT_GRAPH_APP_ID,
+        sp_object_id: "graph-sp".into(),
+        role_value_by_id: HashMap::from([(GRAPH_MAIL_READ.to_string(), "Mail.Read".to_string())]),
+    }];
+    let defaults = TenantDefaults::default();
+    let cancel = crate::state::CancelFlag::new().claim();
+    let ctx = MigrationContext {
+        state: &state,
+        tenant_id: "t1",
+        exo: &exo,
+        resources: &resources,
+        scope_override: None,
+        tenant_defaults: &defaults,
+        dry_run: false,
+        cancel: &cancel,
+    };
+
+    let out = migrate_one(ctx, UPPER_APP, &[policy()]).await.unwrap();
+
+    assert_eq!(out.item.removed_entra_grants, ["Mail.Read"]);
+    assert_eq!(
+        sp_patches(&graph_server).await,
+        [serde_json::json!({ "tags": ["HideApp"] })]
+    );
+    assert!(
+        out.item
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("Mail.Read was set to expire on 2020-01-01.")),
+        "{:?}",
+        out.item.warnings
+    );
+}
+
 /// A migration targets everything the app holds, so a blanket
 /// `full_access_as_app` whose scoped role was refused stays, and with it the
 /// legacy policy that still confines it: the app is reported partly migrated,
@@ -2540,7 +2718,7 @@ async fn a_migration_that_leaves_a_blanket_grant_keeps_the_policy() {
     use wiremock::matchers::{body_string_contains, method, path, path_regex};
     use wiremock::{Mock, ResponseTemplate};
 
-    let (graph_server, graph, exo_server, exo) = migration_mocks().await;
+    let (graph_server, state, exo_server, exo) = migration_mocks().await;
     Mock::given(method("GET"))
         .and(path("/v1.0/servicePrincipals/sp-1/appRoleAssignments"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [
@@ -2608,7 +2786,8 @@ async fn a_migration_that_leaves_a_blanket_grant_keeps_the_policy() {
     let defaults = TenantDefaults::default();
     let cancel = crate::state::CancelFlag::new().claim();
     let ctx = MigrationContext {
-        graph: &graph,
+        state: &state,
+        tenant_id: "t1",
         exo: &exo,
         resources: &resources,
         scope_override: None,

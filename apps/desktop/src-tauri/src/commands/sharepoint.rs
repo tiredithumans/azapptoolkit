@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use jiff::civil::Date;
 use tauri::{AppHandle, State};
 
 use azapptoolkit_core::cache::{Cache, CacheKind};
@@ -29,8 +30,8 @@ use crate::commands::dispatch::{SessionDead, dispatch_capped};
 use crate::commands::export::{coverage_comment_block, coverage_json, csv_field};
 use crate::commands::graph_err::forbidden_remediation;
 use crate::commands::graph_roles::{
-    ResourceRoles, graph_resource_roles, graph_role_id, graph_role_index, holds_unidentified_grant,
-    resolve_grant, resource_roles, strip_app_role_grants,
+    OrgwideGrant, ResourceRoles, Stripped, graph_resource_roles, graph_role_id, graph_role_index,
+    holds_unidentified_grant, resolve_grant, resource_roles, strip_app_role_grants,
 };
 use crate::commands::permissions::{declare_resource_access, grant_failure_message};
 use crate::commands::progress::emit_progress;
@@ -248,6 +249,16 @@ fn orgwide_sites_value(
         .get(&a.app_role_id)
         .filter(|value| is_sharepoint_orgwide(value))
         .cloned()
+}
+
+/// What a stripped `Sites.*` grant's expiry date leaves to say: the grant that
+/// replaced it can carry a date of its own, set where every other one is.
+fn sites_date_lost(value: &str, date: Date) -> String {
+    format!(
+        "{value} was set to expire on {date}. The limited access doesn't carry that date: if the \
+         app's access should end then, set the date on {SP_SITES_SELECTED} with Expiry… on the \
+         Permissions tab."
+    )
 }
 
 /// The org-wide SharePoint reach `existing` still carries once the conversion
@@ -553,8 +564,8 @@ pub async fn convert_site_access_to_selected(
     // The per-site grants ride the SharePoint scope, pre-acquired here.
     let client = sharepoint_client_checked(&state, &tenant_id).await?;
     convert_site_access_core(
+        &state,
         &client,
-        &state.cache,
         &GraphRolePrincipal {
             tenant_id: &tenant_id,
             object_id: object_id.as_deref(),
@@ -583,8 +594,8 @@ struct SiteConversion<'a> {
     remove_orgwide: bool,
 }
 
-/// The body of [`convert_site_access_to_selected`], over a client and a cache
-/// rather than `State`, so the orchestration is testable against a mock Graph
+/// The body of [`convert_site_access_to_selected`], over the client it checked
+/// and `&AppState` rather than `State`, so the orchestration is testable against a mock Graph
 /// (`tauri::test` is deliberately not enabled; see `progress.rs`).
 ///
 /// Every read the conversion decides on comes first, so a failed read aborts
@@ -592,8 +603,8 @@ struct SiteConversion<'a> {
 /// (held as a `Result` — only the final report reads it, and "unreadable" must
 /// never read as "holds nothing there"), and the principal's assignments.
 async fn convert_site_access_core(
+    state: &AppState,
     client: &azapptoolkit_graph::GraphClient,
-    cache: &Cache,
     principal: &GraphRolePrincipal<'_>,
     conversion: SiteConversion<'_>,
 ) -> Result<SiteScopeResult, UiError> {
@@ -603,6 +614,7 @@ async fn convert_site_access_core(
         role,
         remove_orgwide,
     } = conversion;
+    let cache = &state.cache;
     let graph = graph_resource_roles(client).await?;
     let online = resource_roles(client, OFFICE365_SHAREPOINT_ONLINE_APP_ID).await;
 
@@ -671,13 +683,25 @@ async fn convert_site_access_core(
 
     // 3. Strip Microsoft Graph's org-wide Sites.* grants — but only if some
     //    site access actually landed.
-    let mut removed_orgwide_grants = Vec::new();
+    let mut stripped = Stripped {
+        removed: Vec::new(),
+        expiries_ended: 0,
+    };
     if should_remove_orgwide(remove_orgwide, !sites_granted.is_empty()) {
-        removed_orgwide_grants = strip_app_role_grants(
-            client,
+        stripped = strip_app_role_grants(
+            state,
+            principal.tenant_id,
             principal.sp_object_id,
             &existing,
-            |a| orgwide_sites_value(&graph.sp_object_id, &graph.role_value_by_id, a),
+            |a| {
+                orgwide_sites_value(&graph.sp_object_id, &graph.role_value_by_id, a).map(|value| {
+                    OrgwideGrant {
+                        value,
+                        resource_app_id: MICROSOFT_GRAPH_APP_ID.to_string(),
+                    }
+                })
+            },
+            sites_date_lost,
             &mut warnings,
         )
         .await;
@@ -697,7 +721,7 @@ async fn convert_site_access_core(
         Err(err) => (None, Some(err)),
     };
     let resources: Vec<ResourceRoles> = std::iter::once(graph).chain(online).collect();
-    let held = residual_orgwide_reach(&resources, &existing, &removed_orgwide_grants);
+    let held = residual_orgwide_reach(&resources, &existing, &stripped.removed);
     warnings.extend(orgwide_reach_warning(&held, remove_orgwide));
     if let Some(err) = online_unreadable
         && holds_unidentified_grant(&resources, &existing)
@@ -725,8 +749,9 @@ async fn convert_site_access_core(
         granted_role_added,
         declared_permission,
         sites_granted,
-        removed_orgwide_grants,
+        removed_orgwide_grants: stripped.removed,
         warnings,
+        expiries_ended: stripped.expiries_ended,
     })
 }
 
@@ -2599,15 +2624,15 @@ mod tests {
     /// registration, so nothing is declared) against `server`.
     async fn convert(
         server: &wiremock::MockServer,
-        cache: &Cache,
+        state: &AppState,
         urls: &[&str],
     ) -> SiteScopeResult {
         let client = crate::commands::test_support::mock_graph(server)
             .with_sharepoint_token(azapptoolkit_core::token::StaticTokenProvider::new("sp"));
         let site_urls: Vec<String> = urls.iter().map(|u| u.to_string()).collect();
         convert_site_access_core(
+            state,
             &client,
-            cache,
             &GraphRolePrincipal {
                 tenant_id: "t1",
                 object_id: None,
@@ -2661,7 +2686,8 @@ mod tests {
             .expect(0)
             .mount(&server)
             .await;
-        let cache = Cache::new();
+        let state = AppState::for_test("t1", &server.uri());
+        let cache = &state.cache;
         let sweep = std::sync::Arc::new(SiteSweepResult {
             tenant_id: "t1".into(),
             total_sites: 1,
@@ -2673,7 +2699,7 @@ mod tests {
         });
         cache.put_typed(CacheKind::Audit, sweep_cache_key("t1"), sweep);
 
-        let out = convert(&server, &cache, &[FINANCE]).await;
+        let out = convert(&server, &state, &[FINANCE]).await;
 
         assert!(out.granted_role_added);
         assert_eq!(out.sites_granted.len(), 1);
@@ -2715,6 +2741,82 @@ mod tests {
         );
     }
 
+    /// The stripped grant's expiry ends with it, passed or not, and the result
+    /// says where to date the access that replaced it.
+    #[tokio::test]
+    async fn a_conversion_ends_the_expiry_of_the_grant_it_strips() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        const SITES_READ: &str = "332a536c-c7ef-4017-ab91-336970924f0d";
+        for date in ["2020-01-01", "2099-01-01"] {
+            let server = MockServer::start().await;
+            let tag =
+                format!("azapptoolkit:grantExpiry:v1|{MICROSOFT_GRAPH_APP_ID}|{SITES_READ}|{date}");
+            // Ahead of `conversion_tenant`'s copies: the same role under a real
+            // id, and the tagged service principal.
+            Mock::given(method("GET"))
+                .and(path("/v1.0/servicePrincipals"))
+                .and(query_param(
+                    "$filter",
+                    format!("appId eq '{MICROSOFT_GRAPH_APP_ID}'"),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "value": [{"id": "graph-sp", "appId": MICROSOFT_GRAPH_APP_ID, "appRoles": [
+                        {"id": "r-sel", "value": "Sites.Selected"},
+                        {"id": SITES_READ, "value": "Sites.Read.All"}
+                    ]}]
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v1.0/servicePrincipals/sp1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "sp1", "appId": "app-1", "displayName": "App", "tags": ["HideApp", tag]
+                })))
+                .mount(&server)
+                .await;
+            conversion_tenant(
+                &server,
+                spo_resource(),
+                serde_json::json!([assignment("a-read", "graph-sp", SITES_READ)]),
+                site_granted(),
+            )
+            .await;
+            Mock::given(method("DELETE"))
+                .and(path(
+                    "/v1.0/servicePrincipals/sp1/appRoleAssignments/a-read",
+                ))
+                .respond_with(ResponseTemplate::new(204))
+                .mount(&server)
+                .await;
+            Mock::given(method("PATCH"))
+                .and(path("/v1.0/servicePrincipals/sp1"))
+                .and(wiremock::matchers::body_json(
+                    serde_json::json!({ "tags": ["HideApp"] }),
+                ))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let state = AppState::for_test("t1", &server.uri());
+            let out = convert(&server, &state, &[FINANCE]).await;
+
+            assert_eq!(out.removed_orgwide_grants, ["Sites.Read.All"]);
+            assert_eq!(
+                out.warnings,
+                [format!(
+                    "Sites.Read.All was set to expire on {date}. The limited access doesn't carry \
+                     that date: if the app's access should end then, set the date on \
+                     Sites.Selected with Expiry… on the Permissions tab."
+                )]
+            );
+            assert!(out.limited_as_asked(), "only a date ended");
+            server.verify().await;
+        }
+    }
+
     /// Every site grant refused → the org-wide grant stays, and the result
     /// says the app still reaches every site rather than reading as scoped.
     #[tokio::test]
@@ -2736,9 +2838,15 @@ mod tests {
             .mount(&server)
             .await;
 
-        let out = convert(&server, &Cache::new(), &[FINANCE]).await;
+        let out = convert(
+            &server,
+            &AppState::for_test("t1", &server.uri()),
+            &[FINANCE],
+        )
+        .await;
 
         assert!(out.sites_granted.is_empty());
+        assert!(!out.limited_as_asked());
         assert!(out.removed_orgwide_grants.is_empty());
         let all = out.warnings.join("\n");
         assert!(all.contains("failed to grant access to"), "{all}");
@@ -2790,7 +2898,7 @@ mod tests {
 
         let out = convert(
             &server,
-            &Cache::new(),
+            &AppState::for_test("t1", &server.uri()),
             &[
                 FINANCE,
                 "https://contoso.sharepoint.com/sites/finance/",
@@ -2832,7 +2940,12 @@ mod tests {
             .mount(&server)
             .await;
 
-        let out = convert(&server, &Cache::new(), &[FINANCE]).await;
+        let out = convert(
+            &server,
+            &AppState::for_test("t1", &server.uri()),
+            &[FINANCE],
+        )
+        .await;
 
         assert_eq!(
             out.removed_orgwide_grants,

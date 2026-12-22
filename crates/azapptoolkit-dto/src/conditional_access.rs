@@ -26,6 +26,11 @@ pub struct ConditionalAccessPolicyDto {
     /// to this app's service principal (or workload identities generally) —
     /// the table labels those rows "workload-identity clients".
     pub workload_clients: bool,
+    /// The reason states a match outright (`all`, `appId`, `sp`,
+    /// `allWorkload`), but an attribute filter, never evaluable here, may leave
+    /// this app out. Never set beside a code that already says "may apply".
+    #[serde(default)]
+    pub filter_may_exempt: bool,
     /// Built-in grant controls (e.g. `mfa`, `compliantDevice`, `block`).
     pub grant_controls: Vec<String>,
     /// How the controls combine: `AND` / `OR`.
@@ -113,6 +118,7 @@ mod tests {
             state: "enabled".into(),
             applies_reason: "appId".into(),
             workload_clients: false,
+            filter_may_exempt: true,
             grant_controls: vec!["mfa".into(), "compliantDevice".into()],
             grant_operator: Some("AND".into()),
         };
@@ -121,6 +127,7 @@ mod tests {
             "displayName",
             "appliesReason",
             "workloadClients",
+            "filterMayExempt",
             "grantControls",
             "grantOperator",
         ] {
@@ -130,6 +137,7 @@ mod tests {
         assert_eq!(back.display_name, "Require MFA");
         assert_eq!(back.applies_reason, "appId");
         assert!(!back.workload_clients);
+        assert!(back.filter_may_exempt);
         assert_eq!(back.grant_controls.len(), 2);
         assert_eq!(back.grant_operator.as_deref(), Some("AND"));
     }
