@@ -25,7 +25,8 @@ it is disposed but keep the session-level effects (toasts, re-auth prompts, a se
 selection), call callbacks with `try_run`, and read signals with their `try_` twins (a plain
 `get`/`get_untracked`/`with` panics once the signal is disposed; `.set` is a silent no-op).
 `CommandState::land` does this for every `use_command` runner (an `on_err` whose view is gone goes
-to the session's sink); the bulk bar's `Landing` does it for its runs. Hand-spawned tasks use
+to the session's sink; an `on_ok` is dropped, so a reply that carries a one-time value goes through
+`hooks::one_time` instead, see "One-time values"); the bulk bar's `Landing` does it for its runs. Hand-spawned tasks use
 `.try_run(` and `try_get_untracked` after an await, both pinned by
 `web-rs/tests/post_await_callbacks.rs` (textually, so an `is_disposed()` return does not excuse a
 plain read after it). The same file holds `UNGATED_TOAST_CEILING`, the number of hand-spawned tasks
@@ -458,17 +459,61 @@ does: a tab with unsaved edits that did not ask for the reload is kept (its reac
 the new detail); the tab on screen is otherwise rebuilt in place; every other mounted tab is
 dropped and mounts fresh when next opened, as before. Each tab's `on_changed` is
 `reload_from(tab)` (`Reload::From`); the header's Refresh is `Reload::DiscardAll`, so with a
-dirty tab it asks "Discard unsaved changes and refresh?" first, and its icon spins while the
-reload runs (the pane no longer blanks to show it). Every operator close — a dock chip's ×, "Close all", Cmd/Ctrl-W — goes through
+tab holding unsaved edits it asks "Discard unsaved changes and refresh?" first, and its icon spins
+while the reload runs (the pane no longer blanks to show it). Every operator close — a dock chip's ×, "Close all", Cmd/Ctrl-W — goes through
 `Session::request_close_item` / `request_close_all_items`, which park a dirty close on
-`Session.pending_close` for the one "Discard unsaved changes?" dialog in `shell.rs`. `close_item`
-stays unconditional for callers whose edits are moot (the entity was deleted). The dock cap evicts
-the least recently focused item *without* unsaved edits. The update dialog warns before
-"Update & restart" when anything is unsaved.
+`Session.pending_close` for one of two dialogs in `shell.rs`: "Discard unsaved changes?", or "Close
+and lose this secret?" when the close would lose a one-time value (below). `close_item` stays
+unconditional for callers whose edits are moot (the entity was deleted). The dock cap evicts the
+least recently focused item *without* unsaved edits. The update dialog warns before "Update &
+restart" when anything is unsaved.
 
 Escape hides the workspace through `use_escape_outside_entry`: it stands down when the key was
 typed into a text field, when a `role="menu"` is open, or when a nearer handler prevented the
 event — so leaving the global search or a picker with Escape no longer hides the pane.
+
+### One-time values
+
+A client secret's text and a generated certificate's private key exist only in the reply to the
+call that created them. Whatever disposes the view waiting for that reply, or showing it, leaves a
+live credential nobody can use. The Credentials tab used to hold both in plain local signals with
+no marker, so a detail reload already in flight when the operator pressed Create rebuilt the tab
+and took the value with it, and a reply that landed after its view closed was dropped without a
+word (`CommandState::land` is silent on a success by design).
+
+Every such call now goes through `hooks::one_time::use_one_time_value` and its `mint`, which holds
+the view from the start of the call until the operator dismisses the value:
+
+- **In a detail pane** the tab reports `Unsaved::OneTimeValue`, the costlier of the two things a tab
+  can lose. `PaneTabs::land` keeps such a tab whoever asked for the reload, `Reload::DiscardAll`
+  and the tab's own `Reload::From` included: a request can predate the hold. So Refresh does not
+  ask about it (`PaneTabs::any_edits`). Closing the item asks "Close and lose this secret?" in
+  place of "Discard unsaved changes?", and the dock cap evicts a pane with mere edits before one
+  that holds a value.
+- **In a shell dialog** (the SSO wizard's client secret) the hold also joins that dialog's own
+  `HostHolds`, a context `shell::tool_dialog` provides. The shell mounts a dialog only under its
+  own page, and a toast's "View" sits above the dialog and changes page, so a dialog left while it
+  holds a value itself stays up until it is closed. It must go by its own set: judged by every hold
+  in the app, a secret created in a pane would put an unrelated dialog, left open on another page,
+  on top of it. The wizard's "Open application" closes it, so with the secret on screen it asks the
+  same question as closing an item (`LoseSecretDialog`); Done is the operator saying the value is
+  saved.
+- **For the whole app** every hold joins `TenantScopedUi::one_time_holds`, which the update dialog
+  warns on and Sign Out asks about: a pane parked in the dock behind another page still holds its
+  value.
+- **A reply that lands after its view is gone anyway**, on the same tenant, raises a sticky toast
+  naming the app and the credential to remove. Its words (`Minted`) are fixed before the call from
+  what the operator typed, so the value cannot reach it. After a tenant switch or a sign-out
+  nothing lands, as for every command.
+
+The value stays in the view's own signal: never in a toast, a log, the `Session` or the parked
+workspace. `web-rs/tests/one_time_values.rs` derives which bindings return one from the
+`<redacted>` `Debug` impls in the shared crates and fails on a call outside `mint`, or on a new one
+that does not say why nothing is lost. The exemptions it names: `kv_get_secret` (the vault keeps the
+value), `create_application` (no view asks it for a secret), `get_sso_config` (reads an existing
+app) and `restore_tenant`, whose card is kept alive across pages and guards itself through
+`dr_unsaved_secrets` (backup-and-restore.md). A Key Vault rotation shows no value, and the vault
+holds the new one. Behaviour: `tests/gui/one_time_values.rs`.
 
 ## Tenant-scoped UI state: `TenantScopedUi`
 
@@ -487,9 +532,10 @@ footgun, with the reset enforced **by structure, not vigilance**:
   `audit_severity`, the Findings pane's `audit_expanded_group`); the two lists' creation-date
   ranges (`apps_created_*` / `enterprise_created_*`); both bulk selections
   (`selected_app_ids`, `selected_audit_ids`); the pending deep-link tabs; the shell dialog
-  flags (`cache_open` / `create_open` / `sso_wizard_open`); and `dr_unsaved_secrets`, which the
-  DR view's `RestoreCard` keeps set while a restore runs or its report holds unsaved secret values,
-  so the shell's Sign Out confirms first (see backup-and-restore.md).
+  flags (`cache_open` / `create_open` / `sso_wizard_open`); and the two the shell's Sign Out
+  confirms on, because it would discard one-time values: `dr_unsaved_secrets`, which the DR view's
+  `RestoreCard` keeps set while a restore runs or its report holds unsaved secret values (see
+  backup-and-restore.md), and `one_time_holds` (see "One-time values").
 - **Who seeds it** — Global Search seeds the list search; the Home dashboard's clickable metrics
   seed the facet via `open_enterprise_with_facet` / `open_managed_identities_with_facet` /
   `open_posture_with_facet` / `open_credentials_with_facet` before navigating.

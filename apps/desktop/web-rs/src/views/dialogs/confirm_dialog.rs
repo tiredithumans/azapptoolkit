@@ -105,3 +105,29 @@ pub fn ConfirmDialog(
         </ModalShell>
     }
 }
+
+/// The one question asked before a view that holds a one-time value
+/// (`hooks::one_time`) is closed: by the shell for an open item, and by the SSO
+/// wizard before it leaves for the app it created.
+#[component]
+pub fn LoseSecretDialog(
+    #[prop(into)] open: Signal<bool>,
+    /// The app (or "All open items") the value belongs to.
+    #[prop(into)]
+    subject: Signal<String>,
+    #[prop(into)] on_confirm: Callback<()>,
+    #[prop(into)] on_close: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <ConfirmDialog
+            open=open
+            title="Close and lose this secret?"
+            body="A secret or private key that can be shown only once is on screen here, or is still being created. Closing loses it for good, and the credential stays active on the app until you remove it."
+            subject=subject
+            confirm_label="Close and lose it"
+            cancel_label="Keep open"
+            on_confirm=on_confirm
+            on_close=on_close
+        />
+    }
+}

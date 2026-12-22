@@ -11,6 +11,9 @@
 //! (`views::application_detail_pane`), and this type decides, per tab, what the
 //! fresh data does:
 //!
+//! - a tab holding a **one-time value** — a secret or private key on screen, or
+//!   still being created — is kept, whoever asked for the reload: nothing can
+//!   show that value again;
 //! - a tab with **unsaved edits** that did not ask for the reload is kept as it
 //!   is (its reactive reads follow the new detail; its form is untouched);
 //! - the tab **on screen** is otherwise rebuilt in place, as before;
@@ -18,31 +21,38 @@
 //!   old pane did the same, so a reload re-runs one tab's reads, not ten.
 //!
 //! "Unsaved edits" is whatever the tab reports through
-//! [`use_unsaved_marker`](crate::hooks::use_unsaved_marker), which finds its tab
-//! through the [`TabKey`] / [`PaneDirtyTabs`] contexts each slot provides.
+//! [`use_unsaved_marker`](crate::hooks::use_unsaved_marker), and a one-time value
+//! is what [`use_one_time_value`](crate::hooks::one_time::use_one_time_value)
+//! holds; both find their tab through the [`TabKey`] / [`PaneDirtyTabs`]
+//! contexts each slot provides.
 
 use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::state::Unsaved;
+
 /// The tab a component is mounted in — provided by [`PaneTabs::slot`].
 #[derive(Debug, Clone, Copy)]
 pub struct TabKey(pub &'static str);
 
-/// The pane's `(tab, marker)` set of unsaved-edit reports — provided by
-/// [`PaneTabs::slot`], written by `use_unsaved_marker`.
+/// What each `(tab, marker)` of the pane would lose — provided by
+/// [`PaneTabs::slot`], written by `use_unsaved_marker` and
+/// `one_time::use_one_time_value`.
 #[derive(Debug, Clone, Copy)]
-pub struct PaneDirtyTabs(pub RwSignal<HashSet<(&'static str, u64)>>);
+pub struct PaneDirtyTabs(pub RwSignal<HashMap<(&'static str, u64), Unsaved>>);
 
-/// What a reload should do to tabs that hold unsaved edits.
+/// What a reload should do to tabs that hold unsaved edits. Neither kind
+/// rebuilds a tab holding a one-time value: a request can predate it, made
+/// before the operator pressed Create and landing after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reload {
     /// A tab's own mutation asked for it: that tab is rebuilt, other tabs keep
     /// their unsaved edits.
     From(&'static str),
     /// The operator chose to discard (a confirmed Refresh, a different object):
-    /// every tab is rebuilt.
+    /// every tab's edits go.
     DiscardAll,
 }
 
@@ -53,7 +63,7 @@ pub struct PaneTabs {
     /// Insert-only latch of mounted tabs — a tab mounts on first visit and then
     /// stays in the DOM, hidden, so its reads and UI state survive a switch.
     visited: RwSignal<HashSet<String>>,
-    dirty: RwSignal<HashSet<(&'static str, u64)>>,
+    dirty: RwSignal<HashMap<(&'static str, u64), Unsaved>>,
     /// One counter per tab; bumping it rebuilds that tab's body in place.
     generations: StoredValue<HashMap<&'static str, RwSignal<u32>>>,
     /// Reload requests not yet landed (see [`Self::request`]).
@@ -79,14 +89,16 @@ impl PaneTabs {
                 set.insert(tab);
             });
         });
-        let dirty: RwSignal<HashSet<(&'static str, u64)>> = RwSignal::new(HashSet::new());
+        let dirty: RwSignal<HashMap<(&'static str, u64), Unsaved>> = RwSignal::new(HashMap::new());
         // The open item is dirty while any tab is: one report for the pane, so
         // closing its chip (or Cmd/Ctrl-W, or the dock cap) asks first. A no-op
         // for a pane mounted on its own, as the GUI tests do.
         if let Some(crate::hooks::OpenItemId(id)) = use_context::<crate::hooks::OpenItemId>() {
             let session = crate::state::use_session();
-            Effect::new(move |_| session.set_item_dirty(id, dirty.with(|d| !d.is_empty())));
-            on_cleanup(move || session.set_item_dirty(id, false));
+            Effect::new(move |_| {
+                session.set_item_unsaved(id, dirty.with(|d| d.values().max().copied()));
+            });
+            on_cleanup(move || session.set_item_unsaved(id, None));
         }
         Self {
             active,
@@ -101,14 +113,21 @@ impl PaneTabs {
         }
     }
 
-    /// Whether any tab reports unsaved edits (tracked).
-    pub fn any_dirty(&self) -> bool {
-        self.dirty.with(|d| !d.is_empty())
+    /// Whether any tab reports unsaved edits (tracked) — what a Refresh would
+    /// discard. A one-time value is not counted: no reload discards it.
+    pub fn any_edits(&self) -> bool {
+        self.dirty
+            .with(|d| d.values().any(|held| *held == Unsaved::Edits))
     }
 
-    fn is_dirty_untracked(&self, tab: &str) -> bool {
-        self.dirty
-            .with_untracked(|d| d.iter().any(|(t, _)| *t == tab))
+    /// The costliest thing `tab` would lose, if anything.
+    fn unsaved_untracked(&self, tab: &str) -> Option<Unsaved> {
+        self.dirty.with_untracked(|d| {
+            d.iter()
+                .filter(|((t, _), _)| *t == tab)
+                .map(|(_, held)| *held)
+                .max()
+        })
     }
 
     /// Record a reload request. The caller then triggers its fetch; the request
@@ -130,8 +149,10 @@ impl PaneTabs {
         let pending = self.pending.get_value();
         self.pending.set_value(Pending::default());
         let active = self.active.get_untracked();
-        let keep = |tab: &str| {
-            !pending.discard_all && !pending.from.contains(tab) && self.is_dirty_untracked(tab)
+        let keep = |tab: &str| match self.unsaved_untracked(tab) {
+            Some(Unsaved::OneTimeValue) => true,
+            Some(Unsaved::Edits) => !pending.discard_all && !pending.from.contains(tab),
+            None => false,
         };
         let disposing: Vec<String> = self
             .visited

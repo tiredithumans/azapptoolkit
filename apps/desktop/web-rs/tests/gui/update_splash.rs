@@ -98,3 +98,18 @@ async fn a_failed_install_points_at_the_manual_install_without_a_tampering_warni
     assert!(!ts::body_contains("altered or corrupted"));
     assert!(!ts::button_labelled_enabled("Update & restart"));
 }
+
+/// The SSO wizard's client secret is on screen in no open item, so the warning
+/// has to look at the one-time holds too: the restart would take it.
+#[wasm_bindgen_test]
+async fn the_restart_warning_counts_a_one_time_secret_on_screen() {
+    ts::reset();
+    let m = mount_splash();
+    ts::wait_for(|| ts::has_button_labelled("Update & restart")).await;
+    assert!(!ts::body_contains("Updating restarts the app."));
+
+    m.session.tenant_ui.one_time_holds.update(|h| {
+        h.insert(1);
+    });
+    ts::wait_for(|| ts::body_contains("Updating restarts the app.")).await;
+}

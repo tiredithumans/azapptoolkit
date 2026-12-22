@@ -8,7 +8,7 @@ use leptos::prelude::*;
 
 use crate::components::icon::{Icon, IconName};
 use crate::components::type_chip::{AppKind, TypeChip};
-use crate::state::{OpenItem, OpenItemKind, Session, use_session};
+use crate::state::{OpenItem, OpenItemKind, Session, Unsaved, use_session};
 
 #[component]
 pub fn OpenItemsDock() -> impl IntoView {
@@ -111,12 +111,25 @@ fn dock_chip(session: Session, item: OpenItem) -> impl IntoView {
             >
                 <TypeChip kind=app_kind compact=true />
                 <span class="open-dock__chip-label">{label}</span>
-                <Show when=move || session.dirty_items.with(|d| d.contains(&id))>
-                    <span class="open-dock__chip-unsaved" title="Unsaved changes">
-                        <span aria-hidden="true">"●"</span>
-                        <span class="visually-hidden">" (unsaved changes)"</span>
-                    </span>
-                </Show>
+                {move || {
+                    let (title, spoken) = match session
+                        .dirty_items
+                        .with(|d| d.get(&id).copied())?
+                    {
+                        Unsaved::Edits => ("Unsaved changes", " (unsaved changes)"),
+                        Unsaved::OneTimeValue => {
+                            ("One-time secret not saved", " (one-time secret not saved)")
+                        }
+                    };
+                    Some(
+                        view! {
+                            <span class="open-dock__chip-unsaved" title=title>
+                                <span aria-hidden="true">"●"</span>
+                                <span class="visually-hidden">{spoken}</span>
+                            </span>
+                        },
+                    )
+                }}
             </button>
             <button
                 type="button"

@@ -57,21 +57,30 @@ mod store {
 /// Position of the least recently focused item — what the cap evicts. The one
 /// definition of that rule, shared by `open_item` and the restore clamp.
 fn lru_position(list: &[OpenItem]) -> Option<usize> {
-    lru_position_sparing(list, &HashSet::new())
+    lru_position_sparing(list, &HashMap::new())
 }
 
-/// [`lru_position`], passing over the items in `spare` (panes with unsaved
-/// edits) while any other item is left to evict. With every item spared it
-/// falls back to the plain rule, so the cap still holds.
-fn lru_position_sparing(list: &[OpenItem], spare: &HashSet<u64>) -> Option<usize> {
-    let oldest = |skip_spared: bool| {
-        list.iter()
-            .enumerate()
-            .filter(|(_, it)| !(skip_spared && spare.contains(&it.id)))
-            .min_by_key(|(_, it)| it.focused_at)
-            .map(|(pos, _)| pos)
-    };
-    oldest(true).or_else(|| oldest(false))
+/// [`lru_position`], passing over the items in `spare` (panes that would lose
+/// something) while any other item is left to evict, and one holding a one-time
+/// value while any with mere edits is. With every item spared alike it falls
+/// back to the plain rule, so the cap still holds.
+fn lru_position_sparing(list: &[OpenItem], spare: &HashMap<u64, Unsaved>) -> Option<usize> {
+    list.iter()
+        .enumerate()
+        // `None` (nothing to lose) sorts before any `Some`.
+        .min_by_key(|(_, it)| (spare.get(&it.id).copied(), it.focused_at))
+        .map(|(pos, _)| pos)
+}
+
+/// What closing an open item would lose, cheapest first: the derived order is
+/// what the dock cap and a pane with several reports go by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unsaved {
+    /// Edits the operator typed and has not saved.
+    Edits,
+    /// A one-time secret or private key, on screen or still being created
+    /// (`hooks::one_time`). Losing it leaves a live credential nobody can use.
+    OneTimeValue,
 }
 
 /// A close the operator asked for that would discard unsaved edits — held on
@@ -250,7 +259,7 @@ impl Session {
     /// once when its pane is clean, otherwise park the close on
     /// `pending_close` so the shell's dialog can ask before the edits go.
     pub fn request_close_item(&self, id: u64) {
-        if self.dirty_items.with_untracked(|d| d.contains(&id)) {
+        if self.dirty_items.with_untracked(|d| d.contains_key(&id)) {
             self.pending_close.set(Some(PendingClose::One(id)));
         } else {
             self.close_item(id);
@@ -277,23 +286,47 @@ impl Session {
         self.pending_close.set(None);
     }
 
-    /// Mark (or clear) `id` as holding unsaved edits. A no-op when nothing
-    /// changes, and for an id that is no longer open — a pane's cleanup can run
-    /// after its item was closed.
+    /// Mark (or clear) `id` as holding unsaved edits: [`Self::set_item_unsaved`]
+    /// for the common kind.
     pub fn set_item_dirty(&self, id: u64, dirty: bool) {
+        self.set_item_unsaved(id, dirty.then_some(Unsaved::Edits));
+    }
+
+    /// Record what closing `id` would lose (`None`: nothing). A no-op when
+    /// nothing changes, and for an id that is no longer open — a pane's cleanup
+    /// can run after its item was closed.
+    pub fn set_item_unsaved(&self, id: u64, unsaved: Option<Unsaved>) {
         let open = self
             .open_items
             .with_untracked(|l| l.iter().any(|it| it.id == id));
-        let want = dirty && open;
-        if self.dirty_items.with_untracked(|d| d.contains(&id)) != want {
+        let want = unsaved.filter(|_| open);
+        if self.dirty_items.with_untracked(|d| d.get(&id).copied()) != want {
             self.dirty_items.update(|d| {
-                if want {
-                    d.insert(id);
+                if let Some(unsaved) = want {
+                    d.insert(id, unsaved);
                 } else {
                     d.remove(&id);
                 }
             });
         }
+    }
+
+    /// What the close waiting on `pending_close` would lose, for the words of
+    /// the dialog that asks (tracked). The costliest kind when several items
+    /// are closing.
+    pub fn pending_close_loses(&self) -> Option<Unsaved> {
+        let pending = self.pending_close.get()?;
+        self.dirty_items.with(|d| match pending {
+            PendingClose::One(id) => d.get(&id).copied(),
+            PendingClose::All => d.values().max().copied(),
+        })
+    }
+
+    /// Whether any view is creating or showing a one-time value (tracked). The
+    /// holds are reported by `hooks::one_time::use_one_time_value`; the DR
+    /// restore keeps its own flag (`TenantScopedUi::dr_unsaved_secrets`).
+    pub fn holds_one_time_value(&self) -> bool {
+        self.tenant_ui.one_time_holds.with(|h| !h.is_empty())
     }
 
     /// Whether any open pane holds unsaved edits — what a restart would lose.
@@ -304,7 +337,7 @@ impl Session {
     fn forget_dirty(&self, ids: &[u64]) {
         if self
             .dirty_items
-            .with_untracked(|d| ids.iter().any(|id| d.contains(id)))
+            .with_untracked(|d| ids.iter().any(|id| d.contains_key(id)))
         {
             self.dirty_items.update(|d| {
                 for id in ids {
@@ -320,7 +353,7 @@ impl Session {
     pub fn close_all_items(&self) {
         self.update_open_items(|list| list.clear());
         self.shown_items.set(Vec::new());
-        self.dirty_items.set(HashSet::new());
+        self.dirty_items.set(HashMap::new());
     }
 
     /// Close the open item identified by `(kind, entity_id)` — for detail-pane

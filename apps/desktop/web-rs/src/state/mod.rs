@@ -30,7 +30,7 @@ mod tenant;
 mod toasts;
 
 pub use navigation::SecurityTab;
-pub use open_items::PendingClose;
+pub use open_items::{PendingClose, Unsaved};
 
 /// A long-running job that keeps going when the operator leaves its page.
 ///
@@ -335,6 +335,11 @@ pub struct TenantScopedUi {
     // this is set. Kept by `RestoreCard`, which clears it on unmount;
     // tenant-scoped so it never outlives the tenant whose report it guards.
     pub dr_unsaved_secrets: RwSignal<bool>,
+    // One id per view that is creating a credential or showing the secret or
+    // private key Entra returned for it, which nothing can show again. Written
+    // only by `hooks::one_time::use_one_time_value`; read through
+    // `Session::holds_one_time_value`. Ids, never a value.
+    pub one_time_holds: RwSignal<HashSet<u64>>,
     // The long-running jobs in flight for this tenant, so the nav can mark the
     // page that owns each while the operator is somewhere else. Written only
     // through `Session::set_background_work`, by the job's own view (which
@@ -378,6 +383,7 @@ impl TenantScopedUi {
             apps_scroll_top: RwSignal::new(0.0),
             enterprise_scroll_top: RwSignal::new(0.0),
             dr_unsaved_secrets: RwSignal::new(false),
+            one_time_holds: RwSignal::new(HashSet::new()),
             background_work: RwSignal::new(HashSet::new()),
         }
     }
@@ -421,6 +427,7 @@ impl TenantScopedUi {
         self.apps_scroll_top.set(0.0);
         self.enterprise_scroll_top.set(0.0);
         self.dr_unsaved_secrets.set(false);
+        self.one_time_holds.update(HashSet::clear);
         self.background_work.update(HashSet::clear);
     }
 }
@@ -451,12 +458,13 @@ pub struct Session {
     pub open_items: RwSignal<Vec<OpenItem>>,
     pub open_seq: RwSignal<u64>,
     pub shown_items: RwSignal<Vec<u64>>,
-    // Open items whose pane holds edits that were never saved (set by the pane's
-    // own tabs through `hooks::use_unsaved_marker`). Never persisted — a parked
+    // Open items whose pane would lose something: edits that were never saved
+    // (set by the pane's own tabs through `hooks::use_unsaved_marker`) or a
+    // one-time value (`hooks::one_time`). Never persisted — a parked
     // chip remounts from live data. Closing one asks first: `pending_close` is
     // the close awaiting that answer, rendered once by `shell.rs`. Both reset
     // with the working set in `set_active_tenant`.
-    pub dirty_items: RwSignal<HashSet<u64>>,
+    pub dirty_items: RwSignal<HashMap<u64, Unsaved>>,
     pub pending_close: RwSignal<Option<PendingClose>>,
     // Every tenant-scoped search/facet/selection/dialog signal, grouped so the
     // tenant-switch reset is structural — see the type's doc for the invariant.
@@ -537,7 +545,7 @@ pub fn provide_session() {
         open_items: RwSignal::new(Vec::new()),
         open_seq: RwSignal::new(0),
         shown_items: RwSignal::new(Vec::new()),
-        dirty_items: RwSignal::new(HashSet::new()),
+        dirty_items: RwSignal::new(HashMap::new()),
         pending_close: RwSignal::new(None),
         tenant_ui: TenantScopedUi::new(),
         apps_reload: RwSignal::new(0),
@@ -686,6 +694,9 @@ mod tests {
             ui.apps_scroll_top.set(5200.0);
             ui.enterprise_scroll_top.set(5200.0);
             ui.dr_unsaved_secrets.set(true);
+            ui.one_time_holds.update(|h| {
+                h.insert(1);
+            });
             ui.background_work.update(|w| {
                 w.insert(BackgroundWork::Audit);
             });
@@ -727,6 +738,7 @@ mod tests {
             assert_eq!(ui.apps_scroll_top.get_untracked(), 0.0);
             assert_eq!(ui.enterprise_scroll_top.get_untracked(), 0.0);
             assert!(!ui.dr_unsaved_secrets.get_untracked());
+            assert!(!session.holds_one_time_value());
             ui.background_work.with_untracked(|w| assert!(w.is_empty()));
             // And the Session-owned resets still happen alongside.
             assert_eq!(session.view.get_untracked(), ActiveView::Home);
@@ -1046,6 +1058,50 @@ mod tests {
             session
                 .open_items
                 .with_untracked(|l| assert_eq!(l.len(), 8));
+        });
+    }
+
+    /// With every item holding something, the cap takes one with mere edits
+    /// before one with a secret on screen, however long ago it was focused.
+    #[test]
+    fn the_cap_evicts_edits_before_a_one_time_value() {
+        with_session(|session| {
+            for i in 0..8 {
+                let id =
+                    session.open_item(OpenItemKind::AppReg, format!("app-{i}"), format!("A{i}"));
+                let held = if i == 0 {
+                    Unsaved::OneTimeValue
+                } else {
+                    Unsaved::Edits
+                };
+                session.set_item_unsaved(id, Some(held));
+            }
+            session.open_item(OpenItemKind::AppReg, "app-8", "A8");
+            assert!(
+                session.is_open(OpenItemKind::AppReg, "app-0").is_some(),
+                "the pane holding a one-time value survives, though it is the oldest"
+            );
+            assert!(session.is_open(OpenItemKind::AppReg, "app-1").is_none());
+        });
+    }
+
+    /// The close dialog's words follow what the close would lose, and "Close
+    /// all" speaks for the costliest item.
+    #[test]
+    fn a_pending_close_names_the_costliest_loss() {
+        with_session(|session| {
+            let a = session.open_item(OpenItemKind::AppReg, "app-1", "A");
+            let b = session.open_item(OpenItemKind::AppReg, "app-2", "B");
+            session.set_item_dirty(a, true);
+            session.set_item_unsaved(b, Some(Unsaved::OneTimeValue));
+            assert_eq!(session.pending_close_loses(), None, "nothing is closing");
+
+            session.request_close_item(a);
+            assert_eq!(session.pending_close_loses(), Some(Unsaved::Edits));
+            session.request_close_item(b);
+            assert_eq!(session.pending_close_loses(), Some(Unsaved::OneTimeValue));
+            session.request_close_all_items();
+            assert_eq!(session.pending_close_loses(), Some(Unsaved::OneTimeValue));
         });
     }
 

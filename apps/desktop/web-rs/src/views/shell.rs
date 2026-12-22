@@ -2,6 +2,7 @@
 //! slot. The shell is mounted once per authenticated session so navigation
 //! state (active view, tool-dialog flags) stays alive across view switches.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use leptos::ev;
@@ -18,11 +19,12 @@ use crate::components::shortcuts_help::ShortcutsHelp;
 use crate::components::toast::{ToastHost, ToastKind};
 use crate::components::ui::Spinner;
 use crate::components::update_splash::UpdateSplash;
+use crate::hooks::one_time::HostHolds;
 use crate::hooks::use_escape::use_escape;
 use crate::hooks::use_menu_keynav::use_menu_keynav;
 use crate::hooks::use_shortcuts::use_shortcuts;
-use crate::state::{ActiveView, PendingClose, use_session};
-use crate::views::dialogs::confirm_dialog::ConfirmDialog;
+use crate::state::{ActiveView, PendingClose, Unsaved, use_session};
+use crate::views::dialogs::confirm_dialog::{ConfirmDialog, LoseSecretDialog};
 use crate::views::dialogs::{
     cache_diagnostics_dialog::CacheDiagnosticsDialog, create_app_dialog::CreateAppDialog,
     deleted_apps_dialog::DeletedAppsDialog, gallery_dialog::GalleryDialog,
@@ -54,8 +56,9 @@ pub fn AppShell(children: Children) -> impl IntoView {
     // In-flight flag so the button reads "Signing out…" (and can't be
     // double-clicked) while the backend clears the keyring + caches.
     let signing_out = RwSignal::new(false);
-    // Asked before a sign-out that would discard a running restore's report or
-    // an unsaved one's one-time secret values (`dr_unsaved_secrets`).
+    // Asked before a sign-out that would discard a running restore's report, an
+    // unsaved one's one-time secret values (`dr_unsaved_secrets`), or a value a
+    // pane or a dialog is creating or still shows (`one_time_holds`).
     let confirm_sign_out = RwSignal::new(false);
     let sign_out = move || {
         let session = session;
@@ -101,7 +104,13 @@ pub fn AppShell(children: Children) -> impl IntoView {
         }
     };
     let on_sign_out = move |_| {
-        if session.tenant_ui.dr_unsaved_secrets.get_untracked() {
+        // Both are one-time values the sign-out would drop: a restore's, and one
+        // a pane or a dialog is creating or still shows, perhaps parked in the
+        // dock behind another page.
+        let ui = session.tenant_ui;
+        if ui.dr_unsaved_secrets.get_untracked()
+            || ui.one_time_holds.with_untracked(|h| !h.is_empty())
+        {
             confirm_sign_out.set(true);
         } else {
             sign_out();
@@ -283,6 +292,23 @@ pub fn AppShell(children: Children) -> impl IntoView {
             </button>
         }
     };
+
+    // Names what the close waiting on `pending_close` would close.
+    let closing_subject = Signal::derive(move || match session.pending_close.get() {
+        Some(PendingClose::One(id)) => session
+            .open_items
+            .with(|l| l.iter().find(|it| it.id == id).map(|it| it.title.clone()))
+            .unwrap_or_default(),
+        Some(PendingClose::All) => "All open items".to_string(),
+        None => String::new(),
+    });
+    // Which of the two close questions to ask. Latched while one is up, so a
+    // create that fails meanwhile does not swap the dialog under the pointer.
+    let closing_loses_value = Memo::new(move |asked: Option<&bool>| {
+        session.pending_close.with(Option::is_some)
+            && (asked.copied().unwrap_or(false)
+                || session.pending_close_loses() == Some(Unsaved::OneTimeValue))
+    });
 
     view! {
         <div class="shell">
@@ -596,7 +622,7 @@ pub fn AppShell(children: Children) -> impl IntoView {
             <ConfirmDialog
                 open=confirm_sign_out
                 title="Sign out?"
-                body="A restore is running or its report holds one-time secret values you haven't saved. Signing out discards them. Sign out anyway?"
+                body="A restore is running, or a one-time secret or private key is still being created or hasn't been saved. Signing out discards them. Sign out anyway?"
                 confirm_label="Sign out anyway"
                 cancel_label="Stay signed in"
                 on_confirm=Callback::new(move |()| {
@@ -607,21 +633,24 @@ pub fn AppShell(children: Children) -> impl IntoView {
             />
             // The one "discard unsaved edits?" prompt for the open-items working
             // set — every operator close (chip ×, Close all, Cmd/Ctrl-W) parks
-            // here when a pane is dirty (`Session::request_close_item`).
+            // here when a pane is dirty (`Session::request_close_item`). Two
+            // dialogs, one question: `ConfirmDialog`'s words are fixed, and what
+            // a one-time secret costs is not "edits".
             <ConfirmDialog
-                open=Signal::derive(move || session.pending_close.with(Option::is_some))
+                open=Signal::derive(move || {
+                    session.pending_close.with(Option::is_some) && !closing_loses_value.get()
+                })
                 title="Discard unsaved changes?"
                 body="This item has edits that were not saved. Closing it discards them."
-                subject=Signal::derive(move || match session.pending_close.get() {
-                    Some(PendingClose::One(id)) => session
-                        .open_items
-                        .with(|l| l.iter().find(|it| it.id == id).map(|it| it.title.clone()))
-                        .unwrap_or_default(),
-                    Some(PendingClose::All) => "All open items".to_string(),
-                    None => String::new(),
-                })
+                subject=closing_subject
                 confirm_label="Discard and close"
                 cancel_label="Keep editing"
+                on_confirm=Callback::new(move |()| session.confirm_pending_close())
+                on_close=Callback::new(move |()| session.pending_close.set(None))
+            />
+            <LoseSecretDialog
+                open=closing_loses_value
+                subject=closing_subject
                 on_confirm=Callback::new(move |()| session.confirm_pending_close())
                 on_close=Callback::new(move |()| session.pending_close.set(None))
             />
@@ -639,6 +668,14 @@ pub fn AppShell(children: Children) -> impl IntoView {
 /// only things that genuinely differ are the view a dialog mounts under, the
 /// flag that opens it, and the element itself — so those are the only things
 /// left at the call site.
+///
+/// Leaving the view unmounts the dialog, except while the dialog itself holds a
+/// one-time value (the SSO wizard's client secret, on screen or being created): a
+/// toast's "View" sits above the dialog and navigates, and would take the only
+/// copy with it. Such a dialog then stays up until it is closed, so a create that
+/// fails after the page was left still shows why. It goes by its own
+/// [`HostHolds`], not `Session::holds_one_time_value`: a secret held in a pane
+/// would otherwise keep, or bring back, a dialog that has nothing to lose.
 fn tool_dialog<V>(
     mount_on: ActiveView,
     flag: RwSignal<bool>,
@@ -648,12 +685,22 @@ where
     V: IntoView + 'static,
 {
     let view = use_session().view;
+    let own = RwSignal::new(HashSet::new());
+    let kept = Memo::new(move |was: Option<&bool>| {
+        flag.get()
+            && (was.copied().unwrap_or(false)
+                || (view.get() != mount_on && own.with(|h| !h.is_empty())))
+    });
     view! {
-        <Show when=move || view.get() == mount_on>
+        // `kept` first: a memo nobody reads keeps its last value, so on the
+        // dialog's own page a close would not reset it, and the dialog opened
+        // next would follow a page change.
+        <Show when=move || kept.get() || view.get() == mount_on>
             {move || {
                 if !flag.get() {
                     return ().into_any();
                 }
+                provide_context(HostHolds(own));
                 render(Signal::derive(move || flag.get()), Callback::new(move |()| flag.set(false)))
                     .into_any()
             }}

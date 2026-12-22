@@ -3,6 +3,7 @@
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, HtmlInputElement};
 
+pub mod one_time;
 pub mod pane_tabs;
 pub mod use_command;
 pub mod use_debounced;
@@ -38,28 +39,39 @@ pub struct OpenItemId(pub u64);
 /// the item as a whole. Two markers used to share the item's one flag, so a
 /// clean tab mounting cleared a dirty sibling's report.
 pub fn use_unsaved_marker(dirty: impl Fn() -> bool + 'static) {
-    use leptos::prelude::*;
+    report_unsaved(crate::state::Unsaved::Edits, dirty);
+}
+
+/// The next id of a marker, unique for the process.
+fn next_marker() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_MARKER: AtomicU64 = AtomicU64::new(0);
+    NEXT_MARKER.fetch_add(1, Ordering::Relaxed)
+}
+
+/// [`use_unsaved_marker`] for either kind of loss; [`one_time`] reports the
+/// other one.
+fn report_unsaved(kind: crate::state::Unsaved, held: impl Fn() -> bool + 'static) {
+    use leptos::prelude::*;
 
     if let (Some(pane_tabs::PaneDirtyTabs(set)), Some(pane_tabs::TabKey(tab))) = (
         use_context::<pane_tabs::PaneDirtyTabs>(),
         use_context::<pane_tabs::TabKey>(),
     ) {
-        let key = (tab, NEXT_MARKER.fetch_add(1, Ordering::Relaxed));
+        let key = (tab, next_marker());
         let report = move |want: bool| {
             // `try_`: the cleanup below can run after the pane's signal is gone.
-            if set.try_with_untracked(|s| s.contains(&key)) == Some(!want) {
+            if set.try_with_untracked(|s| s.contains_key(&key)) == Some(!want) {
                 set.try_update(|s| {
                     if want {
-                        s.insert(key);
+                        s.insert(key, kind);
                     } else {
                         s.remove(&key);
                     }
                 });
             }
         };
-        Effect::new(move |_| report(dirty()));
+        Effect::new(move |_| report(held()));
         on_cleanup(move || report(false));
         return;
     }
@@ -67,8 +79,8 @@ pub fn use_unsaved_marker(dirty: impl Fn() -> bool + 'static) {
         return;
     };
     let session = crate::state::use_session();
-    Effect::new(move |_| session.set_item_dirty(id, dirty()));
-    on_cleanup(move || session.set_item_dirty(id, false));
+    Effect::new(move |_| session.set_item_unsaved(id, held().then_some(kind)));
+    on_cleanup(move || session.set_item_unsaved(id, None));
 }
 
 /// True when the keystroke came from a text-entry control, where a bare key

@@ -192,7 +192,7 @@ pub fn EnterpriseApplicationDetailPane(
     };
     let confirm_refresh = RwSignal::new(false);
     let on_refresh = Callback::new(move |()| {
-        if tabs.any_dirty() {
+        if tabs.any_edits() {
             confirm_refresh.set(true);
         } else {
             refresh_now();
