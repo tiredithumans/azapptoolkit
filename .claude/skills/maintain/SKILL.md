@@ -273,7 +273,6 @@ deleted by the run that notices, in the PR that made it so or its own.
 | Advisories | Crates | Waits on | Checkpoint | At the checkpoint |
 |---|---|---|---|---|
 | RUSTSEC-2026-0370, -0371, -0372 | `zvariant`, `zbus_names`, `zvariant_derive` | `zbus-secret-service-keyring-store` on zbus 6 (open-source-cooperative/zbus-secret-service-keyring-store#46) | 2027-01-29 | revisit: switch the Linux store to `dbus-secret-service-keyring-store` |
-| RUSTSEC-2026-0543 | `chrono` | `tauri-utils` 2.11.1, old enough from 2026-12-20 and taken by the first §2 refresh after that (due from Monday 2026-12-21) | 2026-12-30 | the refresh did not remove `chrono`: find why |
 
 **A new `zbus-secret-service-keyring-store` is never taken by a run.**
 `.github/dependabot.yml` ignores the crate, so this command is what notices one:
