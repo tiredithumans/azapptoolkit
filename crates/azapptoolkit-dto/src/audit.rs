@@ -116,7 +116,7 @@ pub struct AuditRunResult {
     #[serde(default)]
     pub unmatched_risky_principals: usize,
     /// `true` when Microsoft Graph refused this run's read of the directory
-    /// role assignments, so Rule 27 checked nobody: an application that is a
+    /// role assignments, so Rules 27 and 29 checked nobody: an application that is a
     /// Global Administrator may read clean, or be missing.
     ///
     /// Not a [`Self::degraded`] gap (Rule 26's call: the operator's account
@@ -439,7 +439,7 @@ pub enum AuditCoverageGap {
     /// The directory role assignments could not be read just now (throttled,
     /// failing or unreachable), so Rule 27 couldn't see which apps hold a
     /// tenant-wide admin role (one holding nothing else is not listed at all),
-    /// nor Rule 26 which are limited to an admin unit. A refusal (403) is
+    /// nor Rules 26 and 29 which are limited to an admin unit. A refusal (403) is
     /// "unavailable" instead, never this gap: see
     /// [`AuditRunResult::directory_roles_unavailable`].
     DirectoryRoles,

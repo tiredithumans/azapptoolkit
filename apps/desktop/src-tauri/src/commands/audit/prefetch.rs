@@ -1021,7 +1021,7 @@ pub(crate) async fn prefetch_sp_credentials(
     }
 }
 
-/// Rules 26 and 27: each principal's direct, active directory roles, keyed by
+/// Rules 26, 27 and 29: each principal's direct, active directory roles, keyed by
 /// service principal object id. Tenant and admin-unit scope only: a role scoped
 /// to one object (an app, say) neither covers nor limits a directory write, and
 /// reaches only that object.

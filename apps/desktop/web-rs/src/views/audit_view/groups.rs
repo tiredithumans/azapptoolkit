@@ -135,6 +135,16 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
         tab: "permissions",
         section: GroupSection::Actionable,
     },
+    // Rule 29 — privileged roles held over admin units only. Actionable, not
+    // Healthy: the audit doesn't read who is in the unit, and an administrator
+    // can be. Advisory like its tenant-wide sibling.
+    GroupSpec {
+        key: "unit_limited_admin_roles",
+        title: "Admin roles limited to an admin unit",
+        blurb: "Applications holding a privileged Microsoft Entra role, such as Helpdesk Administrator, over administrative units instead of the whole tenant. The role reaches only the unit's members, but the audit doesn't check who they are, and Privileged Authentication Administrator can reset the sign-in methods of an administrator who is one. The app may reach further through something else it holds. Check why each app holds the role and who is in the unit, and remove the role under Directory roles on the Permissions tab if it isn't needed. Not checked: roles an app gets through a group, and roles it can activate only when needed.",
+        tab: "permissions",
+        section: GroupSection::Actionable,
+    },
     // Rule 28 — credentials on the service principal itself, which neither the
     // app's Credentials tab nor the Entra admin center shows. Its own group,
     // not folded into `expired` / `unused_credential`, which judge the
@@ -855,6 +865,7 @@ mod tests {
             issue::GRANTED_NOT_DECLARED,
             issue::UNSCOPABLE_PRIVILEGED,
             issue::PRIVILEGED_DIRECTORY_ROLES,
+            issue::UNIT_LIMITED_ADMIN_ROLES,
             issue::DIRECT_SP_CREDENTIALS,
         ] {
             let item = with_issue(format!("{marker}: x"), 0, RiskLevel::Low);
@@ -929,6 +940,7 @@ mod tests {
             "unused_credential",
             "granted_undeclared",
             "privileged_directory_roles",
+            "unit_limited_admin_roles",
             "direct_sp_credentials",
         ] {
             assert!(group_remediation_kinds(key).is_empty(), "advisory {key}");

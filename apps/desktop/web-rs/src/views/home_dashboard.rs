@@ -642,9 +642,13 @@ fn card_skeleton() -> impl IntoView {
 /// "the tenant looks healthy" — and neither may the org-wide Files finding,
 /// which describes the same kind of blind tenant-wide reach, nor an app that
 /// is a tenant-wide admin, has a credential of its own nobody sees or is
-/// flagged by Identity Protection. The counts themselves come from the
-/// summary's `PostureCounts`, the one shared source, so the card and the
-/// Security workbench can't disagree.
+/// flagged by Identity Protection. An admin role limited to an admin unit is
+/// left out on purpose: the card is about reach across the tenant, and that role
+/// stops at its unit's members. The tier 0 one still rates its app Medium, which
+/// keeps the healthy line off. A single write role rates Low, so the healthy
+/// line can show over it. The counts themselves come from the summary's
+/// `PostureCounts`, the one shared source, so the card and the Security
+/// workbench can't disagree.
 fn card_lists(key: &str) -> bool {
     matches!(
         key,
@@ -782,13 +786,14 @@ mod tests {
     /// what a group left out can still hide is a finding on an app rated Low.
     #[test]
     fn every_actionable_finding_is_listed_on_home_or_left_out_on_purpose() {
-        const LEFT_OUT: [&str; 10] = [
+        const LEFT_OUT: [&str; 11] = [
             "unused_credential",
             "redundant_perms",
             "granted_undeclared",
             "unscopable_privileged",
             "expired_grants",
             "orgwide_directory_write",
+            "unit_limited_admin_roles",
             "disabled_by_microsoft",
             "external_exposure",
             "high_risk_delegated",

@@ -10,6 +10,7 @@ After 0.34.1, each change is one line written for the person using the app.
 
 - The security audit now flags apps holding an admin role such as Global Administrator, and scores them for it.
 - The security audit now flags and scores secrets and certificates hidden on a service principal.
+- The security audit now flags and scores admin roles an app holds over an admin unit, such as Helpdesk Administrator.
 
 ### Changed
 
@@ -17,6 +18,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - Closing an open app that shows a new client secret or private key now asks first, since it can't be shown again.
 - Signing out while a new client secret or private key is on screen, or still being created, now asks first.
 - Open application in the New application wizard now asks first while a new client secret is on screen.
+- The security audit now ranks an app Critical for Domain-InternalFederation.ReadWrite.All, which used to add nothing.
 
 ### Fixed
 
@@ -41,7 +43,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - The security audit no longer misses a service principal that was added in the last hour.
 - Home no longer says the tenant looks healthy while the audit rates any app Medium, High or Critical.
 - A network lock is no longer reported as on when a filter in the Conditional Access policy may exempt the app.
-- An app that can give itself tenant-wide directory writes no longer shows, or scores, as limited to an admin unit.
+- An app that can give itself tenant-wide directory writes no longer shows as healthy when limited to an admin unit.
 - Scoping mailbox access warns when the app still reaches every mailbox through full_access_as_app.
 - Scoping mailbox access for several apps now lists each app where it didn't fully take effect, with the reason.
 - Scoping an app's mailbox access, except in Grant access, now names other mail permissions left organization-wide.

@@ -91,6 +91,11 @@ pub fn finding_issue_marker(finding: &str) -> Option<fn(&str) -> bool> {
         // finding, not folded into `high_risk_perms`: a role is assigned and
         // removed elsewhere, and its holder may hold no permission at all.
         "privileged_directory_roles" => |x| x.starts_with(issue::PRIVILEGED_DIRECTORY_ROLES),
+        // Rule 29 — privileged directory roles held over admin units only. Its
+        // own finding: not `privileged_directory_roles`, whose text says the
+        // whole tenant, nor the healthy `scoped_directory_write`, because who
+        // is in the unit is unknown.
+        "unit_limited_admin_roles" => |x| x.starts_with(issue::UNIT_LIMITED_ADMIN_ROLES),
         // Rule 28 — active credentials on the service principal itself. Not
         // `expired` / `unused_credential`: those judge the registration's.
         "direct_sp_credentials" => |x| x.starts_with(issue::DIRECT_SP_CREDENTIALS),
@@ -321,6 +326,13 @@ mod tests {
                 "privileged_directory_roles",
             ),
             (
+                format!(
+                    "{} Helpdesk Administrator (Finance)",
+                    issue::UNIT_LIMITED_ADMIN_ROLES
+                ),
+                "unit_limited_admin_roles",
+            ),
+            (
                 format!("{} secret \"x\" (no expiry)", issue::DIRECT_SP_CREDENTIALS),
                 "direct_sp_credentials",
             ),
@@ -348,6 +360,7 @@ mod tests {
             "orgwide_directory_write",
             "scoped_directory_write",
             "privileged_directory_roles",
+            "unit_limited_admin_roles",
             "direct_sp_credentials",
         ];
         for (text, expect) in &cases {

@@ -537,6 +537,55 @@ fn rule_sharepoint_advisory(
     (c, scopable)
 }
 
+/// The directory writes Rule 26 names as limited, each with its units' names: a
+/// mapped role held over an admin unit, while nothing the principal holds
+/// tenant-wide voids the limit ([`rule_directory_write`] says what does). Rule
+/// 29 leaves these roles to Rule 26, so each is named once.
+fn limited_directory_writes(
+    perms: &AppPermissions,
+) -> Vec<(
+    &'static crate::scoping::admin_unit::DirectoryWriteMapping,
+    Vec<&str>,
+)> {
+    use crate::scoping::admin_unit::{
+        DIRECTORY_WRITE_MAPPINGS, covering_permission, covers_tenant_wide, directory_write_mapping,
+    };
+    let holds = |test: &dyn Fn(Option<&str>, &str) -> bool| {
+        perms
+            .app_role_grants
+            .iter()
+            .any(|g| test(g.resource_app_id.as_deref(), &g.value))
+    };
+    // Directory.ReadWrite.All writes everyone, and an app that can assign roles
+    // or permissions can lift its own limit: beside either, no limit is real.
+    if holds(&covering_permission) {
+        return Vec::new();
+    }
+    let roles = perms.directory_roles.as_deref().unwrap_or_default();
+    DIRECTORY_WRITE_MAPPINGS
+        .iter()
+        .filter(|m| {
+            !holds(&|resource, value| {
+                directory_write_mapping(resource, value)
+                    .is_some_and(|h| h.permission == m.permission)
+            })
+        })
+        .filter(|m| {
+            !roles
+                .iter()
+                .any(|r| r.admin_unit.is_none() && covers_tenant_wide(m, &r.role_template_id))
+        })
+        .filter_map(|m| {
+            let units: Vec<&str> = roles
+                .iter()
+                .filter(|r| r.role_template_id.eq_ignore_ascii_case(m.role_template_id))
+                .filter_map(|r| r.admin_unit.as_ref().map(|(_, name)| name.as_str()))
+                .collect();
+            (!units.is_empty()).then_some((m, units))
+        })
+        .collect()
+}
+
 /// Rule 26 (net-new, no PowerShell counterpart): tenant-wide directory writes
 /// admin-unit scoping can limit (`ORG_WIDE_DIRECTORY_WRITE`, the Scope fix,
 /// no extra score — Rules 1/2 weigh them), and the limits already in place
@@ -551,10 +600,7 @@ fn rule_sharepoint_advisory(
 /// [`covers_tenant_wide`]: crate::scoping::admin_unit::covers_tenant_wide
 /// [`covering_permission`]: crate::scoping::admin_unit::covering_permission
 fn rule_directory_write(perms: &AppPermissions) -> (RuleContribution, Vec<&ResourcePermission>) {
-    use crate::scoping::admin_unit::{
-        DIRECTORY_WRITE_MAPPINGS, covering_permission, covers_tenant_wide,
-        is_scopable_directory_write_resource_permission,
-    };
+    use crate::scoping::admin_unit::is_scopable_directory_write_resource_permission;
     let mut c = RuleContribution::default();
     let orgwide: Vec<&ResourcePermission> = perms
         .app_role_grants
@@ -575,41 +621,17 @@ fn rule_directory_write(perms: &AppPermissions) -> (RuleContribution, Vec<&Resou
                 .to_string(),
         );
     }
-    // Directory.ReadWrite.All writes everyone, and an app that can assign roles
-    // or permissions can lift its own limit: beside either, no limit is real.
-    let limit_voided = perms
-        .app_role_grants
-        .iter()
-        .any(|g| covering_permission(g.resource_app_id.as_deref(), &g.value));
-    if let Some(roles) = perms.directory_roles.as_ref().filter(|_| !limit_voided) {
-        let mut limited: Vec<String> = Vec::new();
-        for m in DIRECTORY_WRITE_MAPPINGS {
-            if orgwide.iter().any(|g| g.value == m.permission) {
-                continue;
-            }
-            if roles
-                .iter()
-                .any(|r| r.admin_unit.is_none() && covers_tenant_wide(m, &r.role_template_id))
-            {
-                continue;
-            }
-            let units: Vec<&str> = roles
-                .iter()
-                .filter(|r| r.role_template_id.eq_ignore_ascii_case(m.role_template_id))
-                .filter_map(|r| r.admin_unit.as_ref().map(|(_, name)| name.as_str()))
-                .collect();
-            if !units.is_empty() {
-                limited.push(format!("{} ({})", m.role_name, units.join(", ")));
-                c.score += PTS_SCOPED_HIGH_RISK_DIRECTORY;
-            }
-        }
-        if !limited.is_empty() {
-            c.issues.push(format!(
-                "{} {}",
-                issue::SCOPED_DIRECTORY_WRITE,
-                limited.join(", ")
-            ));
-        }
+    let limited: Vec<String> = limited_directory_writes(perms)
+        .into_iter()
+        .map(|(m, units)| format!("{} ({})", m.role_name, units.join(", ")))
+        .collect();
+    if !limited.is_empty() {
+        c.score += PTS_SCOPED_HIGH_RISK_DIRECTORY * limited.len() as u32;
+        c.issues.push(format!(
+            "{} {}",
+            issue::SCOPED_DIRECTORY_WRITE,
+            limited.join(", ")
+        ));
     }
     (c, orgwide)
 }
@@ -619,9 +641,9 @@ fn rule_directory_write(perms: &AppPermissions) -> (RuleContribution, Vec<&Resou
 /// permission of the same reach. An app that is a Global Administrator can hold
 /// no permission at all, so no other rule sees it. Unreadable roles
 /// (`directory_roles` = `None`) raise nothing here; the run says it could not
-/// look. Not scored: a role limited to an admin unit (Rule 26 names three of
-/// those, no rule the rest), and one that is not in
-/// [`PRIVILEGED_DIRECTORY_ROLES`] (a custom role included).
+/// look. Not scored: a role that is not in [`PRIVILEGED_DIRECTORY_ROLES`] (a
+/// custom role included). One held over admin units only is Rule 26's or Rule
+/// 29's.
 fn rule_privileged_directory_roles(perms: &AppPermissions) -> RuleContribution {
     let mut c = RuleContribution::default();
     let held = tenant_wide_privileged_roles(perms.directory_roles.as_deref().unwrap_or_default());
@@ -661,6 +683,48 @@ fn rule_privileged_directory_roles(perms: &AppPermissions) -> RuleContribution {
             limitable.join(", ")
         )
     });
+    c
+}
+
+/// Rule 29 (net-new, no PowerShell counterpart): privileged Microsoft Entra
+/// roles held over administrative units and not across the tenant, each named
+/// with its units and weighted by
+/// [`PrivilegedRoleTier::unit_limited_points`]. A limited role Rule 26 already
+/// names is left to it, so a held role is always named by exactly one of Rules
+/// 26, 27 and 29. Advice, never a healthy note: the audit doesn't read who is
+/// in the unit, and an administrator can be.
+fn rule_unit_limited_admin_roles(perms: &AppPermissions) -> RuleContribution {
+    let mut c = RuleContribution::default();
+    let rule_26 = limited_directory_writes(perms);
+    let held: Vec<(&PrivilegedDirectoryRole, Vec<&str>)> =
+        unit_limited_privileged_roles(perms.directory_roles.as_deref().unwrap_or_default())
+            .into_iter()
+            .filter(|(role, _)| {
+                !rule_26
+                    .iter()
+                    .any(|(m, _)| m.role_template_id == role.template_id)
+            })
+            .collect();
+    if held.is_empty() {
+        return c;
+    }
+    c.score = held.iter().map(|(r, _)| r.tier.unit_limited_points()).sum();
+    let named: Vec<String> = held
+        .iter()
+        .map(|(r, units)| format!("{} ({})", r.name, units.join(", ")))
+        .collect();
+    c.issues.push(format!(
+        "{} {}",
+        issue::UNIT_LIMITED_ADMIN_ROLES,
+        named.join(", ")
+    ));
+    c.recommendations.push(
+        "Check why this application holds an admin role over an administrative unit, and who is \
+         in the unit: the role reaches only the unit's members, but the audit doesn't check \
+         whether one of them is an administrator. Remove the role under Directory roles on the \
+         Permissions tab if it isn't needed"
+            .to_string(),
+    );
     c
 }
 
@@ -1365,6 +1429,7 @@ pub fn score_application(
     let (directory_contrib, directory_orgwide) = rule_directory_write(perms); // Rule 26
     acc.merge(directory_contrib);
     acc.merge(rule_privileged_directory_roles(perms)); // Rule 27
+    acc.merge(rule_unit_limited_admin_roles(perms)); // Rule 29
 
     let has_app_permissions = !perms.app_role_grants.is_empty();
     let has_credentials = !all_creds.is_empty();
@@ -1504,6 +1569,7 @@ pub fn score_service_principal(
     let (directory_contrib, directory_orgwide) = rule_directory_write(perms); // Rule 26
     acc.merge(directory_contrib);
     acc.merge(rule_privileged_directory_roles(perms)); // Rule 27
+    acc.merge(rule_unit_limited_admin_roles(perms)); // Rule 29
 
     // Only the scope remediations (SP-only cores exist): the application's
     // expired credentials are unknowable, redundancy removal edits the manifest, and SP owners

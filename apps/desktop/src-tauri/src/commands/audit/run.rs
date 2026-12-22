@@ -220,9 +220,9 @@ pub async fn run_audit(
         // unknown without a gap; only a transient failure is one.
         prefetch_conditional_access(&state, &client, &tenant_id),
         // ONE tenant-wide read of the direct directory role assignments → Rule
-        // 26's admin-unit limits and Rule 27's tenant-wide admin roles (which
-        // also admit a grantless SP to phase 2). Unreadable leaves them
-        // unknown; only a transient failure is a gap.
+        // 26's admin-unit limits, Rule 27's tenant-wide admin roles and Rule
+        // 29's unit-limited ones (which also admit a grantless SP to phase 2).
+        // Unreadable leaves them unknown; only a transient failure is a gap.
         prefetch_directory_roles(&client),
         // ONE tenant-wide read of the credentials on service principals
         // themselves → Rule 28, which also admits a grantless SP to phase 2.
