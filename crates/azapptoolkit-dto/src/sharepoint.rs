@@ -484,6 +484,10 @@ pub enum ItemScopeStatus {
     Granted {
         permission_id: String,
         roles: Vec<String>,
+        /// Further entries this app holds there, which revoking
+        /// `permission_id` leaves in place.
+        #[serde(default)]
+        other_entries: usize,
     },
     /// The resource's entries were read, and none is this app's.
     NotGranted,
@@ -491,6 +495,15 @@ pub enum ItemScopeStatus {
     Missing,
     /// The entries could not be read, so nothing is claimed either way.
     Unreadable { message: String },
+}
+
+/// Outcome of `remove_app_item_scope`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ItemScopeRemoval {
+    /// Why the resource stays on the app's record although the entry is gone:
+    /// the app still has access there, or that couldn't be checked.
+    /// `None` when the record went too.
+    pub kept: Option<String>,
 }
 
 /// One row of the per-app "SharePoint item access" list.

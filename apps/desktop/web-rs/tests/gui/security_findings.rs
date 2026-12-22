@@ -19,11 +19,13 @@ use azapptoolkit_core::models::DirectoryObject;
 use azapptoolkit_dto::audit::{AuditCoverageGap, AuditRunResult, DIRECTORY_ROLES_UNREAD};
 use azapptoolkit_dto::bulk::{
     BulkAddOwnerResult, BulkDeleteFailure, BulkDeleteResult, BulkDisableOutcome,
-    BulkDisableSignInResult, BulkOwnerOutcome,
+    BulkDisableSignInResult, BulkError, BulkOwnerOutcome, BulkScopeOutcome, BulkScopeResult,
+    SCOPED_WITH_WARNINGS,
 };
 use azapptoolkit_dto::exchange::{AapItemStatus, AapMigrationItem, AapMigrationReport};
 use azapptoolkit_dto::remediation::RemediationOutcome;
-use azapptoolkit_web_rs::state::SecurityTab;
+use azapptoolkit_web_rs::components::bulk_action_bar::{BulkAction, BulkActionBar};
+use azapptoolkit_web_rs::state::{SecurityTab, use_session};
 use azapptoolkit_web_rs::test_support::{self as ts, fixtures};
 use azapptoolkit_web_rs::views::security_view::SecurityView;
 
@@ -1077,6 +1079,70 @@ async fn bulk_delete_fires_only_after_the_exact_keyword() {
     assert!(ts::body_contains("Deleted 0 apps; 1 failed."));
 }
 
+/// A bulk scoping run counts three kinds of app apart: scoped, not fully scoped
+/// (one of two groups mistyped, or a grant that still reaches every mailbox)
+/// and failed. The rows say why, and the button that narrows the selection
+/// names and selects both kinds that need another look.
+#[wasm_bindgen_test]
+async fn a_bulk_scope_counts_the_apps_not_fully_scoped_apart() {
+    ts::reset();
+    let outcome = |id: &str, error: Option<(&str, &str)>| BulkScopeOutcome {
+        object_id: id.into(),
+        error: error.map(|(code, message)| BulkError {
+            code: code.into(),
+            message: message.into(),
+            retryable: false,
+        }),
+    };
+    ts::mock_ok(
+        "bulk_scope_mailbox_access",
+        &BulkScopeResult {
+            outcomes: vec![
+                outcome("a", None),
+                outcome("b", None),
+                outcome(
+                    "c",
+                    Some((SCOPED_WITH_WARNINGS, "group 'Sales' not found in Exchange")),
+                ),
+                outcome("d", Some(("forbidden", "Not an Exchange admin"))),
+            ],
+            cancelled: false,
+        },
+    );
+    let m = ts::mount_view(|| {
+        let selection = use_session().tenant_ui.selected_audit_ids;
+        selection.set(["a", "b", "c", "d"].map(String::from).into());
+        view! {
+            <BulkActionBar
+                selection=selection
+                actions=Signal::derive(|| vec![BulkAction::ScopeMailbox])
+            />
+        }
+    });
+    // The bar disarms itself in its first effect; a click before that is lost.
+    ts::tick().await;
+    ts::wait_for(|| ts::has_button_labelled("Scope mailbox access")).await;
+    ts::click_button_labelled("Scope mailbox access");
+    ts::wait_for(|| ts::query(".bulk-action-bar__confirm textarea").is_some()).await;
+    ts::set_textarea_value(".bulk-action-bar__confirm textarea", "Finance\nSales");
+    let confirm = || ts::button_labelled_in(".bulk-action-bar__confirm", "Scope mailbox").unwrap();
+    ts::wait_for(|| !confirm().has_attribute("disabled")).await;
+    confirm().click();
+
+    ts::wait_for(|| {
+        ts::body_contains("Scoped mailbox access on 2 apps; 1 not fully scoped; 1 failed.")
+    })
+    .await;
+    assert!(ts::body_contains("1 item failed, 1 not fully scoped:"));
+    assert!(ts::body_contains("group 'Sales' not found in Exchange"));
+    assert!(ts::body_contains("Not an Exchange admin"));
+
+    ts::click_button_labelled("Select only the 2 failed or not fully scoped");
+    ts::wait_for(|| ts::body_contains("2 selected")).await;
+    let selected = m.session.tenant_ui.selected_audit_ids.get_untracked();
+    assert_eq!(selected, ["c", "d"].map(String::from).into());
+}
+
 /// The legacy-policy migration Fix is plan-first: opening it must run a **dry
 /// run** and refuse to commit until that plan has come back. A modal that
 /// committed on the first click would perform an Exchange scope build + Entra
@@ -1646,6 +1712,78 @@ async fn orgwide_directory_write_group_offers_the_scope_fix() {
     );
     ts::wait_for(|| {
         !ts::has_button_labelled("Limit 1 directory write permission to an admin unit")
+    })
+    .await;
+}
+
+/// A write limited on an app that can give itself the write back: the Fix's
+/// dialog stays open and says so, instead of a success toast.
+#[wasm_bindgen_test]
+async fn the_directory_write_fix_says_when_the_app_can_lift_the_limit() {
+    use azapptoolkit_core::audit::{RemediationAction, RemediationKind};
+    use azapptoolkit_dto::admin_units::{AdminUnitDto, DirectoryWriteScopeResult};
+    const FIX: &str = "Limit 1 directory write permission to an admin unit";
+    ts::reset();
+    let mut run = cached_run();
+    let mut app = fixtures::audit_item(
+        "Directory Sync",
+        RiskLevel::High,
+        &[format!(
+            "{} User.ReadWrite.All",
+            issue::ORG_WIDE_DIRECTORY_WRITE
+        )],
+    );
+    app.remediations = vec![RemediationAction {
+        kind: RemediationKind::ScopeDirectoryWrite,
+        label: FIX.into(),
+        detail: "Assigns the matching admin role".into(),
+        targets: vec!["User.ReadWrite.All".into()],
+    }];
+    run.items.push(app);
+    run.total_apps = run.items.len();
+    ts::mock_ok("get_cached_audit", &run);
+    ts::mock_ok(
+        "list_admin_units",
+        &vec![AdminUnitDto {
+            id: "7d4f2a1b-2c3d-4e5f-9a0b-6c7d8e9f0a12".into(),
+            display_name: "Sales".into(),
+            dynamic: false,
+            membership_rule: None,
+            rule_processing_on: true,
+            restricted: false,
+        }],
+    );
+    ts::mock_ok(
+        "scope_directory_write",
+        &DirectoryWriteScopeResult {
+            role_assigned: true,
+            orgwide_removed: true,
+            covering: vec!["Privileged Role Administrator".into()],
+            ..Default::default()
+        },
+    );
+    let m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("Organization-wide directory write")).await;
+    m.session
+        .tenant_ui
+        .audit_expanded_group
+        .set(Some("orgwide_directory_write".to_string()));
+    ts::wait_for(|| ts::has_button_labelled(FIX)).await;
+    ts::click_button_labelled(FIX);
+    ts::wait_for(|| ts::query(".modal .admin-unit-panel label").is_some()).await;
+    let radio: web_sys::HtmlInputElement = ts::query(".modal .admin-unit-panel label input")
+        .unwrap()
+        .unchecked_into();
+    radio.click();
+    ts::tick().await;
+    ts::click_button_labelled("Limit writes");
+    ts::wait_for(|| {
+        ts::query(".modal").is_some_and(|m| {
+            m.text_content().unwrap_or_default().contains(
+                "The app also holds Privileged Role Administrator tenant-wide, so it can give \
+                 itself tenant-wide write access again. Remove it to make the limit real.",
+            )
+        })
     })
     .await;
 }

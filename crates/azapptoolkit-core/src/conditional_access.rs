@@ -4,7 +4,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{CaApplications, CaClientApplications, CaConditions, ConditionalAccessPolicy};
+use crate::models::{
+    CaApplicationFilter, CaApplications, CaClientApplications, CaConditions,
+    ConditionalAccessPolicy,
+};
 
 /// The client-axis outcome for this app's service principal.
 enum ClientAxis {
@@ -212,7 +215,8 @@ pub enum NetworkLock {
     Enforced { policy_ids: Vec<String> },
     /// The same shape, but the policy is report-only: it blocks nothing yet.
     ReportOnly,
-    /// A filter or an app group (`Office365`) might cover it; not evaluable.
+    /// A filter or an app group (`Office365`) might cover it, or a filter might
+    /// exempt it from a policy that otherwise would; not evaluable.
     MayApply,
     /// The policies were read and none locks this principal for this resource.
     None,
@@ -244,15 +248,33 @@ enum Cover {
     No,
 }
 
+impl Cover {
+    /// This match with the axis' attribute filter taken into account. An
+    /// `include` filter only adds to the include list, so it never weakens an
+    /// explicit match. Any other mode (`exclude`, one this build doesn't know,
+    /// none at all) may take this app or resource back out, and the rule can't
+    /// be evaluated here, so what was certain is only "may".
+    fn unless_exempted_by(self, filter: Option<&CaApplicationFilter>) -> Cover {
+        let may_exempt = filter.is_some_and(|f| f.mode.as_deref() != Some("include"));
+        match self {
+            Cover::Yes if may_exempt => Cover::May,
+            other => other,
+        }
+    }
+}
+
 /// The policy's client axis against this service principal. A policy with no
 /// client axis targets users, which is not a workload-identity lock.
 fn lock_client_cover(conditions: &CaConditions, sp_object_id: &str) -> Cover {
     match &conditions.client_applications {
-        Some(clients) if !clients.is_empty() => match client_axis(clients, Some(sp_object_id)) {
-            ClientAxis::Matched => Cover::Yes,
-            ClientAxis::MayApply => Cover::May,
-            ClientAxis::Hidden | ClientAxis::Unconstrained => Cover::No,
-        },
+        Some(clients) if !clients.is_empty() => {
+            let named = match client_axis(clients, Some(sp_object_id)) {
+                ClientAxis::Matched => Cover::Yes,
+                ClientAxis::MayApply => Cover::May,
+                ClientAxis::Hidden | ClientAxis::Unconstrained => Cover::No,
+            };
+            named.unless_exempted_by(clients.service_principal_filter.as_ref())
+        }
         _ => Cover::No,
     }
 }
@@ -260,7 +282,7 @@ fn lock_client_cover(conditions: &CaConditions, sp_object_id: &str) -> Cover {
 /// The policy's resource axis against the grant's resource — NOT the app's
 /// own appId, which is what [`applies`] asks (the app as the thing called).
 /// Exclude wins; `Office365` and an application filter can't be expanded
-/// here, so they "may" cover.
+/// here, so they "may" cover, and an exclude-mode filter "may" exempt.
 fn lock_resource_cover(conditions: &CaConditions, resource_app_id: &str) -> Cover {
     let Some(apps) = &conditions.applications else {
         return Cover::No;
@@ -273,7 +295,7 @@ fn lock_resource_cover(conditions: &CaConditions, resource_app_id: &str) -> Cove
         return Cover::No;
     }
     let inc = &apps.include_applications;
-    if inc
+    let named = if inc
         .iter()
         .any(|a| a == "All" || a.eq_ignore_ascii_case(resource_app_id))
     {
@@ -284,7 +306,8 @@ fn lock_resource_cover(conditions: &CaConditions, resource_app_id: &str) -> Cove
         Cover::May
     } else {
         Cover::No
-    }
+    };
+    named.unless_exempted_by(apps.application_filter.as_ref())
 }
 
 /// Whether `policies` lock `sp_object_id`'s sign-ins to named locations for
@@ -963,6 +986,106 @@ mod tests {
             let mut p = textbook("p1");
             p.conditions.as_mut().unwrap().client_applications = Some(sp_filter("include"));
             assert_eq!(verdict(p), NetworkLock::MayApply);
+        }
+
+        fn filter(mode: Option<&str>) -> CaApplicationFilter {
+            CaApplicationFilter {
+                mode: mode.map(str::to_string),
+                rule: Some("CustomSecurityAttribute.Ops_Exempt -eq true".into()),
+            }
+        }
+
+        /// What an attribute filter does to a match, on both axes: an
+        /// exclude-mode filter may exempt this app or resource whatever the
+        /// include list says, so the lock is never `Enforced` beside one; an
+        /// unknown or missing mode counts the same. An include-mode filter
+        /// beside an explicit match only adds others, so the lock stands. No
+        /// filter turns a policy that names others into this app's.
+        #[test]
+        fn a_filter_that_may_exempt_is_never_an_enforced_lock() {
+            /// (include list, exclude list, the lock it reads as)
+            type Case = (
+                &'static [&'static str],
+                &'static [&'static str],
+                NetworkLock,
+            );
+            const TENANT_SPS: &str = "ServicePrincipalsInMyTenant";
+            // (filter mode, whether a certain match stays certain)
+            let modes = [
+                (Some("include"), true),
+                (Some("exclude"), false),
+                (Some("somethingNew"), false),
+                (None, false),
+            ];
+            let enforced = NetworkLock::Enforced {
+                policy_ids: vec!["p1".into()],
+            };
+            for (mode, stays_certain) in modes {
+                let certain = if stays_certain {
+                    enforced.clone()
+                } else {
+                    NetworkLock::MayApply
+                };
+                // Client axis.
+                let on_client: [Case; 6] = [
+                    (&[SP], &[], certain.clone()),
+                    (&["All"], &[], certain.clone()),
+                    (&[TENANT_SPS], &[], certain.clone()),
+                    (&[], &[], NetworkLock::MayApply),
+                    (&[OTHER_SP], &[], NetworkLock::None),
+                    (&[TENANT_SPS], &[SP], NetworkLock::None),
+                ];
+                for (include, exclude, want) in on_client {
+                    let mut axis = clients(include, exclude);
+                    axis.service_principal_filter = Some(filter(mode));
+                    let mut p = textbook("p1");
+                    p.conditions.as_mut().unwrap().client_applications = Some(axis);
+                    assert_eq!(
+                        verdict(p),
+                        want,
+                        "clients {include:?} minus {exclude:?}, filter {mode:?}"
+                    );
+                }
+                // Resource axis.
+                let on_resource: [Case; 6] = [
+                    (&["All"], &[], certain.clone()),
+                    (&[G], &[], certain.clone()),
+                    (&["Office365"], &[], NetworkLock::MayApply),
+                    (&[], &[], NetworkLock::MayApply),
+                    (&[OTHER], &[], NetworkLock::None),
+                    (&["All"], &[G], NetworkLock::None),
+                ];
+                for (include, exclude, want) in on_resource {
+                    let mut axis = apps(include, exclude, &[]);
+                    axis.application_filter = Some(filter(mode));
+                    let mut p = textbook("p1");
+                    p.conditions.as_mut().unwrap().applications = Some(axis);
+                    assert_eq!(
+                        verdict(p),
+                        want,
+                        "resources {include:?} minus {exclude:?}, filter {mode:?}"
+                    );
+                }
+            }
+        }
+
+        /// One policy that may exempt the app doesn't hide another that locks it.
+        #[test]
+        fn a_certain_lock_beats_one_that_may_exempt() {
+            let mut p = textbook("p2");
+            p.conditions
+                .as_mut()
+                .unwrap()
+                .applications
+                .as_mut()
+                .unwrap()
+                .application_filter = Some(filter(Some("exclude")));
+            assert_eq!(
+                network_lock_for(&[p, textbook("p1")], SP, G),
+                NetworkLock::Enforced {
+                    policy_ids: vec!["p1".into()]
+                }
+            );
         }
 
         #[test]

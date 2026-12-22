@@ -40,7 +40,7 @@ use crate::dto::bulk::{
     BulkDisableSignInResult, BulkError, BulkGrantOutcome, BulkGrantResult, BulkOwnerOutcome,
     BulkProgress, BulkRemoveExpiredResult, BulkRemoveRedundantOutcome, BulkRemoveRedundantResult,
     BulkRestoreOutcome, BulkRestoreResult, BulkScopeOutcome, BulkScopeResult, BulkStageCertOutcome,
-    BulkStageCertResult, INTERRUPTED, LOST_TASK,
+    BulkStageCertResult, INTERRUPTED, LOST_TASK, SCOPED_WITH_WARNINGS,
 };
 use crate::dto::permissions::PermissionKind;
 use crate::state::{AppState, CancelToken};
@@ -1164,14 +1164,34 @@ pub async fn bulk_remove_redundant_permissions(
     })
 }
 
+/// One app's row from a bulk scoping run, from the warnings its core returned.
+/// Both cores answer `Ok` with warnings when the app is not confined as asked:
+/// it still reaches every mailbox or site, or a group or site was not applied.
+/// The single-app dialogs hold such a result on screen and keep the Fix; here
+/// the row carries the warnings under [`SCOPED_WITH_WARNINGS`], so the run
+/// never lists the app as scoped (`error: None`).
+fn scoped_outcome(object_id: String, result: Result<Vec<String>, UiError>) -> BulkScopeOutcome {
+    let error = match result {
+        Ok(warnings) if warnings.is_empty() => None,
+        Ok(warnings) => Some(BulkError {
+            code: SCOPED_WITH_WARNINGS.into(),
+            message: format!("Scoping ran with problems: {}", warnings.join(" ")),
+            retryable: false,
+        }),
+        Err(err) => Some(BulkError::from(err)),
+    };
+    BulkScopeOutcome { object_id, error }
+}
+
 /// Confines each selected app's org-wide mailbox permissions to the supplied
 /// `groups` via Exchange RBAC, reusing the shared scoping core
-/// ([`exchange::grant_exchange_mailbox_access`]) with `permissions: None` so
-/// **every** mail permission the app holds is scoped (the bulk semantic — one
-/// uniform group set across the whole selection). Grant-before-strip keeps each
-/// app reachable; the core busts caches per app. Sequential + cancel-aware;
-/// degrades to a per-app `error` (e.g. the signed-in user isn't an Exchange
-/// admin) instead of aborting the run.
+/// ([`exchange::scope_all_mailbox_access`]) so **every** mail permission the
+/// app declares is scoped, and one it only holds is reported (the bulk semantic
+/// — one uniform group set across the whole selection, with no one picking
+/// permissions per app). Grant-before-strip keeps each app reachable; the core
+/// busts caches per app. Sequential + cancel-aware; degrades to a per-app
+/// `error` (e.g. the signed-in user isn't an Exchange admin, or the app is not
+/// confined as asked: [`scoped_outcome`]) instead of aborting the run.
 #[tauri::command]
 pub async fn bulk_scope_mailbox_access(
     app_handle: AppHandle,
@@ -1192,18 +1212,11 @@ pub async fn bulk_scope_mailbox_access(
             let tenant_id = tenant_id.clone();
             let groups = groups.clone();
             async move {
-                let error = super::exchange::grant_exchange_mailbox_access(
-                    state,
-                    tenant_id,
-                    object_id.clone(),
-                    None,
-                    groups,
-                    true,
+                let result = super::exchange::scope_all_mailbox_access(
+                    &state, &tenant_id, &object_id, &groups,
                 )
-                .await
-                .err()
-                .map(BulkError::from);
-                BulkScopeOutcome { object_id, error }
+                .await;
+                scoped_outcome(object_id, result.map(|r| r.warnings))
             }
         },
     )
@@ -1220,7 +1233,8 @@ pub async fn bulk_scope_mailbox_access(
 /// single-app remediation ([`remediation::remediate_scope_sharepoint_access`])
 /// so the SP resolution, grant-before-strip, and cache busting match the
 /// one-click fix. Sequential + cancel-aware; per-app `error` on failure (e.g.
-/// `consent_required` when the SharePoint scope isn't consented).
+/// `consent_required` when the SharePoint scope isn't consented) and when the
+/// app still reaches every site or a site was not granted ([`scoped_outcome`]).
 #[tauri::command]
 pub async fn bulk_scope_sharepoint_access(
     app_handle: AppHandle,
@@ -1243,17 +1257,15 @@ pub async fn bulk_scope_sharepoint_access(
             let site_urls = site_urls.clone();
             let role = role.clone();
             async move {
-                let error = super::remediation::remediate_scope_sharepoint_access(
+                let result = super::remediation::remediate_scope_sharepoint_access(
                     state,
                     tenant_id,
                     object_id.clone(),
                     site_urls,
                     role,
                 )
-                .await
-                .err()
-                .map(BulkError::from);
-                BulkScopeOutcome { object_id, error }
+                .await;
+                scoped_outcome(object_id, result.map(|r| r.warnings))
             }
         },
     )
@@ -1899,6 +1911,37 @@ mod tests {
             object_id: object_id.into(),
             error,
         }
+    }
+
+    /// A scoping run lists an app as scoped only when its core came back
+    /// without warnings: one that still reaches every mailbox or site carries
+    /// the reason, and doesn't stop the run.
+    #[test]
+    fn a_scoping_that_is_not_effective_is_never_a_scoped_row() {
+        let clean = scoped_outcome("a".into(), Ok(Vec::new()));
+        assert_eq!(clean.object_id, "a");
+        assert!(clean.error.is_none());
+
+        let warned = scoped_outcome(
+            "b".into(),
+            Ok(vec![
+                "Scoping is NOT effective: x.".into(),
+                "group 'y' not found".into(),
+            ]),
+        );
+        assert!(!warned.session_fatal());
+        let error = warned.error.expect("a warned grant is not a scoped app");
+        assert_eq!(error.code, SCOPED_WITH_WARNINGS);
+        assert_eq!(
+            error.message,
+            "Scoping ran with problems: Scoping is NOT effective: x. group 'y' not found"
+        );
+
+        let failed = scoped_outcome(
+            "c".into(),
+            Err(UiError::new("refresh_missing", "sign in again", false)),
+        );
+        assert!(failed.session_fatal(), "a dead session still stops the run");
     }
 
     /// `(done, current_app)` per `bulk-progress` event, in order.

@@ -22,6 +22,8 @@ mod app_site_access;
 mod directory_roles;
 #[path = "gui/exchange_rbac_roles.rs"]
 mod exchange_rbac_roles;
+#[path = "gui/exchange_scoping_section.rs"]
+mod exchange_scoping_section;
 #[path = "gui/gallery.rs"]
 mod gallery;
 #[path = "gui/grant_expiry.rs"]

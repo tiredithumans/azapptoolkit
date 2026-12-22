@@ -39,11 +39,17 @@ fn tenant_role(id: &str, template: &str, name: &str) -> DirectoryRoleDto {
 /// Mounted as the panes do: with the principal's held Graph permissions (a
 /// tenant-wide read only, so a unit role is a real limit).
 fn mount() -> ts::Mounted {
-    ts::mount_view(|| {
+    mount_holding(&["User.Read.All"])
+}
+
+fn mount_holding(held: &'static [&'static str]) -> ts::Mounted {
+    ts::mount_view(move || {
         view! {
             <DirectoryRolesSection
                 sp_object_id=Signal::derive(|| SP.to_string())
-                held_values=Signal::derive(|| vec!["User.Read.All".to_string()])
+                held_values=Signal::derive(move || {
+                    held.iter().map(|v| v.to_string()).collect::<Vec<_>>()
+                })
             />
         }
     })
@@ -107,6 +113,25 @@ async fn a_covering_tenant_role_says_not_limited() {
     assert!(
         ts::body_contains("Not limited: also holds Global Administrator tenant-wide"),
         "a tenant-wide Global Administrator voids the unit limit"
+    );
+    assert!(!ts::body_contains("Writes limited to Finance"));
+}
+
+/// An app that can assign itself any role or permission can lift its own
+/// limit, so its line never says the writes are limited.
+#[wasm_bindgen_test]
+async fn a_permission_that_lifts_the_limit_says_not_limited() {
+    ts::reset();
+    ts::mock_ok("list_directory_roles", &vec![unit_role()]);
+    let _m = mount_holding(&["User.Read.All", "AppRoleAssignment.ReadWrite.All"]);
+    ts::wait_for(|| ts::body_contains("Not limited")).await;
+    assert!(
+        ts::body_contains(
+            "Not limited: also holds AppRoleAssignment.ReadWrite.All tenant-wide, so it can give \
+             itself tenant-wide write access again"
+        ),
+        "{}",
+        ts::body_text()
     );
     assert!(!ts::body_contains("Writes limited to Finance"));
 }

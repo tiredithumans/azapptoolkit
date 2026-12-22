@@ -82,17 +82,23 @@ operator sees the same list.
   service-principal-only principal (managed identity, foreign enterprise app) has no registration,
   so nothing is recorded and no section is offered.
 - **Reading back.** `list_app_item_scopes` reads each recorded resource's permission entries and
-  name in two scoped `$batch`es and reports `Granted { permission_id, roles }`, `NotGranted` (read,
+  name in two scoped `$batch`es and reports `Granted { permission_id, roles, other_entries }` (the
+  first of this app's entries, and how many more it holds there), `NotGranted` (read,
   and none is this app's), `Missing` (404) or `Unreadable`. A failed read is never `NotGranted`.
 - **Removing.** `remove_app_item_scope` re-reads the resource and deletes the entry only if it is
   **this app's** application grant (`not_this_apps_grant` otherwise), then forgets the record.
-  The grant is revoked by `app_id` and the record forgotten on `object_id`, two webview arguments,
-  so it first reads the registration and refuses unless it is `app_id`'s (`principal_mismatch`):
-  a mismatched pair revoked one app's grant and dropped another app's record. Without a
-  permission id it only forgets the record, but the row that showed "not granted" may be stale,
-  so it re-reads the resource first: an entry for this app keeps the record (`grant_exists`), and
-  so does an unreadable resource; only no entry or a 404 forgets it. Both paths therefore need
-  the SharePoint consent.
+  An app can hold several entries on one resource and only the confirmed one is deleted, so it
+  reads the resource again after the delete: while an entry of this app is left, or if that read
+  fails (a 404 is "gone"), the record stays and the result's `kept` tells the operator, who can
+  run Remove again. When the only entry left is the one just deleted, SharePoint answered from
+  before the delete: the record stays, and `kept` says to refresh rather than to remove "the
+  rest". The grant is revoked by `app_id` and the record forgotten on `object_id`, two webview
+  arguments, so it first reads the registration and refuses unless it is `app_id`'s
+  (`principal_mismatch`): a mismatched pair revoked one app's grant and dropped another app's
+  record. Without a permission id it only forgets the record, but the row that showed "not
+  granted" may be stale, so it re-reads the resource first: an entry for this app keeps the record
+  (`grant_exists`), and so does an unreadable resource; only no entry or a 404 forgets it. Both
+  paths therefore need the SharePoint consent.
 - **Grants made elsewhere** (before this version, in the Permission Tester, by script) are not in
   the record until tracked by URL (`track_app_item_scope`). The section's copy and empty state say
   so; the list is "what azapptoolkit recorded", never "everything this app can reach".
@@ -160,12 +166,12 @@ after Graph's is gone. An Office 365 SharePoint Online role index that could not
 "holds nothing there": when the principal holds a grant on a resource the check cannot identify,
 the result says it could not check.
 
-The warnings are the result, so every surface except the bulk bar shows them in full. The audit Fix
+The warnings are the result, so every surface shows them in full. The audit Fix
 keeps a warned conversion open and keeps the row's Fix (as a warned mailbox Fix does), and the Grant
 access wizard stays on its review step, listing them, with Done in place of Grant access; its
-host's reload waits until the wizard closes, because the hosts rebuild the subtree holding it. The
-bulk bar reports per-app errors only, so it still drops these warnings — a known gap, tracked
-separately.
+host's reload waits until the wizard closes, because the hosts rebuild the subtree holding it. A
+bulk run lists each warned app with its warnings and counts it as "not fully scoped", never as
+scoped (`bulk::scoped_outcome`): one mistyped URL leaves every selected app with its org-wide grant.
 
 The site list goes through `dedupe_targets`, as the item path's does, and a site already granted
 in this run (another spelling of its URL) is skipped: one site, one grant, one row in the count.

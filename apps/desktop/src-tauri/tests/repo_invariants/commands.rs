@@ -715,8 +715,9 @@ fn the_org_wide_strip_and_the_selected_grant_have_one_home() {
     );
 }
 
-/// `grant_exchange_mailbox_access` validates the request before it creates the
-/// app's service principal.
+/// `grant_app_mailbox_scope`, the body of `grant_exchange_mailbox_access` and
+/// the bulk run, validates the request before it creates the app's service
+/// principal.
 ///
 /// `ensure_service_principal` is a directory write — it adds an enterprise app
 /// when the app has none — and it used to run before `require_scopable_targets`,
@@ -725,22 +726,266 @@ fn the_org_wide_strip_and_the_selected_grant_have_one_home() {
 /// resource indexes, so the check can always come first.
 #[test]
 fn the_mailbox_grant_validates_before_it_creates_a_service_principal() {
-    let commands = super::sources::commands();
-    let cmd = commands
-        .iter()
-        .find(|c| c.name == "grant_exchange_mailbox_access")
-        .expect("grant_exchange_mailbox_access is a command");
-    let body = cmd.body.replace("\r\n", "\n");
+    let functions = super::sources::command_functions();
+    let named = |name: &str| {
+        functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("{name} exists"))
+    };
+    for entry in ["grant_exchange_mailbox_access", "scope_all_mailbox_access"] {
+        assert!(
+            super::sources::calls(&named(entry).body, "grant_app_mailbox_scope"),
+            "{entry} no longer runs grant_app_mailbox_scope, so this rule would not cover it"
+        );
+    }
+    let body = named("grant_app_mailbox_scope").body.replace("\r\n", "\n");
     let check = body
         .find("require_scopable_targets(")
-        .expect("the command validates its targets");
+        .expect("the grant validates its targets");
     // The method-call form, so a comment naming it cannot satisfy the rule.
     let create = body
         .find(".ensure_service_principal(")
-        .expect("the command ensures the Entra service principal");
+        .expect("the grant ensures the Entra service principal");
     assert!(
         check < create,
-        "grant_exchange_mailbox_access creates the service principal before it checks there is \
+        "grant_app_mailbox_scope creates the service principal before it checks there is \
          anything to scope"
     );
+}
+
+/// The two commands that scope a principal's mailbox access. Each reports every
+/// mail permission it leaves org-wide unless its caller says a person picked
+/// the permissions (`ReportUntargeted::for_picked`).
+const SCOPED_MAILBOX_GRANTS: [&str; 2] = [
+    "grant_exchange_mailbox_access",
+    "grant_managed_identity_scoped_exchange_access",
+];
+
+/// The one frontend file whose caller is a person picking permissions.
+const GRANT_WIZARD: &str = "components/scope_wizard.rs";
+
+/// Only the Grant access wizard says a person picked the permissions.
+///
+/// The audit's Fix computes its list from what an app declares, and a bare
+/// service principal's list comes from a tab or an audit older than its newest
+/// grant. Both once counted as picked, so a `Mail.ReadWrite` left org-wide went
+/// unmentioned behind a success toast. This reads every caller of the two
+/// commands in both trees rather than a list of files: a new entry point leaves
+/// the flag unset, or fails here.
+#[test]
+fn only_the_grant_wizard_says_a_person_picked_the_permissions() {
+    let mut offenders = Vec::new();
+    let (mut backend_calls, mut web_calls, mut wizard_calls) = (0, 0, 0);
+    for command in SCOPED_MAILBOX_GRANTS {
+        for (file, src) in super::sources::backend_modules() {
+            let (found, calls) = picked_flag_offenders(&file, &src, command, "None");
+            offenders.extend(found);
+            backend_calls += calls;
+        }
+        for (file, src) in super::sources::web_modules() {
+            let src = src.replace("\r\n", "\n");
+            let (found, calls) = picked_flag_offenders(&file, &src, command, "false");
+            offenders.extend(found);
+            web_calls += calls;
+            if file == GRANT_WIZARD {
+                wizard_calls += calls;
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "{}", offenders.join("\n"));
+    assert!(
+        backend_calls >= 1 && web_calls >= 5 && wizard_calls == 2,
+        "read {backend_calls} backend, {web_calls} frontend and {wizard_calls} wizard calls, so \
+         the scan no longer sees the callers it is about"
+    );
+
+    // An omitted flag must mean "not picked", and the short report must have no
+    // other way in: a core called with it directly would skip the flag.
+    for command in super::sources::commands() {
+        if SCOPED_MAILBOX_GRANTS.contains(&command.name.as_str()) {
+            assert!(
+                command.params.contains("permissions_picked: Option<bool>")
+                    && command
+                        .body
+                        .contains("report: ReportUntargeted::for_picked(permissions_picked),"),
+                "{} must take the flag as an Option and report by it",
+                command.name
+            );
+        }
+    }
+    let short: Vec<String> = super::sources::backend_modules()
+        .iter()
+        .flat_map(|(file, src)| {
+            let mask = super::sources::code_mask(src);
+            src.match_indices("::Blanket")
+                .filter(|(at, _)| mask[*at])
+                .map(|(at, _)| format!("{file}:{}", src[..at].matches('\n').count() + 1))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        short.len(),
+        1,
+        "only ReportUntargeted::for_picked may choose the short report: {short:?}"
+    );
+}
+
+/// What `src` does with `command` that the rule above does not allow, and how
+/// many calls it makes. `unset` is the flag's "not picked" spelling in that
+/// tree. A mention that is not a call, an import, a definition or the handler
+/// registration is refused too: through an alias or a function value the flag
+/// can't be read.
+fn picked_flag_offenders(
+    file: &str,
+    src: &str,
+    command: &str,
+    unset: &str,
+) -> (Vec<String>, usize) {
+    let mask = super::sources::code_mask(src);
+    let ident = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let (mut offenders, mut calls) = (Vec::new(), 0);
+    for (at, _) in src.match_indices(command) {
+        let end = at + command.len();
+        let (before, after) = (&src[..at], &src[end..]);
+        if ident(before.chars().next_back()) || ident(after.chars().next()) {
+            continue;
+        }
+        let place = format!("{file}:{} {command}", before.matches('\n').count() + 1);
+        if !mask[at] {
+            // A whole string literal is the IPC name; anything else is prose.
+            let literal = before.ends_with('"') && after.starts_with('"');
+            if literal && file != "bindings/exchange.rs" {
+                offenders.push(format!("{place}: invoked past its binding"));
+            }
+            continue;
+        }
+        if before.ends_with("fn ") {
+            continue;
+        }
+        if after.starts_with('(') {
+            calls += 1;
+            let flag = last_argument(src, &mask, end);
+            // The wizard's one variable for it, so both its calls say the same.
+            let allowed = if file == GRANT_WIZARD {
+                "permissions_picked"
+            } else {
+                unset
+            };
+            if flag != allowed {
+                offenders.push(format!("{place}: passes `{flag}`, not `{allowed}`"));
+            }
+            continue;
+        }
+        let registered = file == "lib.rs" && before.ends_with("commands::exchange::");
+        let imported = before.rfind("use ").is_some_and(|open| {
+            mask[open] && !(open..at).any(|i| mask[i] && src.as_bytes()[i] == b';')
+        }) && !after.trim_start().starts_with("as ");
+        if !registered && !imported {
+            offenders.push(format!("{place}: named without a call this rule can read"));
+        }
+    }
+    (offenders, calls)
+}
+
+/// The last argument of the call whose `(` is at `open`, without comments or
+/// whitespace.
+fn last_argument(src: &str, mask: &[bool], open: usize) -> String {
+    let (mut depth, mut args) = (0usize, vec![String::new()]);
+    for (i, c) in src[open..].char_indices() {
+        if !mask[open + i] || c.is_whitespace() {
+            continue;
+        }
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            break;
+        }
+        if depth == 1 && c == ',' {
+            args.push(String::new());
+        } else if let Some(arg) = args.last_mut() {
+            arg.push(c);
+        }
+    }
+    args.into_iter()
+        .rfind(|arg| !arg.is_empty())
+        .unwrap_or_default()
+}
+
+/// The scan above refuses each way a new caller could slip past it, and reads
+/// the shapes rustfmt gives an honest one.
+#[test]
+fn the_picked_flag_scan_reads_the_shapes_a_caller_can_take() {
+    let read = |file: &str, src: &str| picked_flag_offenders(file, src, "grant_x", "false");
+    for honest in [
+        "exchange::grant_x(&t, id, None, &groups, true, false).await",
+        "grant_x(\n    &t,\n    f(a, true),\n    true,\n    // Nobody picked, true or not.\n    false,\n)",
+    ] {
+        assert_eq!(read("views/a.rs", honest), (Vec::new(), 1), "{honest}");
+    }
+    for quiet in [
+        "use crate::bindings::exchange::{\n    grant_x, other,\n};",
+        "/// Calls [`grant_x`] with true.\nfn a() {}",
+        "pub async fn grant_x(\n    t: &str,\n) {}",
+        "my_grant_x(true); grant_x_twice(true);",
+    ] {
+        assert_eq!(read("views/a.rs", quiet), (Vec::new(), 0), "{quiet}");
+    }
+    for slips in [
+        "exchange::grant_x(&t, id, None, &groups, false, true).await",
+        "let picked = true;\ngrant_x(&t, false, picked)",
+        "use crate::bindings::exchange::grant_x as go;",
+        "use a::b;\nlet go = exchange::grant_x;",
+        "invoke_result(\"grant_x\", Args { permissions_picked: true })",
+    ] {
+        let (offenders, _) = read("views/a.rs", slips);
+        assert_eq!(offenders.len(), 1, "{slips}: {offenders:?}");
+    }
+    let picked = "exchange::grant_x(&t, id, Some(&perms), &groups, true, permissions_picked)";
+    assert_eq!(read(GRANT_WIZARD, picked), (Vec::new(), 1));
+}
+
+/// A bulk scoping row is built in one place, `bulk::scoped_outcome`, from the
+/// warnings its core returned.
+///
+/// A row built by hand, or from the core's error alone, listed an app whose
+/// sites were all mistyped as scoped. The rule used to name the two commands
+/// that exist, so a third would have passed unseen.
+#[test]
+fn every_bulk_scoping_row_keeps_its_cores_warnings() {
+    const ROW: &str = "BulkScopeOutcome {";
+    let (mut built, mut calls, mut offenders) = (0, 0, Vec::new());
+    for (file, src) in super::sources::backend_modules() {
+        let mask = super::sources::code_mask(&src);
+        for (at, _) in src.match_indices(ROW) {
+            // `-> BulkScopeOutcome {` is a signature.
+            if mask[at] && !src[..at].ends_with("-> ") {
+                built += 1;
+                offenders.push(format!("{file}:{}", src[..at].matches('\n').count() + 1));
+            }
+        }
+        for (at, name) in src.match_indices("scoped_outcome(") {
+            if !mask[at] || src[..at].ends_with("fn ") {
+                continue;
+            }
+            calls += 1;
+            let last = last_argument(&src, &mask, at + name.len() - 1);
+            assert_eq!(
+                last, "result.map(|r|r.warnings)",
+                "{file}: a bulk scoping row must carry its core's warnings"
+            );
+        }
+    }
+    let home = super::sources::command_functions()
+        .into_iter()
+        .find(|f| f.name == "scoped_outcome")
+        .expect("bulk::scoped_outcome exists");
+    assert!(
+        built == 1 && home.body.matches(ROW).count() == 1,
+        "only bulk::scoped_outcome may build a row: {offenders:?}"
+    );
+    assert!(calls >= 2, "read {calls} calls of scoped_outcome");
 }

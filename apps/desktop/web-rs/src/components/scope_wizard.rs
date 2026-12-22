@@ -59,7 +59,7 @@ use crate::components::ui::{Button, ButtonAppearance, Callout, Field, FormError,
 use crate::state::use_session;
 use crate::util::{count_noun, parse_lines};
 use azapptoolkit_core::audit::{is_unscopable_privileged, unmanaged_mechanism_for};
-use azapptoolkit_core::scoping::admin_unit::directory_write_mapping;
+use azapptoolkit_core::scoping::admin_unit::{covering_warning, directory_write_mapping};
 use azapptoolkit_core::scoping::{
     MICROSOFT_GRAPH_APP_ID, ScopeKind, SelectedScopeLevel, scope_kind_for, selected_scope_level_for,
 };
@@ -300,6 +300,10 @@ async fn apply_exchange_scoped(
     groups: Vec<String>,
 ) -> Result<Applied, UiError> {
     let perms = perm_values(&items);
+    // The operator chose these in step 1, so another mail permission left
+    // org-wide is their choice, not something to warn about. The only caller
+    // that may say so (`repo_invariants/commands.rs`).
+    let permissions_picked = true;
     let r = if let Some(object_id) = &target.object_id {
         for item in &items {
             permissions::declare_app_permission(
@@ -311,8 +315,15 @@ async fn apply_exchange_scoped(
             )
             .await?;
         }
-        exchange::grant_exchange_mailbox_access(&tenant_id, object_id, Some(&perms), &groups, true)
-            .await?
+        exchange::grant_exchange_mailbox_access(
+            &tenant_id,
+            object_id,
+            Some(&perms),
+            &groups,
+            true,
+            permissions_picked,
+        )
+        .await?
     } else {
         exchange::grant_managed_identity_scoped_exchange_access(
             &tenant_id,
@@ -322,6 +333,7 @@ async fn apply_exchange_scoped(
             &perms,
             &groups,
             true,
+            permissions_picked,
         )
         .await?
     };
@@ -611,12 +623,7 @@ async fn apply_admin_unit_scoped(
     }
     let mut warnings: Vec<String> = Vec::new();
     warnings.extend(r.kept_reason);
-    if let Some(covering) = r.covering_role {
-        warnings.push(format!(
-            "The app also holds {covering} tenant-wide, so its writes still reach everyone. \
-             Remove that role to make the limit real."
-        ));
-    }
+    warnings.extend(covering_warning(&r.covering));
     warnings.extend(r.warnings);
     Ok(Applied { summary, warnings })
 }
@@ -1164,13 +1171,13 @@ pub fn ScopeWizard(
                 "Grant {perms} org-wide. The app will reach EVERY resource in the tenant — use only when the permission genuinely needs tenant-wide reach.",
             ),
             ScopeMode::Managed | ScopeMode::Existing => format!(
-                "Grant {perms}, scoped to the chosen mailbox groups. The app will not have org-wide mailbox access.",
+                "Grant {perms}, scoped to the chosen mailbox groups. Any other org-wide mail permission this app holds stays, and can still reach every mailbox.",
             ),
             ScopeMode::Sites => format!(
                 "Grant {perms}, scoped to the chosen sites via Sites.Selected. The app will not have org-wide site access through Microsoft Graph's Sites.* permissions; if it reaches every site or file another way, the result says so.",
             ),
             ScopeMode::Items => format!(
-                "Grant {perms}, scoped to the chosen libraries, folders or files. The app reaches nothing else, and permission inheritance is broken on each target.",
+                "Grant {perms}, scoped to the chosen libraries, folders or files; permission inheritance is broken on each target. This removes nothing, so any wider SharePoint access this app already holds stays.",
             ),
             ScopeMode::AdminUnit => {
                 let role = selected.with(|s| {
@@ -1196,7 +1203,7 @@ pub fn ScopeWizard(
                         ""
                     };
                     format!(
-                        "Assign {role}, limited to this admin unit, in place of the tenant-wide {perms}. The app keeps reading the whole directory; its writes reach only the unit's members.{over_time}"
+                        "Assign {role}, limited to this admin unit, in place of the tenant-wide {perms}. The app keeps reading the whole directory; its writes reach only the unit's members, unless something else it holds lets it write tenant-wide (the result says so).{over_time}"
                     )
                 }
             }
