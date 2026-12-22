@@ -6,6 +6,8 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+## [0.39.1] - 2026-12-22
+
 ### Fixed
 
 - Revoke expired grants keeps a mailbox permission in API permissions while Exchange still gives the app access.

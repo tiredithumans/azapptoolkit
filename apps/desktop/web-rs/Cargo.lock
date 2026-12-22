@@ -93,7 +93,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "azapptoolkit-core"
-version = "0.39.0"
+version = "0.39.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -108,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "azapptoolkit-dto"
-version = "0.39.0"
+version = "0.39.1"
 dependencies = [
  "azapptoolkit-core",
  "jiff",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "azapptoolkit-web-rs"
-version = "0.39.0"
+version = "0.39.1"
 dependencies = [
  "azapptoolkit-core",
  "azapptoolkit-dto",
