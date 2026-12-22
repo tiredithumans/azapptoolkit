@@ -3439,16 +3439,18 @@ fn unit_line(item: &AuditItem) -> Option<&String> {
 #[test]
 fn a_role_over_units_is_named_with_them_and_scored_once() {
     let [sp_base, app_base] = scored_with_roles(Some(Vec::new())).map(|i| i.risk_score);
-    for (role, points, line) in [
+    for (role, points, level, line) in [
         (
             HELPDESK_ADMIN_ROLE,
             3,
+            RiskLevel::Low,
             "Admin roles limited to an admin unit: Helpdesk Administrator (Finance, Sales)",
         ),
         // Resets an administrator's sign-in methods when one is a member.
         (
             PRIVILEGED_AUTH_ADMIN_ROLE,
             10,
+            RiskLevel::Medium,
             "Admin roles limited to an admin unit: Privileged Authentication Administrator \
              (Finance, Sales)",
         ),
@@ -3460,6 +3462,9 @@ fn a_role_over_units_is_named_with_them_and_scored_once() {
         let [sp, app] = scored_with_roles(Some(held));
         assert_eq!(sp.risk_score, sp_base + points, "{line}");
         assert_eq!(app.risk_score, app_base + points, "{line}");
+        // Home leaves the group out, and its healthy line hides only over Medium
+        // and up: `card_lists` in `home_dashboard.rs` says which role does that.
+        assert_eq!(RiskLevel::from_score(points), level, "{line}");
         for item in [&sp, &app] {
             assert_eq!(unit_line(item).map(String::as_str), Some(line));
             assert!(role_line(item).is_none(), "{:?}", item.issues);

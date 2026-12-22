@@ -645,7 +645,8 @@ fn card_skeleton() -> impl IntoView {
 /// flagged by Identity Protection. An admin role limited to an admin unit is
 /// left out on purpose: the card is about reach across the tenant, and that role
 /// stops at its unit's members. The tier 0 one still rates its app Medium, which
-/// keeps the healthy line off. The counts themselves come from the summary's
+/// keeps the healthy line off. A single write role rates Low, so the healthy
+/// line can show over it. The counts themselves come from the summary's
 /// `PostureCounts`, the one shared source, so the card and the Security
 /// workbench can't disagree.
 fn card_lists(key: &str) -> bool {
