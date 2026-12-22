@@ -253,8 +253,10 @@ still unreadable, warned about ("cannot say"), never taken as "not held". The bu
 every warning (`bulk::scoped_outcome`): an app whose grant came back with any is not counted as
 scoped. The migration needs no line of its own: its targets are every held grant a policy could
 confine, so a blanket grant that stays keeps the legacy policy, and the KEPT note names it. A removal
-Graph answers with 404 counts as removed (`strip_app_role_grants`): the grant is gone, often by the
-same delete whose reply was lost.
+Graph answers with 404 is checked against one new list of the principal's assignments
+(`strip_app_role_grants`, as the downgrade's revoke does): gone is removed (often by the same delete
+whose reply was lost); still held, or a list that failed, is a failed removal, because a grant made
+moments earlier can be unknown to the replica that took the delete.
 RBAC grants union in Exchange too: `assign_scoped_roles` (both callers) reads the role snapshot and,
 via the pure `targets::orgwide_role_assignments`, adds one "Scoping is NOT effective for <role>"
 warning per **org-wide Exchange assignment** of a role being scoped (no management scope, AU or
