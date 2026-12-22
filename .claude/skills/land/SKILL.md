@@ -50,11 +50,15 @@ ambiguous, or if a gate fails.
 ## 4. Wait on CI, then merge + cleanup
 
 - Branch protection on `main` is **strict** with required checks — the merge waits on remote CI.
-  Watch with `gh pr checks <num> --watch`, starting about a minute after the PR is opened: before
-  the checks exist it exits 1 with "no checks reported". For long runs, use a background poll loop
+  Watch with `gh pr checks <num> --watch --required`, starting about a minute after the PR is
+  opened: before the checks exist it exits 1 with "no checks reported". For long runs, use a background poll loop
   on `gh pr view <num> --json statusCheckRollup` (sleep ~45s between polls).
-- A job that comes back `cancelled` with the annotation "not acquired by Runner" never ran: GitHub
-  had no macOS machine for it. `gh run rerun <run> --failed` and wait again, up to three times.
+- `Rust workspace (macos-latest)` is **not** required, because GitHub often has no machine for it.
+  Don't wait for it, but look at it once before merging. Still waiting, running, or `cancelled`
+  with the annotation "not acquired by Runner": merge. `retry-macos.yml` asks for a machine again,
+  and `main`'s own run tests it too. Failed for any other reason: a red check like the others.
+- Before any `gh run rerun`, check that no newer run on that branch is queued or running. A re-run
+  joins the branch's concurrency group again, so re-running an old run cancels the newer one.
 - If strict mode marks the branch behind (another PR merged first): `gh pr update-branch <num>`,
   then re-wait — that spawns a fresh CI cycle. With multiple PRs open, merges are therefore
   **sequential**, one CI cycle each (every merge re-behinds the others) — batch related changes

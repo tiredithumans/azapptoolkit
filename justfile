@@ -53,7 +53,7 @@ web-serve:
 web-build-release:
     trunk build --release --locked
 
-# Frontend debug build — used by `verify` and the CI `web` job.
+# Frontend debug build — used by `verify` and the CI `web-check` job.
 [working-directory('apps/desktop/web-rs')]
 web-build:
     trunk build --locked
@@ -208,7 +208,7 @@ web-itest-size:
 # every launch, so a dependency bump or a view that doubled it landed unnoticed.
 # It measures whatever `dist/` holds: run `just web-build-release` (or
 # `web-build-pages`) first. Deliberately NOT in `verify-full`, which builds the
-# frontend in debug and mirrors CI's debug-only `web` job; pages.yml and the
+# frontend in debug and mirrors CI's debug-only `web-check` job; pages.yml and the
 # release workflow's Linux leg, which already run the release Trunk build, call
 # it instead. WASM_WARN_KB is a soft ceiling (~1.5x the release wasm recorded in
 # docs/architecture/release-updater-demo.md): past it the recipe prints a WARN
@@ -439,7 +439,7 @@ web-test:
 # The machine-independent gates, shared by `verify` / `verify-ui` /
 # `verify-full` so the browser suite is named exactly once per entry point and
 # can never run twice in one invocation. Frontend tests run before the (slower)
-# web build, matching the CI web job and failing fast on a logic regression.
+# web build, failing fast on a logic regression (CI runs the two in parallel).
 
 # The machine-independent gates shared by every verify entry point.
 _verify-core: fmt-check clippy test doc web-fmt-check web-clippy web-test web-build web-doc

@@ -246,7 +246,7 @@ deploys it (needs Settings → Pages → Source = "GitHub Actions"). The `demo` 
 as a markdown table. It measures whatever `dist/` holds, so build first:
 `just web-build-release && just web-size`. `pages.yml` (after the demo build) and the release
 workflow's Linux leg (after "Build bundles") append the table to the job summary. It is not in
-`verify-full`, which builds the frontend in debug like CI's `web` job; `web-itest-size` gates only
+`verify-full`, which builds the frontend in debug like CI's `web-check` job; `web-itest-size` gates only
 the debug GUI-test shards.
 
 Baseline, 2026-09-27 (0.30.2 + `minify = "on_release"`, Trunk 0.21.14):

@@ -13,16 +13,19 @@ on:
   # Actions outage before this existed.
   workflow_dispatch:
   schedule:
-    # Weekly RustSec database refresh so we catch advisories filed after merge.
-    # Only the dependency-advisory jobs (audit/deny) run on this tick — the
-    # compile-heavy jobs are gated off `schedule` (see their `if:`), so the cron
-    # doesn't re-run a full 3-OS matrix it never needed.
-    - cron: "0 6 * * 1"
+    # Daily RustSec check, so a new advisory shows up here before it turns an
+    # unrelated PR red. Only the dependency-advisory jobs (audit/deny) run on
+    # this tick — the compile-heavy jobs are gated off `schedule` (see their
+    # `if:`), so the cron doesn't re-run a full 3-OS matrix it never needed.
+    - cron: "0 6 * * *"
 
 # A new push to the same branch/PR supersedes the in-flight run — without this
-# every PR update queues a duplicate full 3-OS matrix.
+# every PR update queues a duplicate full 3-OS matrix. The daily cron has a group
+# of its own: it runs on main's ref and would cancel main's push run.
+# A re-run joins its group again: re-running an OLD run cancels a newer one that is
+# still going.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: true
 
 # Least-privilege token for every job. Declared explicitly so a future change
@@ -41,7 +44,7 @@ jobs:
   # status check must still report on code=false (a path-filtered *workflow*
   # would instead leave required checks pending forever and block the merge), so
   # the downstream jobs skip in one of two ways:
-  #   - single-instance jobs (web, actionlint, audit, deny) skip at job level: a
+  #   - single-instance jobs (web*, actionlint, audit, deny) skip at job level: a
   #     skipped job reports its required check as satisfied;
   #   - the `rust` MATRIX job cannot: a job-level skip never expands the matrix,
   #     so the per-OS required checks "Rust workspace (<os>)" would never report.
@@ -98,7 +101,11 @@ jobs:
 
   rust:
     name: Rust workspace (${{ matrix.os }})
-    # The weekly cron only needs audit/deny; skip the compile-heavy matrix on it.
+    # The macOS leg is NOT a required check: GitHub regularly has no macOS machine
+    # and cancels the job after 15 minutes, which blocked merges for over an hour.
+    # It still runs and reports, retry-macos.yml asks again for a machine, and a
+    # release waits for it to pass on main (.claude/skills/release §5).
+    # The cron only needs audit/deny; skip the compile-heavy matrix on it.
     if: github.event_name != 'schedule'
     needs: changes
     runs-on: ${{ matrix.os }}
@@ -135,7 +142,12 @@ jobs:
           tool: just
       - name: Install system deps (Linux)
         if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.code == 'true'
+        # A stalled mirror once held this step for the job's whole 30 minutes: give
+        # up on a silent connection, try it again, and bound the step.
+        timeout-minutes: 10
         run: |
+          printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' |
+            sudo tee /etc/apt/apt.conf.d/99-stalled-mirror
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
       - name: fmt
@@ -153,15 +165,20 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: just test
 
-  web:
-    name: Frontend (Leptos/WASM)
-    # Skipped on the weekly cron (audit/deny only) and on docs-only changes. A
-    # skipped job reports its required check as satisfied, so the merge gate stays
-    # green without running the WASM build / GUI tests.
+  # The frontend gates run as three parallel jobs. In one job they were the whole
+  # PR's long pole (12 of 12.4 minutes): each of these tools builds web-rs again
+  # for its own target, profile or features, so they share almost nothing and lose
+  # nothing by running apart. `web` below reports them as ONE required check: a new
+  # `web-*` job must join its `needs` (pinned by
+  # `the_frontend_check_covers_every_frontend_job`). web-rs is excluded from the
+  # root workspace, so the `rust` job's fmt, clippy and doc never reach it.
+  # All are skipped on the cron (audit/deny only) and on docs-only changes.
+  web-check:
+    name: Frontend lint + build
     if: github.event_name != 'schedule' && needs.changes.outputs.code == 'true'
     needs: changes
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
@@ -176,29 +193,61 @@ jobs:
           # trunk is version-pinned (like cargo-deny) so the release build and its
           # minifier (Trunk.toml `minify`) are reproducible across CI, Pages and
           # release; bump it in all three workflows together.
-          tool: just,trunk@0.22.2,wasm-pack
-      # web-rs is excluded from the root workspace, so the `rust` job's
-      # `cargo fmt --all` does not reach it — format-check it here.
+          tool: just,trunk@0.22.2
       - name: fmt
         run: just web-fmt-check
-      # web-rs is excluded from the root workspace, so the `rust` job's clippy
-      # never reaches this IPC-privileged tier — lint it here (wasm target,
-      # -D warnings), mirroring the backend fmt→clippy→test order.
+      # The IPC-privileged tier, linted for the wasm target with -D warnings.
       - name: clippy
         run: just web-clippy
-      - name: Test frontend
-        run: just web-test
       - name: Build frontend
         run: just web-build
-      # The wasm tree's own rustdoc gate — web-rs is excluded from the root
-      # workspace, so the `rust` job's `just doc` never reaches it.
+      # The wasm tree's own rustdoc gate.
       - name: docs
         run: just web-doc
+
+  web-test:
+    name: Frontend unit tests
+    if: github.event_name != 'schedule' && needs.changes.outputs.code == 'true'
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/desktop/web-rs
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: just
+      - name: Test frontend
+        run: just web-test
+
+  web-gui:
+    name: Frontend GUI tests
+    if: github.event_name != 'schedule' && needs.changes.outputs.code == 'true'
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/desktop/web-rs
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: just,wasm-pack
       # GUI functionality tests in a headless browser (mocked Tauri IPC, no
       # tenant). Pin the runner's chromedriver — GitHub keeps it version-matched
       # to the installed Chrome — so wasm-pack uses it instead of downloading a
       # copy that may mismatch and fail to start a session.
       - name: GUI tests (headless Chrome)
+        # A browser that hangs once held the job for its whole 30 minutes. The
+        # slowest good run took 8.
+        timeout-minutes: 12
         run: just web-itest --chromedriver "$CHROMEWEBDRIVER/chromedriver"
       # The shard layout above only works while each binary stays under what
       # headless Chrome will instantiate. Nothing measured that ceiling, so a
@@ -208,9 +257,31 @@ jobs:
       - name: GUI test shard size ceiling
         run: just web-itest-size
 
+  web:
+    # The name branch protection requires. Don't rename it.
+    name: Frontend (Leptos/WASM)
+    # `always()`, because a job whose `needs` failed is otherwise SKIPPED, and a
+    # skipped job reports its required check as satisfied. Not `!cancelled()`: that
+    # skips it in a cancelled run, so an unfinished run would count too. Docs-only changes skip
+    # it on purpose; the test is `!= 'false'`, not `== 'true'`, so it still runs,
+    # and fails, when the change detector itself failed and set no output.
+    if: always() && github.event_name != 'schedule' && needs.changes.outputs.code != 'false'
+    needs: [changes, web-check, web-test, web-gui]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every frontend job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "changes, web-check, web-test, web-gui: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then exit 1; fi
+          done
+
   actionlint:
     name: actionlint
-    # Skipped on the weekly cron and on docs-only changes (no workflow files
+    # Skipped on the cron and on docs-only changes (no workflow files
     # touched). Skipped job ⇒ the required check still reports satisfied.
     if: github.event_name != 'schedule' && needs.changes.outputs.code == 'true'
     needs: changes
@@ -277,7 +348,7 @@ jobs:
 
   audit:
     name: cargo-audit
-    # Runs on code/dependency changes and on the weekly cron (the change-detection
+    # Runs on code/dependency changes and on the daily cron (the change-detection
     # job reports code=true for schedule events). Docs-only changes skip it — no
     # dependencies changed — and the skipped job keeps the required check satisfied.
     if: needs.changes.outputs.code == 'true'
@@ -300,7 +371,7 @@ jobs:
 
   deny:
     name: cargo-deny
-    # Same gating as audit: code/dependency changes and the weekly cron run it;
+    # Same gating as audit: code/dependency changes and the daily cron run it;
     # docs-only changes skip it, leaving the required check satisfied.
     if: needs.changes.outputs.code == 'true'
     needs: changes

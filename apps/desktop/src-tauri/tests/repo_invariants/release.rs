@@ -1178,7 +1178,7 @@ fn tauri_cli_pin_agrees_across_files_and_tracks_the_locked_runtime() {
 }
 
 /// The release workflow restores no build cache. rust-cache keys are per job
-/// and `main` only ever saves `rust`, `web` and `analyze` caches, so a tag run's
+/// and `main` only ever saves `rust`, `web-*` and `analyze` caches, so a tag run's
 /// `guard` and `build` jobs find none (every leg of v0.33.3–v0.34.0 logged "No
 /// cache found"); what they saved went under the tag ref, which no later run
 /// can restore, and each tag's ~1.7 GiB crowded main's caches out of the 10 GB
@@ -1377,4 +1377,109 @@ fn pages_workflow_grants_the_deploy_token_only_to_the_deploy_job() {
             }
         }
     }
+}
+
+/// Branch protection requires ONE frontend check, `Frontend (Leptos/WASM)`: the
+/// `web` job, which runs nothing itself and passes only when every `web-*` job
+/// did. A `web-*` job missing from its `needs` could fail and still merge. So
+/// could every one of them without `always()`: a job whose `needs` failed is
+/// skipped, and a skipped job satisfies its required check.
+#[test]
+fn the_frontend_check_covers_every_frontend_job() {
+    let ci = include_str!("../../../../../.github/workflows/ci.yml");
+    let lines: Vec<&str> = ci.lines().collect();
+    let jobs = workflow_jobs(&lines, "ci.yml");
+
+    let parts: Vec<&str> = jobs
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| name.starts_with("web-"))
+        .collect();
+    assert!(
+        parts.len() >= 3,
+        "found only {parts:?} as `web-*` jobs in ci.yml; were they renamed? This rule finds \
+         them by that prefix"
+    );
+
+    let (_, body) = jobs
+        .iter()
+        .find(|(name, _)| name == "web")
+        .expect("ci.yml lost its `web` job, the required `Frontend (Leptos/WASM)` check");
+    let entries: Vec<&str> = body.iter().map(|l| yaml_entry(l)).collect();
+    assert!(
+        entries.contains(&"name: Frontend (Leptos/WASM)"),
+        "branch protection requires a check named exactly `Frontend (Leptos/WASM)`; under any \
+         other name it never reports and every PR stays blocked"
+    );
+    let needs: Vec<&str> = entries
+        .iter()
+        .find_map(|e| e.strip_prefix("needs: [")?.strip_suffix(']'))
+        .expect("the `web` job has no `needs: [...]` list")
+        .split(',')
+        .map(str::trim)
+        .collect();
+    for job in parts.iter().chain(&["changes"]) {
+        assert!(
+            needs.contains(job),
+            "job `{job}` is not in the `web` job's `needs`, so its failure would not block a merge"
+        );
+    }
+    assert!(
+        entries.contains(
+            &"if: always() && github.event_name != 'schedule' && needs.changes.outputs.code != 'false'"
+        ),
+        "the `web` job must run whenever a frontend job failed, the run was cancelled, or the \
+         change detector died without an answer (hence `!= 'false'`): in each of those a \
+         narrower `if:` skips it, and a skipped required check counts as passed"
+    );
+    for (name, body) in jobs
+        .iter()
+        .filter(|(n, _)| n == "web" || n.starts_with("web-"))
+    {
+        assert!(
+            !body
+                .iter()
+                .any(|l| yaml_entry(l).starts_with("continue-on-error")),
+            "job `{name}`: `continue-on-error` reports a failure as `success`"
+        );
+    }
+    assert!(
+        entries.contains(&"RESULTS: ${{ join(needs.*.result, ' ') }}")
+            && entries.contains(&"if [ \"$result\" != success ]; then exit 1; fi"),
+        "the `web` job no longer fails on a `needs` result other than `success`"
+    );
+}
+
+/// `retry-macos.yml` runs on `workflow_run`: main's copy of the file, with a
+/// token that can write, also when the run it answers came from a fork. It is
+/// safe only while it runs none of that run's code and never splices one of its
+/// values (a branch name is the author's to choose) into the script.
+#[test]
+fn the_retry_workflow_runs_no_code_from_the_run_it_retries() {
+    let retry = include_str!("../../../../../.github/workflows/retry-macos.yml");
+    let lines: Vec<&str> = retry.lines().collect();
+    assert_eq!(
+        top_level_permissions(&lines, "retry-macos.yml"),
+        ["actions: write", "checks: read", "pull-requests: read"],
+        "retry-macos.yml needs exactly these grants"
+    );
+
+    let jobs = workflow_jobs(&lines, "retry-macos.yml");
+    assert_eq!(jobs.len(), 1, "retry-macos.yml has one job");
+    let (_, body) = &jobs[0];
+    let entries: Vec<&str> = body.iter().map(|l| yaml_entry(l)).collect();
+    assert!(
+        !entries
+            .iter()
+            .any(|e| e.contains("uses:") || e.starts_with("permissions:")),
+        "retry-macos.yml must check out nothing, use no action and widen no grant"
+    );
+    let script = entries
+        .iter()
+        .position(|e| *e == "run: |")
+        .expect("retry-macos.yml lost its `run: |` step");
+    assert!(
+        !entries[script..].iter().any(|e| e.contains("${{")),
+        "retry-macos.yml's script takes event values through `env`, never spliced in"
+    );
 }

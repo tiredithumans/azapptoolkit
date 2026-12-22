@@ -76,7 +76,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
       # No rust-cache: its keys are per job and main only ever saves `rust`,
-      # `web` and `analyze` caches, so a tag run's guard/build jobs find none
+      # `web-*` and `analyze` caches, so a tag run's guard/build jobs find none
       # (every leg of v0.33.3–v0.34.0 logged "No cache found"); what they saved
       # went under the tag ref, unreachable from any later run, and each tag's
       # ~1.7 GiB crowded main's caches out of the 10 GB quota. Pinned by
@@ -141,7 +141,11 @@ jobs:
 
       - name: Install Linux build deps
         if: runner.os == 'Linux'
+        # Same stalled-mirror guard as ci.yml.
+        timeout-minutes: 10
         run: |
+          printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' |
+            sudo tee /etc/apt/apt.conf.d/99-stalled-mirror
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
 
