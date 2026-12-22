@@ -6,6 +6,11 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+### Added
+
+- The security audit now flags apps holding an admin role such as Global Administrator, and scores them for it.
+- The security audit now flags and scores secrets and certificates hidden on a service principal.
+
 ### Changed
 
 - The security audit now lists other tenants' apps whose only broad access is delegated consent for every user.
@@ -33,6 +38,8 @@ After 0.34.1, each change is one line written for the person using the app.
 - Changing page no longer closes the New application wizard while it shows a new client secret.
 - If a new secret or certificate finishes after its view was closed, a message now says which one to remove.
 - Rotate into Key Vault now reports an old secret it could not remove even if you closed that app's details.
+- The security audit no longer misses a service principal that was added in the last hour.
+- Home no longer says the tenant looks healthy while the audit rates any app Medium, High or Critical.
 
 ### Security
 

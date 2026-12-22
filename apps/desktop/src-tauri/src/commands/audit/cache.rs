@@ -64,11 +64,13 @@ impl CachedAuditRun {
     /// here covered the whole tenant by construction; and `completed_at` is the
     /// stamp the RUN wrote, never a read's time — "scanned just now" about an
     /// hour-old scan is the false claim that field exists to stop.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         tenant_id: String,
         completed_at: String,
         items: Vec<AuditItem>,
         mailbox_scoping_resolved: bool,
+        directory_roles_unavailable: bool,
         credential_policy_available: bool,
         credential_policy_max_days: Option<i64>,
         unmatched_risky_principals: usize,
@@ -88,6 +90,7 @@ impl CachedAuditRun {
             completed_at: Some(completed_at.clone()),
             mailbox_scoping_resolved,
             unmatched_risky_principals,
+            directory_roles_unavailable,
         };
         Self {
             completed_at,
@@ -105,13 +108,16 @@ impl CachedAuditRun {
 
     /// What Home shows of this run ([`get_cached_audit_summary`]).
     pub(crate) fn summary(&self) -> CachedAuditSummary {
-        CachedAuditSummary::from_items(
-            self.items(),
-            Some(self.completed_at.clone()),
-            self.credential_policy_available,
-            self.credential_policy_max_days,
-            self.result.unmatched_risky_principals,
-        )
+        CachedAuditSummary {
+            directory_roles_unavailable: self.result.directory_roles_unavailable,
+            ..CachedAuditSummary::from_items(
+                self.items(),
+                Some(self.completed_at.clone()),
+                self.credential_policy_available,
+                self.credential_policy_max_days,
+                self.result.unmatched_risky_principals,
+            )
+        }
     }
 }
 

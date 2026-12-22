@@ -6,6 +6,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, Header
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use azapptoolkit_core::audit::SpCredentialRow;
 use azapptoolkit_core::cache::{Cache, CacheKind};
 use azapptoolkit_core::models::{
     ActiveDirectoryRole, AdminConsentRequestPolicy, AppCredentialSignInActivity,

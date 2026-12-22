@@ -2407,8 +2407,10 @@ fn the_full_application_list_scan_has_one_home() {
     );
 }
 
-/// The service-principal index scan has exactly one home:
-/// `applications::sp_index_cached`, behind the index's single-flight gate.
+/// The service-principal index scan has exactly one home,
+/// `applications::scan_sp_index`, and only runs behind the index's single-flight
+/// gate: from `sp_index_cached` on a miss, or `sp_index_reread` for a reader
+/// with proof the cached copy is out of date.
 ///
 /// Six surfaces read the index, and on a cold tenant they fire together. The
 /// audit's prefetch checked the cache and then ran the scan itself, outside
@@ -2421,7 +2423,16 @@ fn the_sp_index_scan_has_one_home() {
     const HOME: &str = "commands/applications/cache.rs";
     let mut offenders: Vec<String> = Vec::new();
     let mut total = 0usize;
+    let mut callers: Vec<String> = Vec::new();
     for (name, src) in super::sources::command_modules() {
+        for f in super::sources::functions_in(&src) {
+            if f.body.contains("scan_sp_index(") {
+                if !f.body.contains(".single_flight(") {
+                    offenders.push(format!("{name}: `{}` scans outside the gate", f.name));
+                }
+                callers.push(f.name);
+            }
+        }
         let found = src
             .lines()
             .filter(|l| {
@@ -2445,6 +2456,38 @@ fn the_sp_index_scan_has_one_home() {
         total, 1,
         "the scan counter found {total} call site(s) — the source walk or the matcher is broken"
     );
+    callers.sort();
+    assert_eq!(callers, ["sp_index_cached", "sp_index_reread"]);
+}
+
+/// `run_audit` replaces an out-of-date index before anything joins on it: the
+/// SP-only candidates, the per-app lookups and the count of flagged principals
+/// with no row. A join above that line would work on the old copy, and a
+/// service principal added since would be missing or counted as unmatched.
+/// `run_audit` needs an `AppHandle`, so only its source can show the order.
+#[test]
+fn the_audit_uses_the_index_only_once_it_is_current() {
+    let (_, src) = super::sources::command_modules()
+        .into_iter()
+        .find(|(name, _)| name == "commands/audit/run.rs")
+        .expect("the audit runner moved");
+    let run = super::sources::functions_in(&src)
+        .into_iter()
+        .find(|f| f.name == "run_audit")
+        .expect("run_audit moved");
+    let (flat, _) = flatten_out_whitespace(&run.body);
+    let refreshed = flat
+        .find("refresh_outdated_sp_index(")
+        .expect("run_audit no longer refreshes an out-of-date index");
+    for joined in [
+        "sp_audit_candidates(&sp_index,",
+        "RunSps::new(Arc::clone(&sp_index))",
+        "risky.unmatched(&sp_index,",
+    ] {
+        let at: Vec<usize> = flat.match_indices(joined).map(|(at, _)| at).collect();
+        assert_eq!(at.len(), 1, "`{joined}` is used {} times", at.len());
+        assert!(at[0] > refreshed, "`{joined}` runs before the refresh");
+    }
 }
 
 /// The audit run is written to the cache **only** inside

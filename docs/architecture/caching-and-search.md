@@ -82,7 +82,10 @@ thousands of per-app `app_detail|…` / `mail_scopes|…` writes sharing their b
 entry that costs a full directory scan to rebuild). **Footgun:** a typed entry read untyped reads as
 a *miss*, silently costing a tenant-wide rescan — pinned by a test per index.
 
-The SP index scan itself runs only inside `sp_index_cached`, behind its single-flight gate. The
+The SP index scan itself (`scan_sp_index`) runs only behind the index's single-flight gate: from
+`sp_index_cached` on a miss, and from `sp_index_reread`, which scans although a copy is cached. The
+second is for a reader with proof that the copy is out of date, and its one caller is the audit
+(`refresh_outdated_sp_index`, when its live credential read lists a principal the index lacks). The
 audit's prefetch used to check the cache and then scan on its own, so an audit started beside a
 cold list, search or backup read paged all of `/servicePrincipals` a second time (pinned by
 `repo_invariants::the_sp_index_scan_has_one_home`).
