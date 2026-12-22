@@ -480,8 +480,9 @@ branch, so two workflows keep auto-merge moving:
 
 - `dependabot-auto-merge.yml` turns on auto-merge (merge commit) for Dependabot's compatible
   updates, the `cargo-minor-patch` and `actions` groups. Breaking bumps, a 0.x minor included, wait
-  until they are 30 days old and someone has read them (`.claude/skills/maintain` §3). It skips a
-  draft, which is what the maintenance run turns a PR into when its read stops it.
+  until they are 30 days old and someone has read them (`.claude/skills/maintain` §3). So does a PR
+  whose lockfile holds a version less than a week old, which Dependabot's cooldown does not prevent.
+  It skips a draft, which is what the maintenance run turns a PR into when its read stops it.
 - `update-behind-prs.yml` runs after every push to `main` (or by hand from the Actions tab) and
   updates each open auto-merge PR that has fallen behind, which re-runs its CI.
 
