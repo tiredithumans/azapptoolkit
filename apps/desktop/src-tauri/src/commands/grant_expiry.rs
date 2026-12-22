@@ -505,9 +505,9 @@ async fn held_in_exchange(
 /// [`remediate_revoke_expired_grants`]'s core, at `now`: acts only on the
 /// `confirmed` grants that are still tagged and still past their date.
 ///
-/// `exo` answers one question, asked only for a mailbox permission whose grant
-/// was already gone and which is still declared: whether Exchange still gives
-/// it ([`held_in_exchange`]).
+/// `exo` answers one question, asked only for a mailbox permission no longer
+/// granted (revoked now or gone already) and still declared: whether Exchange
+/// still gives it ([`held_in_exchange`]).
 pub(crate) async fn revoke_expired(
     state: &AppState,
     tenant_id: &str,
@@ -646,8 +646,56 @@ pub(crate) async fn revoke_expired(
             .is_some_and(|app| declares(&app.required_resource_access, e))
     };
     let names_of = |es: &[GrantExpiry]| es.iter().map(name).collect::<Vec<_>>().join(", ");
+    // Unresolved but possibly still held: kept, and reported failed with why.
+    result.failed.extend(plan.unresolved.iter().map(name));
+    if !plan.unresolved.is_empty() {
+        let names: Vec<String> = plan.unresolved.iter().map(name).collect();
+        result.warnings.push(format!(
+            "Couldn't confirm {}: its resource didn't resolve, so the expiry is kept. Try again later.",
+            names.join(", ")
+        ));
+    }
+    result.regranted.extend(plan.regranted.iter().map(name));
+    let mut gone = plan.gone;
+    let mut revoked: Vec<GrantExpiry> = Vec::new();
+    let mut stopped = false;
+    for (assignment_id, e) in plan.revoke {
+        if stopped {
+            result.failed.push(name(&e));
+            continue;
+        }
+        match client
+            .remove_app_role_assignment(&sp_id, &assignment_id)
+            .await
+        {
+            Ok(()) => {
+                if !result.revoked.contains(&name(&e)) {
+                    result.revoked.push(name(&e));
+                }
+                revoked.push(e);
+            }
+            // Listed as held just now, so most likely this revoke landing and
+            // its replay answering 404: gone like any other.
+            Err(GraphError::NotFound(_)) => gone.push(e),
+            // Refused, or an outcome Graph never reported: the expiry and the
+            // declaration stay, and the next run sees whether it landed.
+            Err(err) => {
+                tracing::warn!(code = err.ui_code(), "expired grants: revoke failed");
+                let ui = UiError::from(err);
+                // A dead session fails every later call too: stop here.
+                stopped = ui.is_reauth_fatal();
+                if result.error.is_none() {
+                    result.error = Some(ui);
+                }
+                result.failed.push(name(&e));
+            }
+        }
+    }
+
+    // Asked for a grant revoked just now too: the app may hold a limited role
+    // in Exchange beside it, which only the declaration shows.
     let mut mailbox: Vec<(GrantExpiry, ScopableMailPermission)> = Vec::new();
-    for e in plan.gone.iter().filter(|e| is_declared(e)) {
+    for e in gone.iter().chain(&revoked).filter(|e| is_declared(e)) {
         let value = role_names
             .get(&(e.resource_app_id.clone(), e.app_role_id.clone()))
             .filter(|v| !v.is_empty());
@@ -704,7 +752,7 @@ pub(crate) async fn revoke_expired(
             }
         }
     }
-    for e in &plan.gone {
+    for e in &gone {
         if kept_declared.contains(e) {
             result.kept_in_exchange.push(name(e));
         } else {
@@ -714,50 +762,12 @@ pub(crate) async fn revoke_expired(
             }
         }
     }
-    // Unresolved but possibly still held: kept, and reported failed with why.
-    result.failed.extend(plan.unresolved.iter().map(name));
-    if !plan.unresolved.is_empty() {
-        let names: Vec<String> = plan.unresolved.iter().map(name).collect();
-        result.warnings.push(format!(
-            "Couldn't confirm {}: its resource didn't resolve, so the expiry is kept. Try again later.",
-            names.join(", ")
-        ));
-    }
-    result.regranted.extend(plan.regranted.iter().map(name));
-    let mut stopped = false;
-    for (assignment_id, e) in plan.revoke {
-        if stopped {
-            result.failed.push(name(&e));
-            continue;
-        }
-        match client
-            .remove_app_role_assignment(&sp_id, &assignment_id)
-            .await
-        {
-            Ok(()) => {
-                if !result.revoked.contains(&name(&e)) {
-                    result.revoked.push(name(&e));
-                }
-                ended.push(e);
-            }
-            // Listed as held just now, so most likely this revoke landing and
-            // its replay answering 404: ended like any other.
-            Err(GraphError::NotFound(_)) => {
-                result.already_gone.push(name(&e));
-                ended.push(e);
-            }
-            // Refused, or an outcome Graph never reported: the expiry and the
-            // declaration stay, and the next run sees whether it landed.
-            Err(err) => {
-                tracing::warn!(code = err.ui_code(), "expired grants: revoke failed");
-                let ui = UiError::from(err);
-                // A dead session fails every later call too: stop here.
-                stopped = ui.is_reauth_fatal();
-                if result.error.is_none() {
-                    result.error = Some(ui);
-                }
-                result.failed.push(name(&e));
-            }
+    // Already reported as revoked; a kept declaration is said besides.
+    for e in revoked {
+        if kept_declared.contains(&e) {
+            result.kept_in_exchange.push(name(&e));
+        } else if !expiry_stays.contains(&e) {
+            ended.push(e);
         }
     }
 
@@ -823,7 +833,7 @@ pub(crate) async fn revoke_expired(
             }
         }
     }
-    if !result.revoked.is_empty() || tags_written || !ended.is_empty() {
+    if !result.revoked.is_empty() || tags_written || !gone.is_empty() {
         invalidate_app_detail_state(&state.cache, tenant_id);
     }
     Ok(result)
@@ -1480,6 +1490,59 @@ mod tests {
             assert_eq!(r.warnings.len(), 1, "{r:?}");
             assert!(r.warnings[0].contains("Exchange not available"), "{r:?}");
             assert!(r.error.is_none(), "not a failure of the revoke: {r:?}");
+        }
+
+        /// The same three answers for a `Mail.Read` this run revokes itself: an
+        /// app can hold a limited Exchange role beside the org-wide grant, and
+        /// only the declaration shows it.
+        #[tokio::test]
+        async fn a_mail_permission_revoked_now_is_looked_up_in_exchange_too() {
+            async fn app_with_a_held_mail_grant(server: &MockServer) {
+                mount_sp_tags(server, &[tag(ROLE, "2026-11-01")]).await;
+                mount_app(server).await;
+                mount_resource_naming(server, "Mail.Read").await;
+                mount_assignments(server, &[("a-1", ROLE, "2026-01-01T00:00:00Z")]).await;
+                expect_delete(server, "a-1", 204, 1).await;
+            }
+            let mail = vec!["Mail.Read".to_string()];
+
+            // Still given: declared, undated.
+            let server = MockServer::start().await;
+            app_with_a_held_mail_grant(&server).await;
+            no_manifest_write(&server).await;
+            expect_sp_tags(&server, &[], 1).await;
+            let r = fix_the_app_with_exchange(
+                &server,
+                serde_json::json!([{
+                    "RoleName": "Application Mail.Read",
+                    "GrantedPermissions": "Mail.Read",
+                    "AllowedResourceScope": "app_scope",
+                    "ScopeType": "CustomRecipientScope",
+                    "InScope": "Not Run"
+                }]),
+            )
+            .await;
+            assert_eq!((&r.revoked, &r.kept_in_exchange), (&mail, &mail));
+            assert!(r.already_gone.is_empty() && r.warnings.is_empty(), "{r:?}");
+
+            // Not given: out of the manifest.
+            let server = MockServer::start().await;
+            app_with_a_held_mail_grant(&server).await;
+            expect_manifest_without_role(&server, 204).await;
+            expect_sp_tags(&server, &[], 1).await;
+            let r = fix_the_app_with_exchange(&server, serde_json::json!([])).await;
+            assert_eq!(r.revoked, mail);
+            assert!(r.kept_in_exchange.is_empty() && r.warnings.is_empty());
+
+            // Unreadable: revoked all the same, the rest left with a warning.
+            let server = MockServer::start().await;
+            app_with_a_held_mail_grant(&server).await;
+            no_manifest_write(&server).await;
+            no_sp_tag_write(&server).await;
+            let r = fix_the_app(&AppState::for_test(T, &server.uri())).await;
+            assert_eq!(r.revoked, mail);
+            assert_eq!(r.warnings.len(), 1, "{r:?}");
+            assert!(r.warnings[0].contains("Mail.Read"), "{r:?}");
         }
 
         /// The Fix for a gone `Mail.Read` ([`ROLE`]) and a held

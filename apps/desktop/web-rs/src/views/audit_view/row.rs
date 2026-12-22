@@ -608,7 +608,7 @@ fn RevokeExpiredGrantsAction(
             <ConfirmDialog
                 open=Signal::derive(move || open.get())
                 title="Revoke expired grants?"
-                body="Revokes these application permissions now: their expiry dates have passed. On an app registration they're also removed from its API permissions. A mailbox permission that was already revoked stays there if Exchange still gives it to the app. To keep one, cancel and set a new expiry on the Permissions tab instead."
+                body="Revokes these application permissions now: their expiry dates have passed. On an app registration they're also removed from its API permissions. A mailbox permission stays there if Exchange still gives it to the app. To keep one, cancel and set a new expiry on the Permissions tab instead."
                 subject=subject
                 confirm_label="Revoke"
                 busy=Signal::derive(move || busy.get())

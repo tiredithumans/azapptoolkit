@@ -426,7 +426,8 @@ nothing it reports is a scope.
   names the service principal (or every workload identity, `ServicePrincipalsInMyTenant`
   included), whose resource axis covers the **grant's** resource (exclude wins; `Office365` / an
   application filter only "may"; an attribute filter in any mode but `include`, on either axis,
-  may exempt the app or resource, so it caps even an explicit or `All` match at "may"), that
+  may exempt the app or resource, so it caps even an explicit or `All` match at "may", and one in any
+  mode but `exclude` beside a list of others may add it, so that is a "may" too), that
   includes every location (`All`, trusted ones excluded) with a `block` control and no
   `servicePrincipalRiskLevels` gate — a block on a deny-list of places or on `AllTrusted` is not a
   lock. Report-only and may-apply policies get their own verdicts. `NotPossible` covers what
@@ -600,13 +601,13 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   and the Fix, run again, finishes the job.
   One declaration stays on purpose: the Exchange-scoped path strips the org-wide grant and keeps the
   permission declared, which is how the Permissions tab and the audit see the scoped access. So a
-  mailbox permission already gone is first looked up in Exchange (`held_in_exchange`): still given
+  mailbox permission no longer granted is first looked up in Exchange (`held_in_exchange`): still given
   there, it stays declared and only its tag clears (`kept_in_exchange`; the toast says that "Grant
   admin consent" would now grant it org-wide, undated); Exchange unreadable, or a permission on
   either mailbox resource whose name can't be read, both stay, with a warning naming it. Exchange's
   error rides the result only when the session is dead, and never over a Graph one. A mailbox grant
-  revoked in this same run is undeclared without asking Exchange: asking would block an operator
-  without Exchange access from an undeclare that needs none. A grant created after its date had
+  revoked in this same run is looked up the same way, since the app can hold a limited Exchange role
+  beside it that only the declaration shows; the revoke itself never waits on Exchange. A grant created after its date had
   passed is a re-grant, kept (`regranted`); a pair no longer past its date is left alone
   (`unchanged`); a pair whose resource didn't resolve while some assignment still holds its role is
   never called gone — it keeps its tag and is reported failed with a warning (`unresolved`); a

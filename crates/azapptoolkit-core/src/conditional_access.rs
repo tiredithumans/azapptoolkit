@@ -59,14 +59,15 @@ pub fn applies(
     let clients = match &conditions.client_applications {
         Some(ca) if !ca.is_empty() => ca,
         _ => {
-            return resource_reason(apps, app_id).map(|r| Applicability::by_resource(r, apps));
+            return resource_or_filter_reason(apps, app_id)
+                .map(|r| Applicability::by_resource(r, apps));
         }
     };
     let axis = client_axis(clients, sp_id);
     match axis {
         ClientAxis::Hidden => None,
         ClientAxis::Unconstrained => {
-            resource_reason(apps, app_id).map(|r| Applicability::by_resource(r, apps))
+            resource_or_filter_reason(apps, app_id).map(|r| Applicability::by_resource(r, apps))
         }
         ClientAxis::Matched | ClientAxis::MayApply => {
             // The client axis involves this app: show the policy whether it
@@ -151,7 +152,23 @@ fn filter_may_exempt(filter: Option<&CaApplicationFilter>) -> bool {
     filter.is_some_and(|f| f.mode.as_deref() != Some("include"))
 }
 
-/// The existing resource-axis ladder, unchanged.
+/// Whether an axis' attribute filter may bring in something its include list
+/// doesn't name. Microsoft doesn't say how a list and a filter combine, so
+/// beside a list of others this is a "may", never a "no". An `exclude` filter
+/// only takes things out.
+fn filter_may_add(filter: Option<&CaApplicationFilter>) -> bool {
+    filter.is_some_and(|f| f.mode.as_deref() != Some("exclude"))
+}
+
+/// The resource-axis answer when nothing on the client axis names the app:
+/// [`resource_reason`], or the filter that may add the app to a list of others.
+fn resource_or_filter_reason(apps: &CaApplications, app_id: &str) -> Option<&'static str> {
+    resource_reason(apps, app_id)
+        .or_else(|| filter_may_add(apps.application_filter.as_ref()).then_some("filter"))
+}
+
+/// The resource-axis ladder over the include list, and a filter that stands
+/// alone.
 fn resource_reason(apps: &CaApplications, app_id: &str) -> Option<&'static str> {
     let inc = &apps.include_applications;
     if inc.iter().any(|a| a == "All") {
@@ -244,8 +261,13 @@ fn client_axis(clients: &CaClientApplications, sp_id: Option<&str>) -> ClientAxi
     }
     if !inc.is_empty() {
         // An explicit client list that names neither this SP nor all
-        // workload identities targets other clients only.
-        return ClientAxis::Hidden;
+        // workload identities targets other clients only, unless a filter
+        // beside it may add this one.
+        return if filter_may_add(clients.service_principal_filter.as_ref()) {
+            ClientAxis::MayApply
+        } else {
+            ClientAxis::Hidden
+        };
     }
     // Empty include: a filter "may apply", otherwise clients are not
     // constrained (Graph echoes an empty clientApplications for many
@@ -359,6 +381,7 @@ fn lock_resource_cover(conditions: &CaConditions, resource_app_id: &str) -> Cove
         Cover::Yes
     } else if inc.iter().any(|a| a == "Office365")
         || (inc.is_empty() && apps.application_filter.is_some())
+        || filter_may_add(apps.application_filter.as_ref())
     {
         Cover::May
     } else {
@@ -919,6 +942,50 @@ mod tests {
         }
     }
 
+    /// A filter beside a list that names only others may bring this app in, so
+    /// the policy is shown as "may apply"; an exclude-mode one can't. A client
+    /// match stated outright still leads (the test above).
+    #[test]
+    fn a_filter_beside_a_list_of_others_may_add_this_app() {
+        for (mode, adds) in [
+            (Some("include"), true),
+            (Some("unknownFutureValue"), true),
+            (None, true),
+            (Some("exclude"), false),
+        ] {
+            let filter = Some(CaApplicationFilter {
+                mode: mode.map(Into::into),
+                rule: None,
+            });
+            let mut a = apps(&[OTHER], &[], &[]);
+            a.application_filter = filter.clone();
+            assert_eq!(
+                applies(&cond(a.clone(), None), APP, Some(SP)),
+                adds.then(|| hit("filter", false)),
+                "app filter {mode:?}"
+            );
+            a.exclude_applications = vec![APP.into()];
+            assert_eq!(applies(&cond(a, None), APP, Some(SP)), None);
+
+            let mut ca = clients(&[OTHER_SP], &[]);
+            ca.service_principal_filter = filter;
+            assert_eq!(
+                applies(
+                    &cond(apps(&[OTHER], &[], &[]), Some(ca.clone())),
+                    APP,
+                    Some(SP)
+                ),
+                adds.then(|| hit("clientFilter", true)),
+                "client filter {mode:?}"
+            );
+            ca.exclude_service_principals = vec![SP.into()];
+            assert_eq!(
+                applies(&cond(apps(&[OTHER], &[], &[]), Some(ca)), APP, Some(SP)),
+                None
+            );
+        }
+    }
+
     /// A client axis that is only a filter leaves this app's place open in
     /// every mode, `include` too.
     #[test]
@@ -1186,8 +1253,9 @@ mod tests {
         /// exclude-mode filter may exempt this app or resource whatever the
         /// include list says, so the lock is never `Enforced` beside one; an
         /// unknown or missing mode counts the same. An include-mode filter
-        /// beside an explicit match only adds others, so the lock stands. No
-        /// filter turns a policy that names others into this app's.
+        /// beside an explicit match only adds others, so the lock stands. On a
+        /// policy that names others, any filter but an exclude-mode one may
+        /// add this app or resource, so that never reads as "no lock".
         #[test]
         fn a_filter_that_may_exempt_is_never_an_enforced_lock() {
             /// (include list, exclude list, the lock it reads as)
@@ -1213,13 +1281,19 @@ mod tests {
                 } else {
                     NetworkLock::MayApply
                 };
+                let names_others = if mode == Some("exclude") {
+                    NetworkLock::None
+                } else {
+                    NetworkLock::MayApply
+                };
                 // Client axis.
-                let on_client: [Case; 6] = [
+                let on_client: [Case; 7] = [
                     (&[SP], &[], certain.clone()),
                     (&["All"], &[], certain.clone()),
                     (&[TENANT_SPS], &[], certain.clone()),
                     (&[], &[], NetworkLock::MayApply),
-                    (&[OTHER_SP], &[], NetworkLock::None),
+                    (&[OTHER_SP], &[], names_others.clone()),
+                    (&[OTHER_SP], &[SP], NetworkLock::None),
                     (&[TENANT_SPS], &[SP], NetworkLock::None),
                 ];
                 for (include, exclude, want) in on_client {
@@ -1234,12 +1308,13 @@ mod tests {
                     );
                 }
                 // Resource axis.
-                let on_resource: [Case; 6] = [
+                let on_resource: [Case; 7] = [
                     (&["All"], &[], certain.clone()),
                     (&[G], &[], certain.clone()),
                     (&["Office365"], &[], NetworkLock::MayApply),
                     (&[], &[], NetworkLock::MayApply),
-                    (&[OTHER], &[], NetworkLock::None),
+                    (&[OTHER], &[], names_others.clone()),
+                    (&[OTHER], &[G], NetworkLock::None),
                     (&["All"], &[G], NetworkLock::None),
                 ];
                 for (include, exclude, want) in on_resource {
