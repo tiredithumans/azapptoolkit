@@ -88,7 +88,7 @@ pub fn ExchangeScopingSection(
     });
     let derivation = Signal::derive(move || {
         if target.with(|t| t.object_id.is_some()) {
-            "Roles are derived from the app's declared Mail/Calendars/Contacts permissions."
+            "Roles are derived from the app's declared Mail/Calendars/Contacts permissions; one it holds but doesn't declare isn't scoped."
         } else {
             "Roles are derived from the Mail/Calendars/Contacts permissions it holds."
         }
@@ -116,6 +116,21 @@ pub fn ExchangeScopingSection(
         "This removes every Exchange role assignment for this principal. It holds no org-wide Microsoft Entra mail permission, so it loses its mailbox access entirely. The management scope and the mail-enabled group are left in place so the scoping can be re-applied."
     } else {
         "This removes every Exchange role assignment for this principal, so its mail permissions revert to the org-wide access the Entra grant allows — this widens access, it does not revoke it. The management scope and the mail-enabled group are left in place so the scoping can be re-applied."
+    };
+    // What the two strip confirmations promise, read once like `remove_body`.
+    // An app registration's roles come from what it declares, so a mail
+    // permission it only holds is left alone and the backend names it; a bare
+    // service principal's come from everything it holds.
+    let (strip_body, strip_advanced_body) = if target.with_untracked(|t| t.object_id.is_some()) {
+        (
+            "Scoped access is granted first. Then the org-wide Microsoft Entra grants for the scoped mail permissions are removed, so those permissions reach only the mailboxes in the managed group. A mail permission the app holds but doesn't declare stays organization-wide, and the result names it. Exchange can take 30 min–2 h to apply the change.",
+            "Scoped access to the groups you entered is granted first. Then the org-wide Microsoft Entra grants for the scoped mail permissions are removed, so those permissions reach only the mailboxes in those groups. A mail permission the app holds but doesn't declare stays organization-wide, and the result names it. Exchange can take 30 min–2 h to apply the change.",
+        )
+    } else {
+        (
+            "Scoped access is granted first. Then the org-wide Microsoft Entra grants for the scoped mail permissions are removed, so this principal can reach only the mailboxes in the managed group. Exchange can take 30 min–2 h to apply the change.",
+            "Scoped access to the groups you entered is granted first. Then the org-wide Microsoft Entra grants for the scoped mail permissions are removed, so this principal can reach only the mailboxes in those groups. Exchange can take 30 min–2 h to apply the change.",
+        )
     };
     let grant_cmd = use_command().with_consent_feature("exchange");
 
@@ -461,7 +476,7 @@ pub fn ExchangeScopingSection(
             <ConfirmDialog
                 open=confirm_strip
                 title="Grant scoped access and remove org-wide grants?"
-                body="Scoped access is granted first. Then the org-wide Microsoft Entra grants for the scoped mail permissions are removed, so this principal can reach only the mailboxes in the managed group. Exchange can take 30 min–2 h to apply the change."
+                body=strip_body
                 subject=Signal::derive(move || target.with(|t| t.display_name.clone()))
                 confirm_label="Grant scoped access"
                 on_confirm=Callback::new(move |_| {
@@ -476,7 +491,7 @@ pub fn ExchangeScopingSection(
             <ConfirmDialog
                 open=confirm_strip_advanced
                 title="Grant scoped access to these groups and remove org-wide grants?"
-                body="Scoped access to the groups you entered is granted first. Then the org-wide Microsoft Entra grants for the scoped mail permissions are removed, so this principal can reach only the mailboxes in those groups. Exchange can take 30 min–2 h to apply the change."
+                body=strip_advanced_body
                 subject=Signal::derive(move || target.with(|t| t.display_name.clone()))
                 confirm_label="Grant scoped access"
                 on_confirm=Callback::new(move |_| {

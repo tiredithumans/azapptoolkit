@@ -21,8 +21,8 @@ struct GrantArgs<'a> {
 
 /// Scopes an app's mailbox access via Exchange RBAC. `permissions = None` scopes
 /// every declared mail permission (the coarse "scope all" action in the
-/// Exchange scoping section); `Some` scopes only the listed values (the
-/// per-permission "Scope…" action).
+/// Exchange scoping section) and warns about one held but not declared; `Some`
+/// scopes only the listed values (the per-permission "Scope…" action).
 pub async fn grant_exchange_mailbox_access(
     tenant_id: &str,
     object_id: &str,

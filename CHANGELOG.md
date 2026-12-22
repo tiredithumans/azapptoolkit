@@ -44,7 +44,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - An app that can give itself tenant-wide directory writes no longer shows, or scores, as limited to an admin unit.
 - Scoping mailbox access warns when the app still reaches every mailbox through full_access_as_app.
 - Scoping mailbox access for several apps now lists each app where it didn't fully take effect, with the reason.
-- Scoping mailbox access for several apps also names mail permissions an app holds but doesn't declare.
+- Scoping all of an app's mailbox access also names mail permissions the app holds but doesn't declare.
 - Scoping SharePoint access for several apps no longer counts an app as scoped when it still reaches every site.
 - Removing an organization-wide permission that is already gone no longer reads as still granted.
 - Removing SharePoint item access keeps the item listed, and says so, while the app still has other access there.

@@ -245,9 +245,11 @@ effective" warning, phrased by the same `still_granted_orgwide` the AAP migratio
 It also reads the mailbox grants the run did **not** target (`UnscopedStrip.untargeted`), and
 `ReportUntargeted` says which to report. A **blanket** one always is: a per-permission run never asks
 about `full_access_as_app`, and that grant defeats every scope the run set. The others are reported
-only on the bulk path (`scope_all_mailbox_access`): its targets come from what each app *declares*
-and no one picked them, so a `Mail.ReadWrite` the app only holds would leave it reaching every
-mailbox behind a clean "scoped" row; where someone picked the permissions, the rest is their choice.
+only where nobody picked the permissions (no `permissions` list: the bulk run's
+`scope_all_mailbox_access` and the Exchange scoping section's "scope all";
+`ReportUntargeted::for_picked`): the targets come from what the app *declares*, so a
+`Mail.ReadWrite` it only holds would leave it reaching every mailbox behind a clean "scoped" result.
+Where someone picked them (the wizard, the audit Fix), the rest is their choice.
 Neither is ever stripped. An Exchange Online index that couldn't be read is looked up again and, if
 still unreadable, warned about ("cannot say"), never taken as "not held". The bulk command keeps
 every warning (`bulk::scoped_outcome`): an app whose grant came back with any is not counted as

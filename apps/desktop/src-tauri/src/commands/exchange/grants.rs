@@ -216,6 +216,19 @@ pub(super) enum ReportUntargeted {
     Every,
 }
 
+impl ReportUntargeted {
+    /// What a run over an app registration reports: no list of `permissions`
+    /// means nobody picked any (the bulk run, the Exchange scoping section).
+    /// Decided here and not by each caller, so none can scope everything and
+    /// keep quiet about what it left.
+    fn for_picked(permissions: Option<&[String]>) -> Self {
+        match permissions {
+            None => Self::Every,
+            Some(_) => Self::Blanket,
+        }
+    }
+}
+
 /// The lines for `untargeted` grants (see [`UnscopedStrip::untargeted`]). The
 /// run was never asked about them, so nothing else in the result mentions
 /// them: say what each means and what to do, not "re-run".
@@ -509,7 +522,8 @@ pub(super) async fn apply_exchange_mailbox_scope(
 /// Graph mail/calendar/contacts permissions. When `permissions` is `Some`, only
 /// the listed permission values are scoped (the per-permission "scope this one"
 /// path); `None` scopes every declared mail permission (the coarse Exchange-scoping-section
-/// action).
+/// action) and, when it removes the org-wide grants, reports each one the app
+/// holds without declaring it ([`ReportUntargeted`]).
 #[tauri::command]
 pub async fn grant_exchange_mailbox_access(
     state: State<'_, AppState>,
@@ -530,7 +544,6 @@ pub async fn grant_exchange_mailbox_access(
             permissions: permissions.as_deref(),
             groups: &groups,
             remove_unscoped: remove_unscoped_entra_grants,
-            report: ReportUntargeted::Blanket,
         },
     )
     .await
@@ -539,7 +552,8 @@ pub async fn grant_exchange_mailbox_access(
 /// Scopes every mailbox permission one application declares: the per-app path
 /// of the bulk run, where no one picks permissions. One the app holds org-wide
 /// without declaring it is reported, never stripped, because the run would
-/// otherwise count the app as scoped while it still reaches every mailbox.
+/// otherwise count the app as scoped while it still reaches every mailbox
+/// ([`ReportUntargeted`]).
 pub(crate) async fn scope_all_mailbox_access(
     state: &AppState,
     tenant_id: &str,
@@ -557,7 +571,6 @@ pub(crate) async fn scope_all_mailbox_access(
             permissions: None,
             groups,
             remove_unscoped: true,
-            report: ReportUntargeted::Every,
         },
     )
     .await
@@ -566,11 +579,11 @@ pub(crate) async fn scope_all_mailbox_access(
 /// What to scope on one app registration, and what to say about the rest.
 pub(super) struct AppMailboxScope<'a> {
     pub(super) object_id: &'a str,
-    /// The declared permissions to scope; `None` for all of them.
+    /// The declared permissions to scope; `None` for all of them, which also
+    /// decides what is said about the rest ([`ReportUntargeted::for_picked`]).
     pub(super) permissions: Option<&'a [String]>,
     pub(super) groups: &'a [String],
     pub(super) remove_unscoped: bool,
-    pub(super) report: ReportUntargeted,
 }
 
 /// The body of [`grant_exchange_mailbox_access`] and
@@ -587,7 +600,6 @@ pub(super) async fn grant_app_mailbox_scope(
         permissions,
         groups,
         remove_unscoped,
-        report,
     } = request;
     let graph = state.graph_for(tenant_id);
     let app = graph.get_application(object_id).await?;
@@ -625,7 +637,7 @@ pub(super) async fn grant_app_mailbox_scope(
         targets: &targets,
         groups,
         remove_unscoped,
-        report,
+        report: ReportUntargeted::for_picked(permissions),
         warnings,
     })
     .await;

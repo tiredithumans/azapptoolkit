@@ -882,15 +882,15 @@ async fn a_blanket_mailbox_grant_the_run_did_not_target_is_reported() {
     }
 }
 
-/// The bulk run scopes the mail permissions an app declares, with no one
-/// picking them, so one the app holds org-wide without declaring it is
-/// reported: `Mail.Read` scoped beside an undeclared `Mail.ReadWrite` still
+/// The bulk run and the Exchange scoping section scope the mail permissions an
+/// app declares, with no one picking them, so one the app holds org-wide
+/// without declaring it is reported: `Mail.Read` scoped beside an undeclared `Mail.ReadWrite` still
 /// reaches every mailbox, and read as a scoped app. It is never stripped. A
 /// grant RBAC can't scope is not the run's business, and an unreadable
 /// Exchange Online doesn't hide what Microsoft Graph's index did name. Where
 /// someone picked the permissions, the ones left out are their choice.
 #[tokio::test]
-async fn a_bulk_scoping_reports_a_mail_permission_the_app_only_holds() {
+async fn scoping_all_access_reports_a_mail_permission_the_app_only_holds() {
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, ResponseTemplate};
 
@@ -898,33 +898,34 @@ async fn a_bulk_scoping_reports_a_mail_permission_the_app_only_holds() {
                       this app's registration doesn't declare it, so it was left unscoped.";
     let unread = "could not read the Office 365 Exchange Online permissions";
     let ok = |body: serde_json::Value| ResponseTemplate::new(200).set_body_json(body);
-    let every = ReportUntargeted::Every;
-    for (case, report, others, exchange_online, says) in [
-        ("only what it declares", every, vec![], 200, vec![]),
+    let picked = ["Mail.Read".to_string()];
+    let all: Option<&[String]> = None;
+    for (case, permissions, others, exchange_online, says) in [
+        ("only what it declares", all, vec![], 200, vec![]),
         (
             "undeclared",
-            every,
+            all,
             vec![("graph-sp", "r-rw")],
             200,
             vec![undeclared],
         ),
         (
             "not scopable",
-            every,
+            all,
             vec![("graph-sp", "r-user")],
             200,
             vec![],
         ),
         (
             "undeclared, and Exchange Online unreadable",
-            every,
+            all,
             vec![("graph-sp", "r-rw"), ("exo-sp", "r-ews")],
             403,
             vec![unread, undeclared],
         ),
         (
             "someone picked the permissions",
-            ReportUntargeted::Blanket,
+            Some(picked.as_slice()),
             vec![("graph-sp", "r-rw")],
             200,
             vec![],
@@ -1000,10 +1001,9 @@ async fn a_bulk_scoping_reports_a_mail_permission_the_app_only_holds() {
             &TenantDefaults::default(),
             AppMailboxScope {
                 object_id: "obj-1",
-                permissions: None,
+                permissions,
                 groups: &["Finance".to_string()],
                 remove_unscoped: true,
-                report,
             },
         )
         .await
@@ -1028,23 +1028,54 @@ async fn a_bulk_scoping_reports_a_mail_permission_the_app_only_holds() {
     }
 }
 
-/// The bulk run's per-app path asks for every untargeted mail permission to be
-/// reported; the panel and the audit Fix, where someone picked, do not.
+/// Who picked the permissions decides which untargeted ones are reported, so
+/// each way in says so truthfully: the bulk run and the Exchange scoping
+/// section name none, the wizard and the audit Fix name what was picked, and
+/// the command passes that on as it came.
 #[test]
-fn only_the_bulk_run_reports_every_untargeted_mail_permission() {
+fn every_way_into_a_scoped_grant_says_whether_someone_picked_the_permissions() {
     // A Windows checkout ends its lines in CRLF, which the split below would
     // never find.
-    let source = include_str!("grants.rs").replace("\r\n", "\n");
+    let lf = |source: &str| source.replace("\r\n", "\n");
+    let source = lf(include_str!("grants.rs"));
     let body = |name: &str| {
         source
-            .split_once(&format!("pub(crate) async fn {name}("))
-            .or_else(|| source.split_once(&format!("pub async fn {name}(")))
+            .split_once(&format!("async fn {name}("))
             .and_then(|(_, rest)| rest.split_once("\n}\n"))
             .expect(name)
             .0
     };
-    assert!(body("scope_all_mailbox_access").contains("report: ReportUntargeted::Every"));
-    assert!(body("grant_exchange_mailbox_access").contains("report: ReportUntargeted::Blanket"));
+    assert!(body("scope_all_mailbox_access").contains("permissions: None,"));
+    assert!(body("grant_exchange_mailbox_access").contains("permissions: permissions.as_deref(),"));
+    assert!(
+        body("grant_app_mailbox_scope")
+            .contains("report: ReportUntargeted::for_picked(permissions),")
+    );
+
+    // The arguments of a file's one call to the command, without whitespace.
+    let args = |source: &str| {
+        let source = lf(source);
+        let calls: Vec<String> = source
+            .split("grant_exchange_mailbox_access(")
+            .skip(1)
+            .map(|rest| {
+                let args = rest.split_once(')').expect("a closed call").0;
+                args.split_whitespace().collect()
+            })
+            .collect();
+        assert_eq!(calls.len(), 1, "one call: {calls:?}");
+        calls.into_iter().next().unwrap()
+    };
+    let section = args(include_str!(
+        "../../../../web-rs/src/components/exchange_scoping_section.rs"
+    ));
+    let wizard = args(include_str!(
+        "../../../../web-rs/src/components/scope_wizard.rs"
+    ));
+    let fix = args(include_str!("../remediation.rs"));
+    assert!(section.contains(",None,"), "{section}");
+    assert!(wizard.contains(",Some(&perms"), "{wizard}");
+    assert!(fix.contains(",Some(permissions"), "{fix}");
 }
 
 /// The grant's existing-scope guard is the migration's
