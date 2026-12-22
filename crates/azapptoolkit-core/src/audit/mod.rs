@@ -52,7 +52,9 @@ pub use permissions::{
     least_privilege_alternative_for, redundant_app_permissions, risk_level_for_app_permission,
     subsuming_app_permissions,
 };
-pub use posture::{POSTURE_FINDING_KEYS, PostureCounts, finding_worst, posture_counts};
+pub use posture::{
+    POSTURE_FINDING_KEYS, PostureCounts, UNCOUNTED_FINDING_KEYS, finding_worst, posture_counts,
+};
 pub use privileged_roles::{
     PRIVILEGED_DIRECTORY_ROLES, PrivilegedDirectoryRole, PrivilegedRoleTier,
     tenant_wide_privileged_roles, unit_limited_privileged_roles,

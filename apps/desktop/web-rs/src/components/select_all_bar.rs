@@ -90,3 +90,25 @@ pub fn SelectAllBar(
         </div>
     }
 }
+
+/// A table row's selection checkbox. The label around it is the click target:
+/// the box alone is 13px, too small to hit reliably.
+#[component]
+pub fn RowCheck(
+    /// Accessible name, e.g. `"Select Contoso CRM for bulk actions"`.
+    label: String,
+    #[prop(into)] checked: Signal<bool>,
+    #[prop(into)] on_toggle: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <label class="row-check">
+            <input
+                type="checkbox"
+                class="row-select"
+                aria-label=label
+                prop:checked=checked
+                on:change=move |_| on_toggle.run(())
+            />
+        </label>
+    }
+}

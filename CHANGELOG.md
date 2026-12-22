@@ -6,6 +6,14 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+### Changed
+
+- Home says how many other kinds of finding the security audit lists, and no longer shows certificates as a warning.
+- Security > All apps fits the smallest window, with shorter rows and Open beside each fix.
+- Findings has larger arrows and checkboxes, and its bulk button says how many of the affected apps it covers.
+- The expiry notices no longer start with "0 already expired", and SSO certificate dates stay on one line.
+- Screen readers hear the same severity words on Home as in Security.
+
 ## [0.39.1] - 2026-12-22
 
 ### Fixed

@@ -20,8 +20,8 @@ use crate::components::audit_dashboard::AuditDashboard;
 use crate::components::ui::{Badge, Button, ButtonAppearance, Callout, CopyableId};
 use crate::state::use_session;
 use crate::util::{
-    EXPIRY_CRITICAL_DAYS as CRITICAL_DAYS, contains_ignore_case, count_noun,
-    credential_status_badge, fmt_date,
+    EXPIRY_CRITICAL_DAYS as CRITICAL_DAYS, contains_ignore_case, credential_status_badge,
+    expiry_sentence, fmt_date,
 };
 
 #[component]
@@ -62,19 +62,13 @@ pub fn CredentialsDashboard() -> impl IntoView {
                 // The same predicates the chips and the Home counts use.
                 let counts = CredentialHealthCounts::of(all);
                 let (expired, soon) = (counts.expired, counts.within_critical);
-                (expired + soon > 0)
-                    .then(|| {
-                        view! {
-                            <Callout tone="warn">
-                                {format!(
-                                    "{} already expired; {soon} {} within {CRITICAL_DAYS} days.",
-                                    count_noun(expired, "credential", "credentials"),
-                                    if soon == 1 { "expires" } else { "expire" },
-                                )}
-                            </Callout>
-                        }
-                            .into_any()
-                    })
+                expiry_sentence(
+                        expired,
+                        soon,
+                        ("credential", "credentials"),
+                        &format!("within {CRITICAL_DAYS} days"),
+                    )
+                    .map(|text| view! { <Callout tone="warn">{text}</Callout> }.into_any())
             }
             matches=move |r: &CredentialRowDto, facet: &str, q: &str| {
                 // `contains_ignore_case` is true for an empty query, and

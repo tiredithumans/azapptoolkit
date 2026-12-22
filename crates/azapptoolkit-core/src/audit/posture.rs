@@ -64,6 +64,20 @@ pub const POSTURE_FINDING_KEYS: [&str; 17] = [
     "risky_service_principal",
 ];
 
+/// The findings no [`PostureCounts`] bucket counts. Home names how many kinds
+/// it leaves to the Security tab, so it needs to know which of these turned up.
+pub const UNCOUNTED_FINDING_KEYS: [&str; 9] = [
+    "unused_credential",
+    "redundant_perms",
+    "granted_undeclared",
+    "unscopable_privileged",
+    "expired_grants",
+    "orgwide_directory_write",
+    "unit_limited_admin_roles",
+    "disabled_by_microsoft",
+    "external_exposure",
+];
+
 impl PostureCounts {
     /// The count for a finding key (the Findings pane's group key) — the one
     /// key→field map, so a surface that walks the group catalog reads the
@@ -145,6 +159,16 @@ fn count_finding(items: &[AuditItem], key: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `matches_finding` reads an unknown key as "no constraint", so a typo
+    /// here would report the finding for every tenant.
+    #[test]
+    fn uncounted_keys_are_real_findings_and_not_posture_buckets() {
+        for key in UNCOUNTED_FINDING_KEYS {
+            assert_eq!(finding_worst(&[blank()], key), None, "{key}");
+            assert_eq!(PostureCounts::default().finding(key), None, "{key}");
+        }
+    }
     use crate::audit::{AuditPrincipalKind, CredentialStatus, issue};
 
     fn blank() -> AuditItem {

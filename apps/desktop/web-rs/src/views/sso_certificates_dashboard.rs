@@ -23,11 +23,12 @@ use crate::bindings::diagnostics::ListCacheKindDto;
 use crate::bindings::sso::{self, RolloverPhase, SsoCertificateRowDto};
 use crate::components::audit_dashboard::AuditDashboard;
 use crate::components::bulk_action_bar::{BulkAction, BulkActionBar};
+use crate::components::select_all_bar::RowCheck;
 use crate::components::ui::{Badge, BadgeTone, Button, ButtonAppearance, Callout, CopyableId};
 use crate::state::use_session;
 use crate::util::{
-    EXPIRY_CRITICAL_DAYS as CRITICAL_DAYS, contains_ignore_case, count_noun,
-    credential_status_badge,
+    EXPIRY_CRITICAL_DAYS as CRITICAL_DAYS, contains_ignore_case, credential_status_badge,
+    expiry_sentence,
 };
 
 #[component]
@@ -83,29 +84,30 @@ pub fn SsoCertificatesDashboard() -> impl IntoView {
         sso::save_sso_certificates_to_file(&data, format).await
     };
 
+    // Beside the row count, over the checkboxes it ticks.
+    let select_queue = move || {
+        let ids = queue_ids.get();
+        let queue = ids.len();
+        (queue > 0).then(|| {
+            view! {
+                <Button
+                    class="sso-cert-queue-select"
+                    appearance=Signal::derive(|| ButtonAppearance::Secondary)
+                    on_click=Box::new(move |_| {
+                        selection.set(ids.iter().cloned().collect())
+                    })
+                >
+                    {format!("Select {queue} needing a replacement")}
+                </Button>
+            }
+        })
+    };
+
     view! {
         <div class="sso-cert-board">
             // Outside the dashboard on purpose: a successful run reloads it, and
             // anything rendered inside would be remounted — taking the run's
             // summary and failure list with it.
-            {move || {
-                let ids = queue_ids.get();
-                let queue = ids.len();
-                (queue > 0)
-                    .then(|| {
-                        view! {
-                            <Button
-                                class="sso-cert-queue-select"
-                                appearance=Signal::derive(|| ButtonAppearance::Subtle)
-                                on_click=Box::new(move |_| {
-                                    selection.set(ids.iter().cloned().collect())
-                                })
-                            >
-                                {format!("Select the {queue} needing a replacement")}
-                            </Button>
-                        }
-                    })
-            }}
             <BulkActionBar
                 selection=selection
                 actions=Signal::derive(|| vec![BulkAction::StageSsoCertificate])
@@ -141,6 +143,7 @@ pub fn SsoCertificatesDashboard() -> impl IntoView {
             ]
             fetch=fetch
             export=export
+            table_action=select_queue
             banner=move |all: &[SsoCertificateRowDto]| {
                 let expired = all
                     .iter()
@@ -148,26 +151,22 @@ pub fn SsoCertificatesDashboard() -> impl IntoView {
                     .count();
                 // The actionable count is not "expiring" but "expiring with
                 // nothing staged" — an app with a replacement ready is a click,
-                // not a project.
+                // not a project. Expired ones are the first number, not both.
                 let unprepared = all
                     .iter()
                     .filter(|r| {
                         !r.has_staged_replacement
+                            && !matches!(r.status, CredentialStatus::Expired)
                             && matches!(r.days_to_expiry, Some(d) if d <= WARNING_DAYS)
                     })
                     .count();
-                (expired + unprepared > 0)
-                    .then(|| {
-                        view! {
-                            <Callout tone="warn">
-                                {format!(
-                                    "{} already expired; {unprepared} expire within {WARNING_DAYS} days with no replacement staged.",
-                                    count_noun(expired, "signing certificate", "signing certificates"),
-                                )}
-                            </Callout>
-                        }
-                            .into_any()
-                    })
+                expiry_sentence(
+                        expired,
+                        unprepared,
+                        ("signing certificate", "signing certificates"),
+                        &format!("within {WARNING_DAYS} days with no replacement staged"),
+                    )
+                    .map(|text| view! { <Callout tone="warn">{text}</Callout> }.into_any())
             }
             matches=move |r: &SsoCertificateRowDto, facet: &str, q: &str| {
                 // `contains_ignore_case` is true for an empty query, and
@@ -232,12 +231,10 @@ fn sso_cert_row(
     view! {
         <tr>
             <td>
-                <input
-                    type="checkbox"
-                    class="row-select"
-                    aria-label=label
-                    prop:checked=checked
-                    on:change=move |_| {
+                <RowCheck
+                    label=label
+                    checked=checked
+                    on_toggle=move |()| {
                         selection
                             .update(|s| {
                                 if !s.remove(&checkbox_id) {
@@ -256,7 +253,7 @@ fn sso_cert_row(
             <td>
                 <code class="sso-cert-thumbprint">{thumbprint}</code>
             </td>
-            <td>{expires}</td>
+            <td class="cell-date">{expires}</td>
             <td>
                 <Badge label=status_label tone=status_tone />
             </td>

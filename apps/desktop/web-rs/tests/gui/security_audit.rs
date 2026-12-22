@@ -40,7 +40,7 @@ fn cached_run() -> AuditRunResult {
     sp.principal_kind = AuditPrincipalKind::ServicePrincipal;
     sp.remediations = vec![RemediationAction {
         kind: RemediationKind::ScopeMailboxAccess,
-        label: "Scope 1 mailbox permission to specific mailboxes".to_string(),
+        label: "Scope 1 mailbox permission".to_string(),
         detail: "Confines via Exchange RBAC: Mail.ReadWrite".to_string(),
         targets: vec!["Mail.ReadWrite".to_string()],
     }];
@@ -184,7 +184,7 @@ async fn sp_mailbox_fix_routes_to_the_sp_only_command() {
         .set(Some("orgwide_mailbox".to_string()));
     ts::wait_for(|| ts::body_contains("Scope 1 mailbox permission")).await;
 
-    ts::click_button_labelled("Scope 1 mailbox permission to specific mailboxes");
+    ts::click_button_labelled("Scope 1 mailbox permission");
     ts::wait_for(|| ts::query(".modal textarea").is_some()).await;
     ts::set_textarea_value(".modal textarea", "Sales Team");
     ts::click_button_labelled("Scope access");
@@ -241,7 +241,7 @@ async fn sp_mailbox_fix_offers_exchange_consent_on_consent_required() {
         .set(Some("orgwide_mailbox".to_string()));
     ts::wait_for(|| ts::body_contains("Scope 1 mailbox permission")).await;
 
-    ts::click_button_labelled("Scope 1 mailbox permission to specific mailboxes");
+    ts::click_button_labelled("Scope 1 mailbox permission");
     ts::wait_for(|| ts::query(".modal textarea").is_some()).await;
     ts::set_textarea_value(".modal textarea", "Sales Team");
     ts::click_button_labelled("Scope access");
@@ -280,7 +280,7 @@ async fn sp_mailbox_fix_keeps_a_warned_grant_open() {
         .set(Some("orgwide_mailbox".to_string()));
     ts::wait_for(|| ts::body_contains("Scope 1 mailbox permission")).await;
 
-    ts::click_button_labelled("Scope 1 mailbox permission to specific mailboxes");
+    ts::click_button_labelled("Scope 1 mailbox permission");
     ts::wait_for(|| ts::query(".modal textarea").is_some()).await;
     ts::set_textarea_value(".modal textarea", "Sales Team");
     ts::click_button_labelled("Scope access");
@@ -295,7 +295,7 @@ async fn sp_mailbox_fix_keeps_a_warned_grant_open() {
         "the warning is explained, not counted"
     );
     assert!(
-        ts::body_contains("Scope 1 mailbox permission to specific mailboxes"),
+        ts::body_contains("Scope 1 mailbox permission"),
         "the row keeps its Fix"
     );
 }
@@ -319,7 +319,7 @@ async fn sp_mailbox_fix_shows_an_ended_expiry_date_without_doubting_the_grant() 
         .set(Some("orgwide_mailbox".to_string()));
     ts::wait_for(|| ts::body_contains("Scope 1 mailbox permission")).await;
 
-    ts::click_button_labelled("Scope 1 mailbox permission to specific mailboxes");
+    ts::click_button_labelled("Scope 1 mailbox permission");
     ts::wait_for(|| ts::query(".modal textarea").is_some()).await;
     ts::set_textarea_value(".modal textarea", "Sales Team");
     ts::click_button_labelled("Scope access");
@@ -330,7 +330,7 @@ async fn sp_mailbox_fix_shows_an_ended_expiry_date_without_doubting_the_grant() 
     assert!(!ts::body_contains("may not have been applied"));
 }
 
-const SHAREPOINT_FIX: &str = "Restrict 1 SharePoint permission to selected sites";
+const SHAREPOINT_FIX: &str = "Restrict 1 SharePoint permission";
 
 /// One SP-only row holding Microsoft Graph's org-wide `Sites.Read.All`, with
 /// the Restrict-SharePoint Fix attached.

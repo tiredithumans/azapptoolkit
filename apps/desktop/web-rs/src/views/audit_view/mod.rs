@@ -18,7 +18,7 @@ mod unscopable_checklist;
 
 pub(crate) use controller::AuditController;
 pub(crate) use findings::FindingsPane;
-pub(crate) use groups::ranked_actionable_findings;
+pub(crate) use groups::{ranked_actionable_findings, tone};
 
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ use leptos::prelude::*;
 
 use crate::components::bulk_action_bar::{BulkAction, BulkActionBar};
 use crate::components::icon::IconName;
-use crate::components::select_all_bar::SelectAllBar;
+use crate::components::select_all_bar::{RowCheck, SelectAllBar};
 use crate::components::ui::{
     Badge, BadgeTone, CopyableId, EmptyState, SearchInput, ShowMore, TabBar, TabBarItem,
 };
@@ -310,7 +310,6 @@ pub fn AuditAppsPane() -> impl IntoView {
                                             {move || sort_glyph(SortCol::Name)}
                                         </button>
                                     </th>
-                                    <th>"App ID"</th>
                                     <th aria-sort=move || sort_aria(SortCol::Score)>
                                         // Risk tier and Score are the same
                                         // ordering, so this header drives
@@ -404,13 +403,10 @@ pub fn AuditAppsPane() -> impl IntoView {
                                                 <td class="data-table__check">
                                                     {if is_app_reg {
                                                         view! {
-                                                            <input
-                                                                type="checkbox"
-                                                                aria-label=check_label
-                                                                prop:checked=move || session.is_audit_selected(&oid)
-                                                                on:change=move |_| {
-                                                                    session.toggle_audit_selected(oid_change.clone())
-                                                                }
+                                                            <RowCheck
+                                                                label=check_label
+                                                                checked=Signal::derive(move || session.is_audit_selected(&oid))
+                                                                on_toggle=move |()| session.toggle_audit_selected(oid_change.clone())
                                                             />
                                                         }
                                                             .into_any()
@@ -426,9 +422,16 @@ pub fn AuditAppsPane() -> impl IntoView {
                                                             .into_any()
                                                     }}
                                                 </td>
-                                                <td>{i.application_name.clone()}</td>
+                                                // Name over id, as in the other
+                                                // lenses: a column of its own pushed
+                                                // the Fix buttons out of a narrow window.
                                                 <td>
-                                                    <CopyableId value=i.app_id.clone() label="app id" />
+                                                    <div class="permissions-cell__primary">
+                                                        {i.application_name.clone()}
+                                                    </div>
+                                                    <div class="permissions-cell__secondary">
+                                                        <CopyableId value=i.app_id.clone() label="app id" />
+                                                    </div>
                                                 </td>
                                                 <td>
                                                     <Badge

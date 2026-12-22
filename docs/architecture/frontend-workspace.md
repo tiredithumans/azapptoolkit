@@ -613,7 +613,7 @@ sub-tabs (the two audit panes plus four inventory lenses). (Finding
   invites granting the very permission the finding is about; the operator's own AuditLog.Read.All
   consent on the posture strip (`grant_reports_consent`) is not that. Pinned by
   `groups.rs::no_audit_surface_offers_bulk_admin_consent`.
-  "Fix all N" only seeds `selected_audit_ids` with the group's *eligible* (Application-kind) ids —
+  "Fix all N" ("Fix N of M" when some rows can't join a bulk fix) only seeds `selected_audit_ids` with the group's *eligible* (Application-kind) ids —
   the bar's typed-confirm / target forms still gate execution.
   **One run at a time:** `TenantScopedUi.bulk_running` is set by every bar's run and Undo and by
   the Bulk Actions Create, and cleared by the landing on every exit; every bar's chips, confirm and

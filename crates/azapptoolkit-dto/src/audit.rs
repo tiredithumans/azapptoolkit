@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use azapptoolkit_core::audit::{
-    AuditItem, POSTURE_FINDING_KEYS, PostureCounts, RiskLevel, finding_worst, posture_counts,
+    AuditItem, POSTURE_FINDING_KEYS, PostureCounts, RiskLevel, UNCOUNTED_FINDING_KEYS,
+    finding_worst, posture_counts,
 };
 use serde::{Deserialize, Serialize};
 
@@ -232,9 +233,10 @@ pub struct CachedAuditSummary {
     /// [`AuditRunResult::completed_at`]. `Option` to mirror it.
     pub completed_at: Option<String>,
     pub posture: PostureCounts,
-    /// Worst member risk level per non-empty posture finding, keyed by the
-    /// finding key ([`POSTURE_FINDING_KEYS`]) — what ranks the card's "Top
-    /// findings" and colours their tone dots, as the Findings pane does.
+    /// Worst member risk level per non-empty finding, keyed by the finding key
+    /// ([`POSTURE_FINDING_KEYS`] and [`UNCOUNTED_FINDING_KEYS`]) — what ranks
+    /// the card's "Top findings" and colours their tone dots, as the Findings
+    /// pane does, and how the card knows what it leaves out.
     pub worst: BTreeMap<String, RiskLevel>,
     /// The cached run's app-management policy availability, mirrored from
     /// [`AuditRunResult::credential_policy_available`] so the Home posture
@@ -267,6 +269,7 @@ impl CachedAuditSummary {
     ) -> Self {
         let worst = POSTURE_FINDING_KEYS
             .iter()
+            .chain(&UNCOUNTED_FINDING_KEYS)
             .filter_map(|&key| finding_worst(items, key).map(|w| (key.to_string(), w)))
             .collect();
         Self {

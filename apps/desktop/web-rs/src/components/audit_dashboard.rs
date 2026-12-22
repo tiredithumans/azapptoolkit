@@ -85,6 +85,10 @@ pub fn AuditDashboard<T, Fetch, FetchFut, Export, ExportFut, Banner, Matches, Ro
     /// Writes the rows to a user-chosen file in the given format (`"csv"` /
     /// `"json"`); `Ok(None)` = cancelled.
     export: Export,
+    /// Optional control on the row-count line, directly over the table — for a
+    /// shortcut that acts on the rows below it.
+    #[prop(optional, into)]
+    table_action: Option<ViewFn>,
     /// Optional alert banner derived from all rows (e.g. "N high-risk …").
     banner: Banner,
     /// Filter predicate: `(row, facet, lowercased_query) -> keep`.
@@ -377,16 +381,19 @@ where
                             || matched.with(Vec::is_empty);
                         if hidden { "none" } else { "contents" }
                     }>
-                        <span class="ui-text">
-                            {move || {
-                                format!(
-                                    "{} of {} {} match",
-                                    matched.with(Vec::len),
-                                    rows.with(Vec::len),
-                                    noun.get_value(),
-                                )
-                            }}
-                        </span>
+                        <div class="audit-view__count">
+                            <span class="ui-text">
+                                {move || {
+                                    format!(
+                                        "{} of {} {} match",
+                                        matched.with(Vec::len),
+                                        rows.with(Vec::len),
+                                        noun.get_value(),
+                                    )
+                                }}
+                            </span>
+                            {move || table_action.as_ref().map(ViewFn::run)}
+                        </div>
                         <table class="data-table">
                             <thead>
                                 <tr>{header_cells}</tr>

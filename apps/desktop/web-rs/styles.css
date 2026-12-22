@@ -1961,6 +1961,7 @@ h3 {
 .app-list__selectall {
   display: flex;
   align-items: center;
+  min-height: 24px;
   gap: var(--space-2);
   cursor: pointer;
 }
@@ -2996,6 +2997,8 @@ h3 {
   gap: var(--space-2);
 }
 .issues {
+  /* A permission name is one long word. */
+  overflow-wrap: anywhere;
   list-style: disc;
   padding-left: 20px;
   margin: 0;
@@ -3031,18 +3034,51 @@ h3 {
   border-radius: var(--radius-sm);
 }
 .audit-actions {
-  display: grid;
-  gap: var(--space-1);
-  min-width: 12rem;
-}
-/* Stacks multiple remediation buttons (remove-expired + scope fixes) per row. */
-.audit-actions-stack {
+  grid-column: 2;
+  /* A flex column, not a grid: a button clips its overflow, so as a grid item
+     it adds nothing to the column's width and runs out of the table. */
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+/* "Open" beside the row's Fixes, which stack in the second column when there
+   are several: stacking all of them made every row three controls tall. */
+.audit-actions-stack {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  align-items: start;
   gap: var(--space-2);
+}
+.audit-actions-stack > .ui-button {
+  min-width: max-content;
+}
+.audit-actions > .ui-button {
   min-width: 12rem;
 }
+/* At the default window and wider, a Fix label keeps to one line. */
+@media (min-width: 1280px) {
+  .audit-actions > .ui-button {
+    white-space: nowrap;
+  }
+}
+/* No room for two columns beside the issues: "Open" goes above the Fixes. */
+@media (max-width: 999px) {
+  .audit-actions-stack {
+    grid-template-columns: auto;
+  }
+  .audit-actions {
+    grid-column: 1;
+  }
+  .audit-actions > .ui-button {
+    min-width: 9.5rem;
+  }
+}
 .audit-actions__preview {
+  /* Wraps to its button instead of widening the column. */
+  width: 0;
+  min-width: 100%;
   color: var(--text-muted);
   font-size: var(--text-xs);
 }
@@ -4881,6 +4917,10 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+/* The section's chevron leads its label; the groups' trails theirs. */
+.finding-group__header--section .finding-group__chevron {
+  margin-left: 0;
+}
 /* Worst-severity dot on a group header. Critical and High both painted
    `var(--danger)`, so the dot resolved four tiers into three — and the two it
    merged are exactly the pair an operator triages between. They now split the
@@ -4922,6 +4962,7 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
   font-size: var(--text-sm);
 }
 .finding-group__chevron {
+  display: inline-flex;
   margin-left: auto;
   color: var(--text-muted);
 }
@@ -5001,6 +5042,35 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
 .data-table__check {
   width: 36px;
   text-align: center;
+}
+/* The click target around a row's checkbox. */
+.row-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.row-check > input {
+  margin: 0;
+  cursor: inherit;
+}
+/* An expiry board's row count, with its optional shortcut beside it. */
+.audit-view__count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+/* An ISO date breaks at its hyphens. */
+.data-table td.cell-date {
+  white-space: nowrap;
+}
+.sso-cert-thumbprint {
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
 }
 
 /* Access-readiness checklist (role/scope readiness page). */

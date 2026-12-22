@@ -895,7 +895,7 @@ pub fn scope_directory_write_remediation(values: &[String]) -> RemediationAction
     RemediationAction {
         kind: RemediationKind::ScopeDirectoryWrite,
         label: format!(
-            "Limit {n} directory write permission{} to an admin unit",
+            "Limit {n} directory write permission{}",
             if n == 1 { "" } else { "s" }
         ),
         detail: format!(
@@ -1161,7 +1161,7 @@ fn build_remediations(
         remediations.push(RemediationAction {
             kind: RemediationKind::ScopeMailboxAccess,
             label: format!(
-                "Scope {n} mailbox permission{} to specific mailboxes",
+                "Scope {n} mailbox permission{}",
                 if n == 1 { "" } else { "s" }
             ),
             detail: format!(
@@ -1191,7 +1191,7 @@ fn build_remediations(
         remediations.push(RemediationAction {
             kind: RemediationKind::ScopeSharePointAccess,
             label: format!(
-                "Restrict {n} SharePoint permission{} to selected sites",
+                "Restrict {n} SharePoint permission{}",
                 if n == 1 { "" } else { "s" }
             ),
             detail: format!(
