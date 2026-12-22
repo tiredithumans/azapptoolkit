@@ -549,6 +549,33 @@ async fn a_secret_in_a_pane_does_not_make_a_dialog_follow_a_page_change() {
     assert!(m.session.holds_one_time_value(), "the pane still holds it");
 }
 
+/// A wizard kept over a page change for its secret and closed on its own page
+/// starts afresh: opened again with nothing to lose, it leaves with its page.
+#[wasm_bindgen_test]
+async fn a_wizard_reopened_after_its_secret_leaves_with_its_page() {
+    const FIRST_STEP: &str = "Step 1 of 3";
+    ts::reset();
+    ts::mock_ok("create_oidc_sso_application", &oidc_summary());
+    let m = create_oidc_app().await;
+    ts::wait_until("the secret", || ts::body_contains(VALUE)).await;
+    // Each page change has to land before the next step: the value is on screen
+    // before and after, so there is nothing to wait for.
+    for page in [ActiveView::Security, ActiveView::EnterpriseApps] {
+        m.session.set_view(page);
+        for _ in 0..3 {
+            ts::tick().await;
+        }
+        assert!(ts::body_contains(VALUE), "the wizard went with its page");
+    }
+    ts::click_button_labelled_in(".modal", "Done");
+    ts::wait_until("the wizard closed", || !ts::body_contains(VALUE)).await;
+
+    m.session.open_sso_wizard();
+    ts::wait_until("a new wizard", || ts::body_contains(FIRST_STEP)).await;
+    m.session.set_view(ActiveView::Security);
+    ts::wait_until("it gone with its page", || !ts::body_contains(FIRST_STEP)).await;
+}
+
 /// The wizard's own late reply: closed while the app was being created.
 #[wasm_bindgen_test]
 async fn a_wizard_secret_that_lands_after_the_wizard_closed_says_what_to_remove() {

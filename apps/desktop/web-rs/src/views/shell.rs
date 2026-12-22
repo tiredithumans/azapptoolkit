@@ -56,8 +56,9 @@ pub fn AppShell(children: Children) -> impl IntoView {
     // In-flight flag so the button reads "Signing out…" (and can't be
     // double-clicked) while the backend clears the keyring + caches.
     let signing_out = RwSignal::new(false);
-    // Asked before a sign-out that would discard a running restore's report or
-    // an unsaved one's one-time secret values (`dr_unsaved_secrets`).
+    // Asked before a sign-out that would discard a running restore's report, an
+    // unsaved one's one-time secret values (`dr_unsaved_secrets`), or a value a
+    // pane or a dialog is creating or still shows (`one_time_holds`).
     let confirm_sign_out = RwSignal::new(false);
     let sign_out = move || {
         let session = session;
@@ -691,7 +692,10 @@ where
                 || (view.get() != mount_on && own.with(|h| !h.is_empty())))
     });
     view! {
-        <Show when=move || view.get() == mount_on || kept.get()>
+        // `kept` first: a memo nobody reads keeps its last value, so on the
+        // dialog's own page a close would not reset it, and the dialog opened
+        // next would follow a page change.
+        <Show when=move || kept.get() || view.get() == mount_on>
             {move || {
                 if !flag.get() {
                     return ().into_any();

@@ -32,7 +32,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - A refresh no longer closes a new client secret or private key on the Credentials tab before you copy it.
 - Changing page no longer closes the New application wizard while it shows a new client secret.
 - If a new secret or certificate finishes after its view was closed, a message now says which one to remove.
-- Rotate into Key Vault now reports an old secret it could not remove even if you closed or refreshed the app.
+- Rotate into Key Vault now reports an old secret it could not remove even if you closed that app's details.
 
 ### Security
 
