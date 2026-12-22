@@ -459,14 +459,23 @@ Authenticode timestamps make the history auditable — keep it that way.
 `.github/workflows/ci.yml` runs on every push and pull request. Each job installs `just` and calls the
 same recipes you run locally, so CI and local builds can't drift:
 
-- Rust workspace (`just fmt-check`, `just clippy`, `just test`) on Linux, Windows, and macOS
-- Frontend (`just web-fmt-check`, `just web-clippy`, `just web-test`, `just web-build`, then the
-  browser GUI tests `just web-itest` + the shard ceiling `just web-itest-size`) on Linux
+- Rust workspace (`just fmt-check`, `just clippy`, `just doc`, `just test`) on Linux, Windows, and macOS
+- Frontend, on Linux, as three parallel jobs: lint + build (`just web-fmt-check`, `just web-clippy`,
+  `just web-build`, `just web-doc`), unit tests (`just web-test`), and the browser GUI tests
+  (`just web-itest`) + the shard ceiling (`just web-itest-size`). The required check
+  `Frontend (Leptos/WASM)` is a fourth job that passes only when those three did
 - actionlint over the workflow files; shellcheck over `.claude/hooks/` and `scripts/` plus a
   whole-history secrets scan (never gated on the change detector)
 - Dependency policy: `just audit` + `just web-audit` (RustSec advisories — root workspace **and**
   the frontend's own lockfile), `just deny` + `just web-deny` (license/source/bans for both trees)
-  and `just machete` (declared-but-unused dependencies, both trees)
+  and `just machete` (declared-but-unused dependencies, both trees). A daily run on `main` repeats
+  this group, so a new advisory shows up there before it turns an unrelated PR red
+
+Every one of these is required to merge except `Rust workspace (macos-latest)`. GitHub regularly has
+no macOS machine and cancels that job after 15 minutes, which blocked #488 for over an hour. It still
+runs on every PR and push, `retry-macos.yml` asks again for a machine (up to five times, and only for
+that error), and a release is tagged only once it has passed on `main` (`.claude/skills/release` §5).
+A macOS-only break can therefore reach `main`; `just verify` on a Mac is what catches it earlier.
 
 `.github/workflows/release.yml` runs on `v*` tags: a `guard` job (tag ⇔ manifests, updater pubkey,
 RustSec) → a 3-OS build matrix (Windows NSIS + MSI, macOS Apple Silicon `.dmg` + `.app.tar.gz`,

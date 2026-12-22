@@ -574,7 +574,7 @@ Defensive choices worth knowing:
   origin.
 - Write scopes are consented incrementally — a session that only
   reads never holds tokens that can mutate.
-- `cargo-audit` runs on every PR and on a weekly schedule.
+- `cargo-audit` runs on every PR and on a daily schedule.
 
 ## Built with
 
