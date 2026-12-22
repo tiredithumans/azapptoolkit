@@ -72,10 +72,12 @@ ambiguous, or if a gate fails.
   **sequential**, one CI cycle each (every merge re-behinds the others) — batch related changes
   into fewer PRs.
 - **Stacked-PR footgun:** before merging, check `gh pr list --base <branch>` — deleting a branch
-  that another open PR bases on CLOSES that PR. If anything bases on it, merge **without**
-  `--delete-branch` and clean the branch up after the stack lands.
-- `gh pr merge <num> --merge --delete-branch` — this repo uses merge commits. The command also
-  checks out `main`, fast-forwards it, and deletes the local branch.
+  that another open PR bases on can CLOSE that PR for good, and the repo deletes every merged PR's
+  branch by itself (`delete_branch_on_merge`), so leaving out `--delete-branch` protects nothing.
+  Move each PR it lists to `main` first: `gh pr edit <num> --base main`. Merge once the list is empty.
+- `gh pr merge <num> --merge --delete-branch` — this repo uses merge commits. GitHub
+  deletes the remote branch either way; the flag is for this clone: it checks out `main`,
+  fast-forwards it, and deletes the local branch.
 - `git fetch --prune` to drop the stale remote-tracking ref it leaves behind.
 - Sweep what earlier work left: `git worktree prune`, then `git branch -d <name>` for each local
   branch `git branch -vv` marks `: gone]`. `-d` refuses unmerged work; leave those and list them.
