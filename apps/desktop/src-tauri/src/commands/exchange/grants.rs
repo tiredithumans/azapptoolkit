@@ -5,12 +5,14 @@
 
 use super::*;
 
+use jiff::civil::Date;
+
 use azapptoolkit_core::scoping::{
     OFFICE365_EXCHANGE_ONLINE_APP_ID, exchange_role_for_resource_permission,
     is_blanket_mailbox_grant,
 };
 
-use crate::commands::graph_roles::{holds_unidentified_grant, resource_roles};
+use crate::commands::graph_roles::{OrgwideGrant, holds_unidentified_grant, resource_roles};
 use crate::commands::sharepoint::require_same_app;
 
 /// Whether assignment `a` is the org-wide Entra grant target `t` names.
@@ -22,13 +24,26 @@ fn grants_target(a: &AppRoleAssignment, t: &ExchangeTarget) -> bool {
     a.resource_id == t.resource_sp_object_id && a.app_role_id == t.app_role_id
 }
 
-/// The permission value `a` grants when it is the org-wide grant of one of
-/// `targets`, `None` when it is not one to strip.
-fn unscoped_grant_value(targets: &[ExchangeTarget], a: &AppRoleAssignment) -> Option<String> {
+/// The org-wide grant `a` is when it is that of one of `targets`, `None` when
+/// it is not one to strip.
+fn unscoped_grant(targets: &[ExchangeTarget], a: &AppRoleAssignment) -> Option<OrgwideGrant> {
     targets
         .iter()
         .find(|t| grants_target(a, t))
-        .map(|t| t.graph_value.clone())
+        .map(|t| OrgwideGrant {
+            value: t.graph_value.clone(),
+            resource_app_id: t.resource_app_id.clone(),
+        })
+}
+
+/// What a stripped mailbox grant's expiry date leaves to say: an Exchange role
+/// assignment has no date, so nothing ends the scoped access on its own.
+fn mailbox_date_lost(value: &str, date: Date) -> String {
+    format!(
+        "{value} was set to expire on {date}. The limited mailbox access doesn't carry that date \
+         and can't be given one: if the app's access should end then, remove it under Exchange \
+         scoping on the Permissions tab."
+    )
 }
 
 /// What [`remove_unscoped_grants`] did, and what it left org-wide.
@@ -58,14 +73,17 @@ pub(super) struct UnscopedStrip {
 /// (`targets_safe_to_strip`) — a failed assignment keeps its broad grant, so
 /// the principal is never left with neither. The removal loop itself is the
 /// shared `graph_roles::strip_app_role_grants`, also used by the SharePoint
-/// `Sites.Selected` conversion.
+/// `Sites.Selected` conversion; it ends the expiry of each grant it removes and
+/// adds a line to `warnings` for it.
 pub(super) async fn remove_unscoped_grants(
-    client: &GraphClient,
+    state: &AppState,
+    tenant_id: &str,
     resources: &[ResourceRoles],
     sp_id: &str,
     scoped: &[(ExchangeTarget, bool)],
     warnings: &mut Vec<String>,
 ) -> UnscopedStrip {
+    let client = state.graph_for(tenant_id);
     let safe = targets_safe_to_strip(scoped.to_vec());
     let assignments = match client.list_app_role_assignments(sp_id).await {
         Ok(a) => a,
@@ -82,15 +100,17 @@ pub(super) async fn remove_unscoped_grants(
         }
     };
     let removed = strip_app_role_grants(
-        client,
+        state,
+        tenant_id,
         sp_id,
         &assignments,
-        |a| unscoped_grant_value(&safe, a),
+        |a| unscoped_grant(&safe, a),
+        mailbox_date_lost,
         warnings,
     )
     .await;
     let still_orgwide = still_held_orgwide(scoped.iter().map(|(t, _)| t), &assignments, &removed);
-    let (held, unread) = scopable_mailbox_grants(client, resources, &assignments).await;
+    let (held, unread) = scopable_mailbox_grants(&client, resources, &assignments).await;
     if let Some(err) = unread {
         warnings.push(format!(
             "could not read the Office 365 Exchange Online permissions, so this cannot say \
@@ -268,7 +288,6 @@ pub(super) fn it_or_them(n: usize) -> &'static str {
 /// list is easy to transpose — hence a struct rather than 12 bare arguments.
 pub(super) struct ApplyExchangeMailboxScopeParams<'a> {
     state: &'a AppState,
-    graph: &'a GraphClient,
     exo: &'a ExchangeClient,
     tenant_id: &'a str,
     /// This tenant's naming patterns (`load_tenant_defaults`), read by the
@@ -390,7 +409,6 @@ pub(super) async fn apply_exchange_mailbox_scope(
 ) -> Result<ExchangeAccessResult, UiError> {
     let ApplyExchangeMailboxScopeParams {
         state,
-        graph,
         exo,
         tenant_id,
         tenant_defaults,
@@ -471,8 +489,15 @@ pub(super) async fn apply_exchange_mailbox_scope(
         assign_scoped_roles(exo, app_id, &scope_name, targets, &mut warnings).await?;
 
     let removed_entra_grants = if remove_unscoped {
-        let strip =
-            remove_unscoped_grants(graph, resources, sp_object_id, &scoped, &mut warnings).await;
+        let strip = remove_unscoped_grants(
+            state,
+            tenant_id,
+            resources,
+            sp_object_id,
+            &scoped,
+            &mut warnings,
+        )
+        .await;
         // The per-item lines above say what failed; this says what it MEANS,
         // once — the same consequence `migrate_one` states when it keeps a
         // legacy policy. Built from the live assignments, so a permission the
@@ -633,7 +658,6 @@ pub(super) async fn grant_app_mailbox_scope(
 
     let result = apply_exchange_mailbox_scope(ApplyExchangeMailboxScopeParams {
         state,
-        graph: &graph,
         exo,
         tenant_id,
         tenant_defaults,
@@ -779,7 +803,6 @@ pub(super) async fn grant_managed_identity_scope(
     // just proven.
     apply_exchange_mailbox_scope(ApplyExchangeMailboxScopeParams {
         state,
-        graph: &graph,
         exo,
         tenant_id,
         tenant_defaults,

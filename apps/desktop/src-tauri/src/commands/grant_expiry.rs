@@ -282,6 +282,59 @@ async fn prune_unheld_expiries_at(
     }
 }
 
+/// Best-effort, after a scoping took the grants in `ended` away: clears their
+/// expiry tags whatever the date says, and returns the expiries that were
+/// really set, read live, so the result can name each date. A failed write is
+/// logged and leaves the tags: the scoping has landed either way.
+///
+/// Not [`prune_unheld_expiries`]: that keeps an expiry past its date while the
+/// permission is still declared, and a scoping leaves it declared on purpose.
+/// Every tag but these is left as it is.
+pub(crate) async fn end_expiries(
+    state: &AppState,
+    tenant_id: &str,
+    sp_object_id: &str,
+    ended: &[GrantRef],
+) -> Vec<GrantExpiry> {
+    if ended.is_empty() {
+        return Vec::new();
+    }
+    let client = state.graph_for(tenant_id);
+    let gate = state.single_flight(&sp_tags_gate_key(tenant_id, sp_object_id));
+    let _held = gate.lock().await;
+    let tags = match client.get_service_principal_tags(sp_object_id).await {
+        Ok(tags) => tags,
+        Err(err) => {
+            tracing::warn!(code = err.ui_code(), "expiry end: tags unreadable");
+            return Vec::new();
+        }
+    };
+    let set: Vec<GrantExpiry> = expiries_in(&tags)
+        .into_iter()
+        .filter(|e| {
+            ended
+                .iter()
+                .any(|g| e.is_for(&g.resource_app_id, &g.app_role_id))
+        })
+        .collect();
+    let mut next = tags.clone();
+    for e in &set {
+        if let Some(n) = with_expiry(&next, &e.resource_app_id, &e.app_role_id, None) {
+            next = n;
+        }
+    }
+    if next != tags {
+        match client.set_service_principal_tags(sp_object_id, &next).await {
+            Ok(()) => {
+                record_sp_tags(&state.cache, tenant_id, sp_object_id, &next);
+                invalidate_app_detail_state(&state.cache, tenant_id);
+            }
+            Err(err) => tracing::warn!(code = err.ui_code(), "expiry end: write failed"),
+        }
+    }
+    set
+}
+
 /// Best-effort, after a downgrade on `resource_app_id`: the expiry set on the
 /// broad grant ends with it, and dates the narrower grant only when the
 /// downgrade made that grant. A narrower grant the principal already held

@@ -242,6 +242,9 @@ principal (the inline MI scope panel is retired); non-scopable permissions grant
 assignments**, never from the targets (the wizard declares a permission before scoping it, so a
 target is routinely declared but not held); the core names those permissions in one "Scoping is NOT
 effective" warning, phrased by the same `still_granted_orgwide` the AAP migration's KEPT note uses.
+The strip also ends the expiry set on each grant it removes and warns with the date, since an
+Exchange role assignment can't carry one (see "An expiry ends with its grant" in
+audit-findings-and-remediation.md).
 It also reads the mailbox grants the run did **not** target (`UnscopedStrip.untargeted`), and
 `ReportUntargeted` says which to report. A **blanket** one always is: a per-permission run never asks
 about `full_access_as_app`, and that grant defeats every scope the run set. The others are reported

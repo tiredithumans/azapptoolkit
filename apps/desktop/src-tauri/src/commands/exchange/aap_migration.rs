@@ -87,7 +87,8 @@ pub async fn migrate_application_access_policies(
     let (batches, mut failures) = group_policies_for_migration(policies);
 
     let ctx = MigrationContext {
-        graph: &graph,
+        state: &state,
+        tenant_id: &tenant_id,
         exo: &exo,
         resources: &resources,
         scope_override: scope_override.as_deref(),
@@ -306,7 +307,8 @@ pub fn cancel_aap_migration(state: State<'_, AppState>) {
 /// policies) — the same reasoning as `ApplyExchangeMailboxScopeParams`.
 #[derive(Clone, Copy)]
 pub(super) struct MigrationContext<'a> {
-    pub(super) graph: &'a GraphClient,
+    pub(super) state: &'a AppState,
+    pub(super) tenant_id: &'a str,
     pub(super) exo: &'a ExchangeClient,
     pub(super) resources: &'a [ResourceRoles],
     pub(super) scope_override: Option<&'a str>,
@@ -330,7 +332,8 @@ pub(super) async fn migrate_one(
     policies: &[ExoApplicationAccessPolicy],
 ) -> Result<MigratedApp, UiError> {
     let MigrationContext {
-        graph,
+        state,
+        tenant_id,
         exo,
         resources,
         scope_override,
@@ -338,6 +341,7 @@ pub(super) async fn migrate_one(
         dry_run,
         cancel,
     } = ctx;
+    let graph = state.graph_for(tenant_id);
     // The AppId as Exchange stored it on the policy may be upper-case, while
     // every other path (fresh grants, "Move to managed group", the Settings
     // preview) names the scope and group from Entra's lower-case appId. Fold it
@@ -603,10 +607,16 @@ pub(super) async fn migrate_one(
     //    policy (and the KEPT note names it), and an unresolved Exchange
     //    Online does too. A held grant no policy governed is left alone on
     //    purpose (`targets_from_grants`).
-    let removed_entra_grants =
-        remove_unscoped_grants(graph, resources, &entra_sp.id, &scoped, &mut warnings)
-            .await
-            .removed;
+    let removed_entra_grants = remove_unscoped_grants(
+        state,
+        tenant_id,
+        resources,
+        &entra_sp.id,
+        &scoped,
+        &mut warnings,
+    )
+    .await
+    .removed;
 
     // 5. remove the legacy policies — ONLY once nothing they were constraining is
     //    still granted org-wide (see `policies_safe_to_remove`).

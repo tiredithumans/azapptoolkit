@@ -15,9 +15,12 @@ use azapptoolkit_core::scoping::{
     OFFICE365_EXCHANGE_ONLINE_APP_ID, OFFICE365_SHAREPOINT_ONLINE_APP_ID,
 };
 use azapptoolkit_graph::{GraphClient, GraphError};
+use jiff::civil::Date;
 
+use crate::commands::grant_expiry::end_expiries;
 use crate::dto::UiError;
 use crate::dto::managed_identity::AppRoleGrantDto;
+use crate::dto::permissions::GrantRef;
 use crate::state::AppState;
 
 /// Lists the application permissions a service principal **holds** — its granted
@@ -92,10 +95,20 @@ pub(crate) fn graph_role_id(
         })
 }
 
+/// An org-wide grant [`strip_app_role_grants`] is to remove, as its caller
+/// names it.
+pub(crate) struct OrgwideGrant {
+    /// The permission value, for the result and its warnings.
+    pub(crate) value: String,
+    /// The appId of the resource it is on: with the role id it names the
+    /// grant's expiry tag (a value alone doesn't; `Mail.Read` is on two).
+    pub(crate) resource_app_id: String,
+}
+
 /// Removes from service principal `sp_id` every assignment in `assignments`
 /// that `select` names, returning the permission values no longer granted and
-/// pushing one warning per grant it could not prove gone. `select` returns the value an
-/// assignment grants when it should go, `None` to keep it: the caller decides
+/// pushing one warning per grant it could not prove gone. `select` returns the
+/// grant an assignment is when it should go, `None` to keep it: the caller decides
 /// WHICH grants are org-wide (Exchange: its `(resource, appRole)` targets whose
 /// scoped role landed; SharePoint: any org-wide `Sites.*` on Graph), and this
 /// owns the loop and the failure wording. What a caller strips is not all a
@@ -114,43 +127,75 @@ pub(crate) fn graph_role_id(
 /// answered so, tells them apart: the grant is removed only if no assignment
 /// still gives the role, as the downgrade's revoke decides it. Still there, or
 /// a list that failed, is a failed removal.
+///
+/// An expiry set on a removed grant ends with it, here so that no scoping can
+/// leave one behind: past its date it would have the audit list access the app
+/// no longer has. The date doesn't pass to the scoped access, so each one that
+/// was set adds the line `date_lost` words for it (permission value, date).
 pub(crate) async fn strip_app_role_grants(
-    client: &GraphClient,
+    state: &AppState,
+    tenant_id: &str,
     sp_id: &str,
     assignments: &[AppRoleAssignment],
-    select: impl Fn(&AppRoleAssignment) -> Option<String>,
+    select: impl Fn(&AppRoleAssignment) -> Option<OrgwideGrant>,
+    date_lost: impl Fn(&str, Date) -> String,
     warnings: &mut Vec<String>,
 ) -> Vec<String> {
+    let client = state.graph_for(tenant_id);
     let not_removed =
         |value: &str, err: &GraphError| format!("failed to remove org-wide grant {value}: {err}");
-    let mut removed = Vec::new();
+    let same_grant = |a: &AppRoleAssignment, b: &AppRoleAssignment| {
+        a.resource_id == b.resource_id && a.app_role_id == b.app_role_id
+    };
+    let mut removed: Vec<(&AppRoleAssignment, OrgwideGrant)> = Vec::new();
+    let mut kept: Vec<&AppRoleAssignment> = Vec::new();
     let mut not_found = Vec::new();
     for a in assignments {
-        let Some(value) = select(a) else {
+        let Some(grant) = select(a) else {
             continue;
         };
         match client.remove_app_role_assignment(sp_id, &a.id).await {
-            Ok(()) => removed.push(value),
-            Err(err @ GraphError::NotFound(_)) => not_found.push((a, value, err)),
-            Err(err) => warnings.push(not_removed(&value, &err)),
+            Ok(()) => removed.push((a, grant)),
+            Err(err @ GraphError::NotFound(_)) => not_found.push((a, grant, err)),
+            Err(err) => {
+                warnings.push(not_removed(&grant.value, &err));
+                kept.push(a);
+            }
         }
     }
-    if not_found.is_empty() {
-        return removed;
-    }
-    let now = client.list_app_role_assignments(sp_id).await;
-    for (a, value, err) in not_found {
-        let still_held = |now: &[AppRoleAssignment]| {
-            now.iter()
-                .any(|n| n.resource_id == a.resource_id && n.app_role_id == a.app_role_id)
-        };
-        match &now {
-            Ok(now) if !still_held(now) => removed.push(value),
-            Ok(_) => warnings.push(not_removed(&value, &err)),
-            Err(unread) => warnings.push(not_removed(&value, unread)),
+    if !not_found.is_empty() {
+        let now = client.list_app_role_assignments(sp_id).await;
+        for (a, grant, err) in not_found {
+            let left = match &now {
+                Ok(now) if !now.iter().any(|n| same_grant(n, a)) => {
+                    removed.push((a, grant));
+                    continue;
+                }
+                Ok(_) => not_removed(&grant.value, &err),
+                Err(unread) => not_removed(&grant.value, unread),
+            };
+            warnings.push(left);
+            kept.push(a);
         }
     }
-    removed
+
+    // A grant listed twice ends only when neither assignment is left.
+    let ended: Vec<GrantRef> = removed
+        .iter()
+        .filter(|(a, _)| !kept.iter().any(|k| same_grant(k, a)))
+        .map(|(a, grant)| GrantRef {
+            resource_app_id: grant.resource_app_id.clone(),
+            app_role_id: a.app_role_id.clone(),
+        })
+        .collect();
+    for expiry in end_expiries(state, tenant_id, sp_id, &ended).await {
+        let value = removed
+            .iter()
+            .find(|(a, grant)| expiry.is_for(&grant.resource_app_id, &a.app_role_id))
+            .map_or(expiry.app_role_id.as_str(), |(_, grant)| &grant.value);
+        warnings.push(date_lost(value, expiry.expires_on));
+    }
+    removed.into_iter().map(|(_, grant)| grant.value).collect()
 }
 
 // `ResourceRoles` and the two resolvers now live in `azapptoolkit-exchange`
@@ -321,6 +366,17 @@ mod tests {
         ]
     }
 
+    fn on_graph(value: &str) -> OrgwideGrant {
+        OrgwideGrant {
+            value: value.to_string(),
+            resource_app_id: MICROSOFT_GRAPH_APP_ID.to_string(),
+        }
+    }
+
+    fn date_lost(value: &str, date: Date) -> String {
+        format!("{value} had {date}")
+    }
+
     #[test]
     fn map_app_role_grants_resolves_both_resources_and_passes_others_through() {
         let assignments = vec![
@@ -437,7 +493,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = crate::commands::test_support::mock_graph(&server);
+        let state = AppState::for_test("t1", &server.uri());
         let assignment = |id: &str, role: &str| AppRoleAssignment {
             id: id.into(),
             resource_id: "graph-sp".into(),
@@ -451,14 +507,16 @@ mod tests {
         ];
         let mut warnings = Vec::new();
         let removed = strip_app_role_grants(
-            &client,
+            &state,
+            "t1",
             "sp1",
             &assignments,
             |a| match a.app_role_id.as_str() {
-                "role-mail-read" => Some("Mail.Read".to_string()),
-                "role-mail-send" => Some("Mail.Send".to_string()),
+                "role-mail-read" => Some(on_graph("Mail.Read")),
+                "role-mail-send" => Some(on_graph("Mail.Send")),
                 _ => None,
             },
+            date_lost,
             &mut warnings,
         )
         .await;
@@ -539,13 +597,15 @@ mod tests {
 
             let mut warnings = Vec::new();
             let out = strip_app_role_grants(
-                &crate::commands::test_support::mock_graph(&server),
+                &AppState::for_test("t1", &server.uri()),
+                "t1",
                 "sp1",
                 &[assignment("a1", "role-read"), assignment("a2", "role-send")],
                 |a| match a.app_role_id.as_str() {
-                    "role-read" => Some("Mail.Read".to_string()),
-                    _ => Some("Mail.Send".to_string()),
+                    "role-read" => Some(on_graph("Mail.Read")),
+                    _ => Some(on_graph("Mail.Send")),
                 },
+                date_lost,
                 &mut warnings,
             )
             .await;
@@ -560,6 +620,209 @@ mod tests {
             }
             server.verify().await;
         }
+    }
+
+    const SP: &str = "5f8b2c1a-0d3e-4b6f-9a7c-1e2d3f4a5b6c";
+    const MAIL_READ: &str = "810c84a8-4a9e-49e6-bf7d-12d183f40d01";
+    const MAIL_SEND: &str = "b633e1c5-b582-4048-a93e-9f11b44c7e96";
+    const CHAT_READ: &str = "6b7d71aa-70aa-4810-a8d9-5d9fb2830017";
+
+    fn expiry_tag(resource: &str, role: &str, date: &str) -> String {
+        format!("azapptoolkit:grantExpiry:v1|{resource}|{role}|{date}")
+    }
+
+    /// [`SP`] holding `Mail.Read` and `Mail.Send` on Graph, with `tags`. The
+    /// deletes answer `read` and `send`.
+    async fn strip_tenant(
+        tags: &[String],
+        read: u16,
+        send: u16,
+    ) -> (wiremock::MockServer, AppState) {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1.0/servicePrincipals/{SP}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "id": SP, "tags": tags })),
+            )
+            .mount(&server)
+            .await;
+        for (id, status) in [("a-read", read), ("a-send", send)] {
+            Mock::given(method("DELETE"))
+                .and(path(format!(
+                    "/v1.0/servicePrincipals/{SP}/appRoleAssignments/{id}"
+                )))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&server)
+                .await;
+        }
+        let state = AppState::for_test("t1", &server.uri());
+        (server, state)
+    }
+
+    /// Answers a tag write with `status`.
+    async fn answer_tag_write(server: &wiremock::MockServer, status: u16) {
+        use wiremock::matchers::{method, path};
+        wiremock::Mock::given(method("PATCH"))
+            .and(path(format!("/v1.0/servicePrincipals/{SP}")))
+            .respond_with(wiremock::ResponseTemplate::new(status))
+            .mount(server)
+            .await;
+    }
+
+    /// Strips both mail grants; the values removed, and the warnings.
+    async fn strip_mail(state: &AppState) -> (Vec<String>, Vec<String>) {
+        let held = |id: &str, role: &str| AppRoleAssignment {
+            id: id.into(),
+            resource_id: "graph-sp".into(),
+            app_role_id: role.into(),
+            ..Default::default()
+        };
+        let mut warnings = Vec::new();
+        let removed = strip_app_role_grants(
+            state,
+            "t1",
+            SP,
+            &[held("a-read", MAIL_READ), held("a-send", MAIL_SEND)],
+            |a| {
+                Some(on_graph(if a.app_role_id == MAIL_READ {
+                    "Mail.Read"
+                } else {
+                    "Mail.Send"
+                }))
+            },
+            date_lost,
+            &mut warnings,
+        )
+        .await;
+        (removed, warnings)
+    }
+
+    /// The tag sets written, in order.
+    async fn tag_writes(server: &wiremock::MockServer) -> Vec<Vec<String>> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method.as_str() == "PATCH")
+            .map(|r| {
+                let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+                serde_json::from_value(body["tags"].clone()).unwrap()
+            })
+            .collect()
+    }
+
+    /// The expiry of a stripped grant ends with it whatever its date, in one
+    /// write that keeps every other tag: a passed one for another permission,
+    /// and one for the same role on another resource.
+    #[tokio::test]
+    async fn a_strip_ends_exactly_the_expiries_of_the_grants_it_removed() {
+        let kept = [
+            "HideApp".to_string(),
+            expiry_tag(MICROSOFT_GRAPH_APP_ID, CHAT_READ, "2020-01-01"),
+            expiry_tag(OFFICE365_EXCHANGE_ONLINE_APP_ID, MAIL_READ, "2020-01-01"),
+        ];
+        let mut tags = kept.to_vec();
+        tags.push(expiry_tag(MICROSOFT_GRAPH_APP_ID, MAIL_READ, "2020-01-01"));
+        tags.push(expiry_tag(MICROSOFT_GRAPH_APP_ID, MAIL_SEND, "2099-01-01"));
+        let (server, state) = strip_tenant(&tags, 204, 204).await;
+        answer_tag_write(&server, 204).await;
+
+        let (removed, warnings) = strip_mail(&state).await;
+
+        assert_eq!(removed, ["Mail.Read", "Mail.Send"]);
+        assert_eq!(tag_writes(&server).await, [kept.to_vec()]);
+        assert_eq!(
+            warnings,
+            ["Mail.Read had 2020-01-01", "Mail.Send had 2099-01-01"]
+        );
+    }
+
+    /// A grant still held keeps its expiry, and nothing is said about it.
+    #[tokio::test]
+    async fn a_failed_strip_keeps_its_expiry() {
+        let read = expiry_tag(MICROSOFT_GRAPH_APP_ID, MAIL_READ, "2020-01-01");
+        let send = expiry_tag(MICROSOFT_GRAPH_APP_ID, MAIL_SEND, "2020-01-01");
+        let (server, state) = strip_tenant(&[read, send.clone()], 204, 403).await;
+        answer_tag_write(&server, 204).await;
+
+        let (removed, warnings) = strip_mail(&state).await;
+
+        assert_eq!(removed, ["Mail.Read"]);
+        assert_eq!(tag_writes(&server).await, [vec![send]]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].starts_with("failed to remove org-wide grant Mail.Send"));
+        assert_eq!(warnings[1], "Mail.Read had 2020-01-01");
+    }
+
+    /// A grant listed twice is still held while one assignment is left, so its
+    /// expiry stays.
+    #[tokio::test]
+    async fn a_grant_still_held_by_a_second_assignment_keeps_its_expiry() {
+        let tag = expiry_tag(MICROSOFT_GRAPH_APP_ID, MAIL_READ, "2020-01-01");
+        let (server, state) = strip_tenant(&[tag], 204, 403).await;
+        let held = |id: &str| AppRoleAssignment {
+            id: id.into(),
+            resource_id: "graph-sp".into(),
+            app_role_id: MAIL_READ.into(),
+            ..Default::default()
+        };
+
+        let mut warnings = Vec::new();
+        strip_app_role_grants(
+            &state,
+            "t1",
+            SP,
+            &[held("a-read"), held("a-send")],
+            |_| Some(on_graph("Mail.Read")),
+            date_lost,
+            &mut warnings,
+        )
+        .await;
+
+        assert!(tag_writes(&server).await.is_empty());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("failed to remove org-wide grant Mail.Read"));
+    }
+
+    /// A refused tag write never fails the scoping, which has landed, and the
+    /// date is still named.
+    #[tokio::test]
+    async fn a_refused_tag_write_leaves_the_strip_a_success() {
+        let tag = expiry_tag(MICROSOFT_GRAPH_APP_ID, MAIL_READ, "2099-01-01");
+        let (server, state) = strip_tenant(&[tag], 204, 204).await;
+        answer_tag_write(&server, 403).await;
+
+        let (removed, warnings) = strip_mail(&state).await;
+
+        assert_eq!(removed, ["Mail.Read", "Mail.Send"]);
+        assert_eq!(tag_writes(&server).await.len(), 1);
+        assert_eq!(warnings, ["Mail.Read had 2099-01-01"]);
+    }
+
+    /// Nothing stripped, no tag read; nothing dated, no tag write and nothing
+    /// said.
+    #[tokio::test]
+    async fn a_strip_reads_and_writes_tags_only_when_it_has_to() {
+        let (server, state) = strip_tenant(&[], 403, 403).await;
+        let (removed, _) = strip_mail(&state).await;
+        assert!(removed.is_empty());
+        let sent = server.received_requests().await.unwrap();
+        assert!(
+            sent.iter().all(|r| r.method.as_str() == "DELETE"),
+            "{sent:?}"
+        );
+
+        let other = expiry_tag(MICROSOFT_GRAPH_APP_ID, CHAT_READ, "2020-01-01");
+        let (server, state) = strip_tenant(&[other], 204, 204).await;
+        let (removed, warnings) = strip_mail(&state).await;
+        assert_eq!(removed.len(), 2);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(tag_writes(&server).await.is_empty());
     }
 
     #[test]
