@@ -23,7 +23,7 @@ use crate::components::sso_summary::{OidcSummaryView, SamlSummaryView};
 use crate::components::type_chip::{AppKind, TypeChip};
 use crate::components::ui::{
     Badge, BadgeTone, Button, ButtonAppearance, DataTable, DetailLoadError, DetailSkeleton, Field,
-    Input, SkeletonList, Spinner, TabBar, TabBarItem, Textarea,
+    Input, ReadId, SkeletonList, Spinner, TabBar, TabBarItem, Textarea,
 };
 use crate::components::uri_list_editor::{UriListEditor, UriListState, redirect_uri_reason};
 use crate::hooks::pane_tabs::{PaneTabs, Reload};

@@ -298,6 +298,15 @@ fn stable_digest(s: &str) -> u32 {
     hash
 }
 
+/// Graph's key type in the space a column has; the raw value stays on hover.
+fn key_type_label(raw: Option<&str>) -> String {
+    match raw {
+        Some("AsymmetricX509Cert") => "X.509".to_string(),
+        Some(other) => other.to_string(),
+        None => "—".to_string(),
+    }
+}
+
 #[component]
 pub fn CredentialsTab(
     #[prop(into)] detail: Signal<Arc<ApplicationDetail>>,
@@ -851,7 +860,7 @@ pub fn CredentialsTab(
     });
 
     view! {
-        <div class="credentials-tab">
+        <div class="credentials-tab detail-sections">
             {move || {
                 // One notice for the whole tab, not one per table: the column
                 // is degraded everywhere at once or nowhere. `None` (still
@@ -871,7 +880,7 @@ pub fn CredentialsTab(
                     }
                 })
             }}
-            <section>
+            <section class="detail-stack">
                 <header class="row-between">
                     <strong>{move || format!("Secrets ({})", secrets.with(Vec::len))}</strong>
                     <div class="actions-row">
@@ -994,10 +1003,10 @@ pub fn CredentialsTab(
                                         <td>
                                             <CopyableId value=s.key_id.clone() label="secret ID" />
                                         </td>
-                                        <td>
+                                        <td class="nowrap">
                                             {fmt_date(s.end_date_time)}
                                         </td>
-                                        <td>{last_used}</td>
+                                        <td class="nowrap">{last_used}</td>
                                         <td>
                                             <span class="row-meta">
                                                 {status_badge(days)}
@@ -1044,7 +1053,7 @@ pub fn CredentialsTab(
                     }
                 }}
             </section>
-            <section>
+            <section class="detail-stack">
                 <header class="row-between">
                     <strong>{move || format!("Certificates ({})", certs.with(Vec::len))}</strong>
                     <div class="actions-row">
@@ -1107,8 +1116,8 @@ pub fn CredentialsTab(
                                             <CopyableId value=c.key_id.clone() label="key ID" />
                                         </td>
                                         <td>{c.usage.clone().unwrap_or_else(|| "—".into())}</td>
-                                        <td>{c.r#type.clone().unwrap_or_else(|| "—".into())}</td>
-                                        <td>
+                                        <td title=c.r#type.clone()>{key_type_label(c.r#type.as_deref())}</td>
+                                        <td class="nowrap">
                                             {fmt_date(c.end_date_time)}
                                         </td>
                                         <td>{last_used}</td>
@@ -1134,7 +1143,7 @@ pub fn CredentialsTab(
             // secrets and certificates rather than in a separate tab. The section
             // keeps its own fetch/reload — federated creds aren't part of
             // ApplicationDetail.
-            <section>
+            <section class="detail-stack">
                 <FederatedTab detail=detail />
             </section>
             <UploadCertificateDialog

@@ -38,6 +38,13 @@ where
     if rows.is_empty() {
         return view! { <span class="ui-text data-table__empty">{empty_message}</span> }.into_any();
     }
+    // A trailing action column hugs the table's right edge, whatever the page:
+    // its buttons used to float wherever the column happened to start.
+    let class = if headers.last().is_some_and(|h| h.is_empty()) {
+        "data-table data-table--actions"
+    } else {
+        "data-table"
+    };
     let tbody_ref: NodeRef<leptos::html::Tbody> = NodeRef::new();
     // Rows are fixed for this table instance, so the roving tabindex is seeded
     // once on mount (no rerender trigger needed).
@@ -59,7 +66,7 @@ where
         .collect_view();
     let body_rows = rows.into_iter().map(row).collect_view();
     view! {
-        <table class="data-table">
+        <table class=class>
             <thead>
                 <tr>{header_cells}</tr>
             </thead>
@@ -84,6 +91,15 @@ mod tests {
         let body = &STYLES[open..];
         let close = body.find('}')?;
         Some(&body[..close])
+    }
+
+    /// The class an action table carries must do something: without the rule the
+    /// row buttons float mid-row again.
+    #[test]
+    fn action_columns_hug_the_right_edge() {
+        let body = rule_body(".data-table--actions td:last-child")
+            .expect("styles.css has no `.data-table--actions td:last-child {` rule");
+        assert!(body.contains("text-align: right"), "{body}");
     }
 
     /// An empty action header renders "Actions" inside `.visually-hidden`:

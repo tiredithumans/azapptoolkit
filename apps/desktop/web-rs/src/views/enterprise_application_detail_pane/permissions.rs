@@ -218,7 +218,8 @@ pub fn PermissionsContent(signal: Signal<Arc<EnterpriseApplicationDetail>>) -> i
     };
 
     view! {
-        <section>
+        <div class="detail-sections">
+        <section class="detail-stack">
             <header class="row-between">
                 <h4>"Granted permissions"</h4>
                 <Button
@@ -444,12 +445,15 @@ pub fn PermissionsContent(signal: Signal<Arc<EnterpriseApplicationDetail>>) -> i
                     revoke_cmd.error.set(None);
                 })
             />
+        </section>
+        <section class="detail-stack">
             <h4>"Delegated scopes exposed"</h4>
             <p class="muted">
                 "Delegated scopes this app publishes for users and clients to consent to."
             </p>
             {scopes_view}
         </section>
+        </div>
     }
     .into_any()
 }

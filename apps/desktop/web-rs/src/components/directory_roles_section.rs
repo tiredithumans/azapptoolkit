@@ -151,7 +151,7 @@ pub fn DirectoryRolesSection(
     };
 
     view! {
-        <section class="directory-roles">
+        <section class="directory-roles detail-stack">
             <h4>"Directory roles"</h4>
             <p class="muted">
                 "Microsoft Entra admin roles this app's service principal holds directly. A role limited to an admin unit reaches only the unit's members."
@@ -169,12 +169,17 @@ pub fn DirectoryRolesSection(
                                     empty_message="No directory roles."
                                     row=row
                                 />
-                                <ul class="member-list">
-                                    {lines
-                                        .into_iter()
-                                        .map(|l| view! { <li>{l}</li> })
-                                        .collect_view()}
-                                </ul>
+                                {(!lines.is_empty())
+                                    .then(|| {
+                                        view! {
+                                            <ul class="member-list">
+                                                {lines
+                                                    .into_iter()
+                                                    .map(|l| view! { <li>{l}</li> })
+                                                    .collect_view()}
+                                            </ul>
+                                        }
+                                    })}
                             }
                                 .into_any()
                         }

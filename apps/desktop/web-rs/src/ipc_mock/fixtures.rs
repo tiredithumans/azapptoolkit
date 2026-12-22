@@ -88,6 +88,7 @@ pub fn app_row(id: &str, display_name: &str) -> ApplicationListRowDto {
         password_credential_count: 0,
         key_credential_count: 0,
         soonest_credential_expiry: None,
+        next_credential_expiry: None,
         credential_status: ListCredentialStatus::None,
         paired_service_principal_id: None,
     }
