@@ -204,7 +204,8 @@ async fn exchange_scoped_path_declares_then_scopes_without_orgwide() {
     ts::click_button_labelled("Next");
 
     // Step 3 — review, then grant.
-    ts::wait_for(|| ts::body_contains("not have org-wide mailbox access")).await;
+    ts::wait_for(|| ts::body_contains("Any other org-wide mail permission this app holds stays"))
+        .await;
     ts::click_button_labelled("Grant access");
     ts::wait_for(|| ts::call_count("grant_exchange_mailbox_access") == 1).await;
 
@@ -635,6 +636,10 @@ async fn selected_item_path_grants_against_the_resolved_folder() {
 
     ts::click_button_labelled("Next");
     ts::wait_for(|| ts::body_contains("permission inheritance is broken")).await;
+    assert!(
+        ts::body_contains("any wider SharePoint access this app already holds stays"),
+        "an item grant strips nothing, so the review can't say the app reaches only these"
+    );
     ts::click_button_labelled("Grant access");
     ts::wait_for(|| ts::call_count("grant_selected_item_access") == 1).await;
 

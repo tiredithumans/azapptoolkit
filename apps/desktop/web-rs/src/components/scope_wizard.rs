@@ -1171,13 +1171,13 @@ pub fn ScopeWizard(
                 "Grant {perms} org-wide. The app will reach EVERY resource in the tenant — use only when the permission genuinely needs tenant-wide reach.",
             ),
             ScopeMode::Managed | ScopeMode::Existing => format!(
-                "Grant {perms}, scoped to the chosen mailbox groups. The app will not have org-wide mailbox access.",
+                "Grant {perms}, scoped to the chosen mailbox groups. Any other org-wide mail permission this app holds stays, and can still reach every mailbox.",
             ),
             ScopeMode::Sites => format!(
                 "Grant {perms}, scoped to the chosen sites via Sites.Selected. The app will not have org-wide site access through Microsoft Graph's Sites.* permissions; if it reaches every site or file another way, the result says so.",
             ),
             ScopeMode::Items => format!(
-                "Grant {perms}, scoped to the chosen libraries, folders or files. The app reaches nothing else, and permission inheritance is broken on each target.",
+                "Grant {perms}, scoped to the chosen libraries, folders or files; permission inheritance is broken on each target. This removes nothing, so any wider SharePoint access this app already holds stays.",
             ),
             ScopeMode::AdminUnit => {
                 let role = selected.with(|s| {
