@@ -77,7 +77,7 @@ pub(crate) async fn prefetch_admin_consent_grants(
             let mut clients: HashSet<String> = HashSet::new();
             let mut scopes: HashMap<String, Vec<String>> = HashMap::new();
             for g in grants {
-                if g.consent_type != "AllPrincipals" {
+                if !g.is_admin_consent() {
                     continue;
                 }
                 scopes
