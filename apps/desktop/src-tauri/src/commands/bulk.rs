@@ -40,7 +40,7 @@ use crate::dto::bulk::{
     BulkDisableSignInResult, BulkError, BulkGrantOutcome, BulkGrantResult, BulkOwnerOutcome,
     BulkProgress, BulkRemoveExpiredResult, BulkRemoveRedundantOutcome, BulkRemoveRedundantResult,
     BulkRestoreOutcome, BulkRestoreResult, BulkScopeOutcome, BulkScopeResult, BulkStageCertOutcome,
-    BulkStageCertResult, INTERRUPTED, LOST_TASK, SCOPED_WITH_WARNINGS,
+    BulkStageCertResult, INTERRUPTED, LOST_TASK, SCOPED_EXPIRY_ENDED, SCOPED_WITH_WARNINGS,
 };
 use crate::dto::permissions::PermissionKind;
 use crate::state::{AppState, CancelToken};
@@ -1164,16 +1164,27 @@ pub async fn bulk_remove_redundant_permissions(
     })
 }
 
-/// One app's row from a bulk scoping run, from the warnings its core returned.
-/// Both cores answer `Ok` with warnings when the app is not confined as asked:
-/// it still reaches every mailbox or site, or a group or site was not applied.
-/// The single-app dialogs hold such a result on screen and keep the Fix; here
-/// the row carries the warnings under [`SCOPED_WITH_WARNINGS`], so the run
-/// never lists the app as scoped (`error: None`).
-fn scoped_outcome(object_id: String, result: Result<Vec<String>, UiError>) -> BulkScopeOutcome {
+/// One app's row from a bulk scoping run, from its core's `limited_as_asked`
+/// and the warnings it returned. Both cores answer `Ok` with warnings when the
+/// app is not confined as asked: it still reaches every mailbox or site, or a
+/// group or site was not applied. The single-app dialogs hold such a result on
+/// screen and keep the Fix; here the row carries the warnings under
+/// [`SCOPED_WITH_WARNINGS`], so the run never lists the app as scoped
+/// (`error: None`). When all they say is that an expiry date ended with the
+/// org-wide grant, the app is scoped, and [`SCOPED_EXPIRY_ENDED`] keeps the
+/// date in view.
+fn scoped_outcome(
+    object_id: String,
+    result: Result<(bool, Vec<String>), UiError>,
+) -> BulkScopeOutcome {
     let error = match result {
-        Ok(warnings) if warnings.is_empty() => None,
-        Ok(warnings) => Some(BulkError {
+        Ok((_, warnings)) if warnings.is_empty() => None,
+        Ok((true, warnings)) => Some(BulkError {
+            code: SCOPED_EXPIRY_ENDED.into(),
+            message: warnings.join(" "),
+            retryable: false,
+        }),
+        Ok((false, warnings)) => Some(BulkError {
             code: SCOPED_WITH_WARNINGS.into(),
             message: format!("Scoping ran with problems: {}", warnings.join(" ")),
             retryable: false,
@@ -1216,7 +1227,10 @@ pub async fn bulk_scope_mailbox_access(
                     &state, &tenant_id, &object_id, &groups,
                 )
                 .await;
-                scoped_outcome(object_id, result.map(|r| r.warnings))
+                scoped_outcome(
+                    object_id,
+                    result.map(|r| (r.limited_as_asked(), r.warnings)),
+                )
             }
         },
     )
@@ -1265,7 +1279,10 @@ pub async fn bulk_scope_sharepoint_access(
                     role,
                 )
                 .await;
-                scoped_outcome(object_id, result.map(|r| r.warnings))
+                scoped_outcome(
+                    object_id,
+                    result.map(|r| (r.limited_as_asked(), r.warnings)),
+                )
             }
         },
     )
@@ -1918,16 +1935,19 @@ mod tests {
     /// the reason, and doesn't stop the run.
     #[test]
     fn a_scoping_that_is_not_effective_is_never_a_scoped_row() {
-        let clean = scoped_outcome("a".into(), Ok(Vec::new()));
+        let clean = scoped_outcome("a".into(), Ok((true, Vec::new())));
         assert_eq!(clean.object_id, "a");
         assert!(clean.error.is_none());
 
         let warned = scoped_outcome(
             "b".into(),
-            Ok(vec![
-                "Scoping is NOT effective: x.".into(),
-                "group 'y' not found".into(),
-            ]),
+            Ok((
+                false,
+                vec![
+                    "Scoping is NOT effective: x.".into(),
+                    "group 'y' not found".into(),
+                ],
+            )),
         );
         assert!(!warned.session_fatal());
         let error = warned.error.expect("a warned grant is not a scoped app");
@@ -1942,6 +1962,23 @@ mod tests {
             Err(UiError::new("refresh_missing", "sign in again", false)),
         );
         assert!(failed.session_fatal(), "a dead session still stops the run");
+    }
+
+    /// An app whose org-wide grant had an expiry date is scoped all the same:
+    /// its row names the date and never says the scoping had problems.
+    #[test]
+    fn a_scoping_that_only_ended_an_expiry_date_is_not_a_problem() {
+        let dated = scoped_outcome(
+            "a".into(),
+            Ok((
+                true,
+                vec!["Mail.Read was set to expire on 2099-01-01.".into()],
+            )),
+        );
+        assert!(!dated.session_fatal());
+        let error = dated.error.expect("the date must be seen");
+        assert_eq!(error.code, SCOPED_EXPIRY_ENDED);
+        assert_eq!(error.message, "Mail.Read was set to expire on 2099-01-01.");
     }
 
     /// `(done, current_app)` per `bulk-progress` event, in order.

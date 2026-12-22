@@ -12,7 +12,9 @@ use azapptoolkit_core::scoping::{
     is_blanket_mailbox_grant,
 };
 
-use crate::commands::graph_roles::{OrgwideGrant, holds_unidentified_grant, resource_roles};
+use crate::commands::graph_roles::{
+    OrgwideGrant, Stripped, holds_unidentified_grant, resource_roles,
+};
 use crate::commands::sharepoint::require_same_app;
 
 /// Whether assignment `a` is the org-wide Entra grant target `t` names.
@@ -61,6 +63,8 @@ pub(super) struct UnscopedStrip {
     /// others mean depends on what was asked ([`ReportUntargeted`]). A grant on
     /// a resource that could not be read is not here; `warnings` says so.
     pub(super) untargeted: Vec<String>,
+    /// How many of the warnings it added only name an ended expiry date.
+    pub(super) expiries_ended: usize,
 }
 
 /// Removes the org-wide Entra app-role assignments for the targets in `scoped`
@@ -96,10 +100,14 @@ pub(super) async fn remove_unscoped_grants(
                 removed: Vec::new(),
                 still_orgwide: None,
                 untargeted: Vec::new(),
+                expiries_ended: 0,
             };
         }
     };
-    let removed = strip_app_role_grants(
+    let Stripped {
+        removed,
+        expiries_ended,
+    } = strip_app_role_grants(
         state,
         tenant_id,
         sp_id,
@@ -127,6 +135,7 @@ pub(super) async fn remove_unscoped_grants(
         removed,
         still_orgwide: Some(still_orgwide),
         untargeted,
+        expiries_ended,
     }
 }
 
@@ -488,7 +497,7 @@ pub(super) async fn apply_exchange_mailbox_scope(
     let (roles_assigned, roles_skipped, scoped) =
         assign_scoped_roles(exo, app_id, &scope_name, targets, &mut warnings).await?;
 
-    let removed_entra_grants = if remove_unscoped {
+    let (removed_entra_grants, expiries_ended) = if remove_unscoped {
         let strip = remove_unscoped_grants(
             state,
             tenant_id,
@@ -514,12 +523,12 @@ pub(super) async fn apply_exchange_mailbox_scope(
             ));
         }
         warnings.extend(untargeted_warnings(&strip.untargeted, report));
-        strip.removed
+        (strip.removed, strip.expiries_ended)
     } else {
         warnings.push(
             "unscoped Entra grants were left in place; scoping is NOT effective until they are removed".into(),
         );
-        Vec::new()
+        (Vec::new(), 0)
     };
 
     // Scoping changes the per-permission verdicts, the detail payloads and the
@@ -539,6 +548,7 @@ pub(super) async fn apply_exchange_mailbox_scope(
         roles_skipped,
         removed_entra_grants,
         warnings,
+        expiries_ended,
     })
 }
 

@@ -105,6 +105,15 @@ pub(crate) struct OrgwideGrant {
     pub(crate) resource_app_id: String,
 }
 
+/// What [`strip_app_role_grants`] did.
+pub(crate) struct Stripped {
+    /// The permission values no longer granted.
+    pub(crate) removed: Vec<String>,
+    /// How many of the lines it added to the warnings are a `date_lost` one,
+    /// which says nothing against the scoping itself.
+    pub(crate) expiries_ended: usize,
+}
+
 /// Removes from service principal `sp_id` every assignment in `assignments`
 /// that `select` names, returning the permission values no longer granted and
 /// pushing one warning per grant it could not prove gone. `select` returns the
@@ -140,7 +149,7 @@ pub(crate) async fn strip_app_role_grants(
     select: impl Fn(&AppRoleAssignment) -> Option<OrgwideGrant>,
     date_lost: impl Fn(&str, Date) -> String,
     warnings: &mut Vec<String>,
-) -> Vec<String> {
+) -> Stripped {
     let client = state.graph_for(tenant_id);
     let not_removed =
         |value: &str, err: &GraphError| format!("failed to remove org-wide grant {value}: {err}");
@@ -188,14 +197,18 @@ pub(crate) async fn strip_app_role_grants(
             app_role_id: a.app_role_id.clone(),
         })
         .collect();
-    for expiry in end_expiries(state, tenant_id, sp_id, &ended).await {
+    let expiries = end_expiries(state, tenant_id, sp_id, &ended).await;
+    for expiry in &expiries {
         let value = removed
             .iter()
             .find(|(a, grant)| expiry.is_for(&grant.resource_app_id, &a.app_role_id))
             .map_or(expiry.app_role_id.as_str(), |(_, grant)| &grant.value);
         warnings.push(date_lost(value, expiry.expires_on));
     }
-    removed.into_iter().map(|(_, grant)| grant.value).collect()
+    Stripped {
+        removed: removed.into_iter().map(|(_, grant)| grant.value).collect(),
+        expiries_ended: expiries.len(),
+    }
 }
 
 // `ResourceRoles` and the two resolvers now live in `azapptoolkit-exchange`
@@ -506,7 +519,7 @@ mod tests {
             assignment("a3", "role-sites-selected"),
         ];
         let mut warnings = Vec::new();
-        let removed = strip_app_role_grants(
+        let stripped = strip_app_role_grants(
             &state,
             "t1",
             "sp1",
@@ -521,7 +534,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(removed, ["Mail.Read"]);
+        assert_eq!(stripped.removed, ["Mail.Read"]);
         assert_eq!(
             warnings.len(),
             1,
@@ -610,7 +623,7 @@ mod tests {
             )
             .await;
 
-            assert_eq!(out, removed, "{case}");
+            assert_eq!(out.removed, removed, "{case}");
             assert_eq!(warnings.len(), left.len(), "{case}: {warnings:?}");
             for (warning, value) in warnings.iter().zip(left) {
                 assert!(
@@ -682,7 +695,7 @@ mod tests {
             ..Default::default()
         };
         let mut warnings = Vec::new();
-        let removed = strip_app_role_grants(
+        let stripped = strip_app_role_grants(
             state,
             "t1",
             SP,
@@ -698,7 +711,11 @@ mod tests {
             &mut warnings,
         )
         .await;
-        (removed, warnings)
+        // The count tells a caller which warnings say nothing against the
+        // scoping, so it must be exactly the date lines.
+        let dates = warnings.iter().filter(|w| w.contains(" had ")).count();
+        assert_eq!(stripped.expiries_ended, dates, "{warnings:?}");
+        (stripped.removed, warnings)
     }
 
     /// The tag sets written, in order.

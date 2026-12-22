@@ -139,6 +139,19 @@ pub struct ExchangeAccessResult {
     /// (the Graph permission value, e.g. `Mail.Read`).
     pub removed_entra_grants: Vec<String>,
     pub warnings: Vec<String>,
+    /// How many of `warnings` only name an expiry date that ended with the
+    /// org-wide grant it was on. Every other one says the app is not limited as
+    /// asked, or may not be.
+    #[serde(default)]
+    pub expiries_ended: usize,
+}
+
+impl ExchangeAccessResult {
+    /// Whether the app is limited as asked: nothing to warn about but expiry
+    /// dates that ended with the grants they were on.
+    pub fn limited_as_asked(&self) -> bool {
+        self.warnings.len() == self.expiries_ended
+    }
 }
 
 /// One Exchange role assignment `remove_exchange_mailbox_access` could not

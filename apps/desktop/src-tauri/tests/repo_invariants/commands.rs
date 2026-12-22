@@ -949,7 +949,8 @@ fn the_picked_flag_scan_reads_the_shapes_a_caller_can_take() {
 }
 
 /// A bulk scoping row is built in one place, `bulk::scoped_outcome`, from the
-/// warnings its core returned.
+/// warnings its core returned and the result's own word on whether the app is
+/// limited as asked.
 ///
 /// A row built by hand, or from the core's error alone, listed an app whose
 /// sites were all mistyped as scoped. The rule used to name the two commands
@@ -974,7 +975,7 @@ fn every_bulk_scoping_row_keeps_its_cores_warnings() {
             calls += 1;
             let last = last_argument(&src, &mask, at + name.len() - 1);
             assert_eq!(
-                last, "result.map(|r|r.warnings)",
+                last, "result.map(|r|(r.limited_as_asked(),r.warnings))",
                 "{file}: a bulk scoping row must carry its core's warnings"
             );
         }

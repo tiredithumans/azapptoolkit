@@ -172,7 +172,8 @@ keeps a warned conversion open and keeps the row's Fix (as a warned mailbox Fix 
 access wizard stays on its review step, listing them, with Done in place of Grant access; its
 host's reload waits until the wizard closes, because the hosts rebuild the subtree holding it. A
 bulk run lists each warned app with its warnings and counts it as "not fully scoped", never as
-scoped (`bulk::scoped_outcome`): one mistyped URL leaves every selected app with its org-wide grant.
+scoped (`bulk::scoped_outcome`), unless its warnings only name an ended expiry date: one mistyped URL
+leaves every selected app with its org-wide grant.
 
 The site list goes through `dedupe_targets`, as the item path's does, and a site already granted
 in this run (another spelling of its URL) is skipped: one site, one grant, one row in the count.

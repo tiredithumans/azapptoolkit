@@ -259,7 +259,7 @@ every caller of the two commands. Neither kind is ever stripped, and a permissio
 scope is not named. An Exchange Online index that couldn't be read is looked up again and, if
 still unreadable, warned about ("cannot say"), never taken as "not held". The bulk command keeps
 every warning (`bulk::scoped_outcome`): an app whose grant came back with any is not counted as
-scoped. The migration needs no line of its own: its targets are every held grant a policy could
+scoped, unless all they name is an ended expiry date (`limited_as_asked`). The migration needs no line of its own: its targets are every held grant a policy could
 confine, so a blanket grant that stays keeps the legacy policy, and the KEPT note names it. A removal
 Graph answers with 404 is checked against one new list of the principal's assignments
 (`strip_app_role_grants`, as the downgrade's revoke does): gone is removed (often by the same delete

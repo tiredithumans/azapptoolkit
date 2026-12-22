@@ -382,7 +382,8 @@ pub(crate) async fn scope_directory_write_core(
         date_lost,
         &mut result.warnings,
     )
-    .await;
+    .await
+    .removed;
     result.orgwide_removed = !removed.is_empty();
     if result.orgwide_removed {
         invalidate_app_detail_state(cache, principal.tenant_id);

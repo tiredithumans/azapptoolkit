@@ -832,6 +832,7 @@ async fn a_scoped_grant_ends_the_expiry_of_the_grant_it_strips() {
                  it under Exchange scoping on the Permissions tab."
             )]
         );
+        assert!(out.limited_as_asked(), "only a date ended");
     }
 }
 

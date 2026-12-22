@@ -577,8 +577,9 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   would not do: a scoping leaves the permission declared, so a passed expiry would stay and the audit
   would list access the app no longer has. The date does not pass to the scoped access, so the
   result's warnings name it and say where to end that access (a role assignment in Exchange or on an
-  admin unit can't be dated; `Sites.Selected` can). A bulk row therefore lists such an app as not
-  fully scoped, with the date.
+  admin unit can't be dated; `Sites.Selected` can). Those lines say nothing against the scoping, so
+  the mailbox and SharePoint results count them (`expiries_ended`), and `limited_as_asked` is true
+  when there is no other warning: a bulk row then counts the app as scoped and still lists the date.
 - **Rule 25** reads every row's tags from the run's SP index (which selects `tags`), so it costs
   no Graph call per app; an SP past the index cap gets no expiry check. Names come from the cached
   resource-SP read, **not** the run's `ResourceResolver`: a tag naming a deleted resource or a role
@@ -1040,8 +1041,11 @@ scope targets (mailbox groups / site URLs + role) are **uniform across the selec
 
 The two scoping commands build their rows through `bulk::scoped_outcome`: a core that answered `Ok`
 with warnings did not confine the app as asked, so its row carries them under
-`SCOPED_WITH_WARNINGS`. The bulk bar counts those rows as "not fully scoped", apart from the scoped
-apps and the failures, and its "Select only the N …" button names both kinds it selects.
+`SCOPED_WITH_WARNINGS`, unless all they say is that an expiry date ended with the org-wide grant
+(`limited_as_asked`): that app is scoped, and its row carries the date under `SCOPED_EXPIRY_ENDED`.
+The bulk bar counts the first kind as "not fully scoped", apart from the scoped apps and the
+failures, and the second as scoped, listed for its date. Its "Select only the N …" button names both
+kinds it selects, the failures and the not fully scoped; a dated row has nothing left to run.
 
 ## SP-only principals in the audit (no local application)
 

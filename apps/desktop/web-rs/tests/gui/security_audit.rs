@@ -300,6 +300,36 @@ async fn sp_mailbox_fix_keeps_a_warned_grant_open() {
     );
 }
 
+/// A grant that only ended an expiry date did everything asked, so the modal
+/// stays for the date and doesn't doubt the scoping.
+#[wasm_bindgen_test]
+async fn sp_mailbox_fix_shows_an_ended_expiry_date_without_doubting_the_grant() {
+    let m = mount_security().await;
+    ts::mock_ok(
+        "grant_managed_identity_scoped_exchange_access",
+        &ExchangeAccessResult {
+            warnings: vec!["Mail.Read was set to expire on 2099-01-01.".into()],
+            expiries_ended: 1,
+            ..fixtures::exchange_access_result()
+        },
+    );
+    m.session
+        .tenant_ui
+        .audit_expanded_group
+        .set(Some("orgwide_mailbox".to_string()));
+    ts::wait_for(|| ts::body_contains("Scope 1 mailbox permission")).await;
+
+    ts::click_button_labelled("Scope 1 mailbox permission to specific mailboxes");
+    ts::wait_for(|| ts::query(".modal textarea").is_some()).await;
+    ts::set_textarea_value(".modal textarea", "Sales Team");
+    ts::click_button_labelled("Scope access");
+    ts::wait_for(|| ts::body_contains("was set to expire on 2099-01-01")).await;
+
+    assert!(ts::query(".modal").is_some(), "the date stays to be read");
+    assert!(ts::body_contains("Access is limited as you asked"));
+    assert!(!ts::body_contains("may not have been applied"));
+}
+
 const SHAREPOINT_FIX: &str = "Restrict 1 SharePoint permission to selected sites";
 
 /// One SP-only row holding Microsoft Graph's org-wide `Sites.Read.All`, with
@@ -341,6 +371,7 @@ fn site_scope(warnings: Vec<String>) -> SiteScopeResult {
         }],
         removed_orgwide_grants: vec!["Sites.Read.All".to_string()],
         warnings,
+        expiries_ended: 0,
     }
 }
 

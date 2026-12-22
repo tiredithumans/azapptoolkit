@@ -1662,6 +1662,7 @@ pub fn exchange_access_result() -> ExchangeAccessResult {
         roles_skipped: Vec::new(),
         removed_entra_grants: vec!["Mail.Read".to_string()],
         warnings: Vec::new(),
+        expiries_ended: 0,
     }
 }
 

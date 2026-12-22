@@ -71,6 +71,13 @@ pub const INTERRUPTED: &str = "interrupted";
 /// its own. Never re-auth-fatal. Carried by [`BulkError::code`].
 pub const SCOPED_WITH_WARNINGS: &str = "scoped_with_warnings";
 
+/// The code on a bulk scoping row whose app IS confined as asked, but whose
+/// org-wide grant had an expiry date the limited access doesn't carry (the
+/// message names the date and what to do about it). A scoped app, listed only
+/// so the date is seen; running it again changes nothing. Never
+/// re-auth-fatal. Carried by [`BulkError::code`].
+pub const SCOPED_EXPIRY_ENDED: &str = "scoped_expiry_ended";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BulkProgress {
     pub done: usize,
@@ -323,7 +330,8 @@ pub struct BulkRemoveRedundantResult {
 // ---------------- Bulk scope access (Exchange mailbox / SharePoint) ----------
 
 /// One app's outcome from a bulk scoping run. `error: None` = scoped OK;
-/// [`SCOPED_WITH_WARNINGS`] = it ran, but the app is not confined as asked.
+/// [`SCOPED_EXPIRY_ENDED`] = scoped OK, and an expiry date ended with the old
+/// grant; [`SCOPED_WITH_WARNINGS`] = it ran, but the app is not confined as asked.
 /// Shared by the mailbox and SharePoint bulk commands (same shape).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BulkScopeOutcome {

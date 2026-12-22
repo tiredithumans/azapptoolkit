@@ -30,7 +30,7 @@ use crate::commands::dispatch::{SessionDead, dispatch_capped};
 use crate::commands::export::{coverage_comment_block, coverage_json, csv_field};
 use crate::commands::graph_err::forbidden_remediation;
 use crate::commands::graph_roles::{
-    OrgwideGrant, ResourceRoles, graph_resource_roles, graph_role_id, graph_role_index,
+    OrgwideGrant, ResourceRoles, Stripped, graph_resource_roles, graph_role_id, graph_role_index,
     holds_unidentified_grant, resolve_grant, resource_roles, strip_app_role_grants,
 };
 use crate::commands::permissions::{declare_resource_access, grant_failure_message};
@@ -683,9 +683,12 @@ async fn convert_site_access_core(
 
     // 3. Strip Microsoft Graph's org-wide Sites.* grants — but only if some
     //    site access actually landed.
-    let mut removed_orgwide_grants = Vec::new();
+    let mut stripped = Stripped {
+        removed: Vec::new(),
+        expiries_ended: 0,
+    };
     if should_remove_orgwide(remove_orgwide, !sites_granted.is_empty()) {
-        removed_orgwide_grants = strip_app_role_grants(
+        stripped = strip_app_role_grants(
             state,
             principal.tenant_id,
             principal.sp_object_id,
@@ -718,7 +721,7 @@ async fn convert_site_access_core(
         Err(err) => (None, Some(err)),
     };
     let resources: Vec<ResourceRoles> = std::iter::once(graph).chain(online).collect();
-    let held = residual_orgwide_reach(&resources, &existing, &removed_orgwide_grants);
+    let held = residual_orgwide_reach(&resources, &existing, &stripped.removed);
     warnings.extend(orgwide_reach_warning(&held, remove_orgwide));
     if let Some(err) = online_unreadable
         && holds_unidentified_grant(&resources, &existing)
@@ -746,8 +749,9 @@ async fn convert_site_access_core(
         granted_role_added,
         declared_permission,
         sites_granted,
-        removed_orgwide_grants,
+        removed_orgwide_grants: stripped.removed,
         warnings,
+        expiries_ended: stripped.expiries_ended,
     })
 }
 
@@ -2808,6 +2812,7 @@ mod tests {
                      Sites.Selected with Expiry… on the Permissions tab."
                 )]
             );
+            assert!(out.limited_as_asked(), "only a date ended");
             server.verify().await;
         }
     }
@@ -2841,6 +2846,7 @@ mod tests {
         .await;
 
         assert!(out.sites_granted.is_empty());
+        assert!(!out.limited_as_asked());
         assert!(out.removed_orgwide_grants.is_empty());
         let all = out.warnings.join("\n");
         assert!(all.contains("failed to grant access to"), "{all}");

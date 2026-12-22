@@ -20,7 +20,7 @@ use azapptoolkit_dto::audit::{AuditCoverageGap, AuditRunResult, DIRECTORY_ROLES_
 use azapptoolkit_dto::bulk::{
     BulkAddOwnerResult, BulkDeleteFailure, BulkDeleteResult, BulkDisableOutcome,
     BulkDisableSignInResult, BulkError, BulkOwnerOutcome, BulkScopeOutcome, BulkScopeResult,
-    SCOPED_WITH_WARNINGS,
+    SCOPED_EXPIRY_ENDED, SCOPED_WITH_WARNINGS,
 };
 use azapptoolkit_dto::exchange::{AapItemStatus, AapMigrationItem, AapMigrationReport};
 use azapptoolkit_dto::remediation::RemediationOutcome;
@@ -1195,6 +1195,60 @@ async fn a_bulk_scope_counts_the_apps_not_fully_scoped_apart() {
     ts::wait_for(|| ts::body_contains("2 selected")).await;
     let selected = m.session.tenant_ui.selected_audit_ids.get_untracked();
     assert_eq!(selected, ["c", "d"].map(String::from).into());
+}
+
+/// An app whose only note is an ended expiry date is a scoped app: counted as
+/// one, listed so the date is seen, with nothing to select for another run.
+#[wasm_bindgen_test]
+async fn a_bulk_scope_counts_an_app_that_only_lost_its_expiry_date_as_scoped() {
+    ts::reset();
+    ts::mock_ok(
+        "bulk_scope_mailbox_access",
+        &BulkScopeResult {
+            outcomes: vec![BulkScopeOutcome {
+                object_id: "a".into(),
+                error: Some(BulkError {
+                    code: SCOPED_EXPIRY_ENDED.into(),
+                    message: "Mail.Read was set to expire on 2099-01-01.".into(),
+                    retryable: false,
+                }),
+            }],
+            cancelled: false,
+        },
+    );
+    let _m = ts::mount_view(|| {
+        let selection = use_session().tenant_ui.selected_audit_ids;
+        selection.set(["a"].map(String::from).into());
+        view! {
+            <BulkActionBar
+                selection=selection
+                actions=Signal::derive(|| vec![BulkAction::ScopeMailbox])
+            />
+        }
+    });
+    ts::tick().await;
+    ts::wait_for(|| ts::has_button_labelled("Scope mailbox access")).await;
+    ts::click_button_labelled("Scope mailbox access");
+    ts::wait_for(|| ts::query(".bulk-action-bar__confirm textarea").is_some()).await;
+    ts::set_textarea_value(".bulk-action-bar__confirm textarea", "Finance");
+    let confirm = || ts::button_labelled_in(".bulk-action-bar__confirm", "Scope mailbox").unwrap();
+    ts::wait_for(|| !confirm().has_attribute("disabled")).await;
+    confirm().click();
+
+    ts::wait_for(|| {
+        ts::body_contains(
+            "Scoped mailbox access on 1 app (expiry date not carried over on 1); 0 failed.",
+        )
+    })
+    .await;
+    assert!(ts::body_contains(
+        "1 item scoped with an expiry date not carried over:"
+    ));
+    assert!(ts::body_contains(
+        "Mail.Read was set to expire on 2099-01-01."
+    ));
+    assert!(!ts::body_contains("not fully scoped"));
+    assert!(!ts::body_contains("Select only the"));
 }
 
 /// The legacy-policy migration Fix is plan-first: opening it must run a **dry

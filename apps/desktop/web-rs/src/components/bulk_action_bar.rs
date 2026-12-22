@@ -107,33 +107,73 @@ fn failures_of<T: BulkRow>(outcomes: &[T], label_for: impl Fn(&str) -> String) -
         .collect()
 }
 
-/// How many of `rows` failed outright, and how many are apps a scoping run
-/// changed without confining them as asked ([`bulk::SCOPED_WITH_WARNINGS`]).
-/// Both need the operator, so both are listed and re-selectable, but calling
-/// the second kind failed denied the access that did land.
-fn row_counts(rows: &[BulkFailure]) -> (usize, usize) {
-    let partly = rows
-        .iter()
-        .filter(|f| f.code.as_deref() == Some(bulk::SCOPED_WITH_WARNINGS))
-        .count();
-    (rows.len() - partly, partly)
+/// How many of the listed rows are of each kind.
+struct RowCounts {
+    /// Failed outright.
+    failed: usize,
+    /// Apps a scoping run changed without confining them as asked
+    /// ([`bulk::SCOPED_WITH_WARNINGS`]). They need the operator as a failure
+    /// does, but calling them failed denied the access that did land.
+    partly: usize,
+    /// Scoped apps whose expiry date ended with the org-wide grant
+    /// ([`bulk::SCOPED_EXPIRY_ENDED`]). Listed so the date is seen; running
+    /// them again does nothing.
+    dated: usize,
+}
+
+fn row_counts(rows: &[BulkFailure]) -> RowCounts {
+    let of = |code: &str| {
+        rows.iter()
+            .filter(|f| f.code.as_deref() == Some(code))
+            .count()
+    };
+    let partly = of(bulk::SCOPED_WITH_WARNINGS);
+    let dated = of(bulk::SCOPED_EXPIRY_ENDED);
+    RowCounts {
+        failed: rows.len() - partly - dated,
+        partly,
+        dated,
+    }
 }
 
 /// The title over the listed rows.
 fn rows_title(rows: &[BulkFailure]) -> String {
-    let items = |n| count_noun(n, "item", "items");
-    match row_counts(rows) {
-        (failed, 0) => format!("{} failed:", items(failed)),
-        (0, partly) => format!("{} not fully scoped:", items(partly)),
-        (failed, partly) => format!("{} failed, {partly} not fully scoped:", items(failed)),
-    }
+    let RowCounts {
+        failed,
+        partly,
+        dated,
+    } = row_counts(rows);
+    let kinds: Vec<String> = [
+        (failed, "failed"),
+        (partly, "not fully scoped"),
+        (dated, "scoped with an expiry date not carried over"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .enumerate()
+    .map(|(i, (n, kind))| match i {
+        0 => format!("{} {kind}", count_noun(n, "item", "items")),
+        _ => format!("{n} {kind}"),
+    })
+    .collect();
+    format!("{}:", kinds.join(", "))
 }
 
-/// The label of the button that narrows the selection to `rows`: it names every
-/// kind of row it selects.
+/// The rows a second run could change: every one with an id but the scoped
+/// apps listed only for their expiry date.
+fn rows_to_retry(rows: &[BulkFailure]) -> Vec<BulkFailure> {
+    rows.iter()
+        .filter(|f| f.object_id.is_some() && f.code.as_deref() != Some(bulk::SCOPED_EXPIRY_ENDED))
+        .cloned()
+        .collect()
+}
+
+/// The label of the button that narrows the selection to `rows`
+/// ([`rows_to_retry`]): it names every kind of row it selects.
 fn narrow_label(rows: &[BulkFailure]) -> String {
     let n = rows.len();
-    match row_counts(rows) {
+    let RowCounts { failed, partly, .. } = row_counts(rows);
+    match (failed, partly) {
         (_, 0) => format!("Select only the {n} failed"),
         (0, _) => format!("Select only the {n} not fully scoped"),
         _ => format!("Select only the {n} failed or not fully scoped"),
@@ -1088,13 +1128,9 @@ pub fn BulkActionBar(
                             // Narrowing the selection to the failures is the
                             // whole retry loop: "re-run to finish" is an empty
                             // instruction while re-checking six rows out of two
-                            // hundred is manual work. Absent only when the run's
-                            // failures carry no ids to select (the Create flow).
-                            let retry_rows: Vec<BulkFailure> = fs
-                                .iter()
-                                .filter(|f| f.object_id.is_some())
-                                .cloned()
-                                .collect();
+                            // hundred is manual work. Absent only when no listed
+                            // row is worth another run (`rows_to_retry`).
+                            let retry_rows = rows_to_retry(&fs);
                             let retry: Vec<String> = retry_rows
                                 .iter()
                                 .filter_map(|f| f.object_id.clone())
@@ -1555,22 +1591,31 @@ fn parse_redundant(
     )
 }
 
-/// Counts the apps confined as asked, the ones the run changed or tried
+/// Counts the apps confined as asked (and how many of those had an expiry date
+/// the limited access doesn't carry), the ones the run changed or tried
 /// without confining them (their row says what is left), and the failures.
 /// "Not fully scoped" rather than "changed": with every site mistyped, nothing
 /// on the app may have changed.
 fn parse_scope(noun: &str, r: bulk::BulkScopeResult, label_for: impl Fn(&str) -> String) -> Parsed {
     let fails = failures_of(&r.outcomes, label_for);
     let reached = r.outcomes.len();
-    let scoped = reached - fails.len();
-    let (failed, partly) = row_counts(&fails);
+    let RowCounts {
+        failed,
+        partly,
+        dated,
+    } = row_counts(&fails);
+    let scoped = reached - failed - partly;
+    let dated_note = match dated {
+        0 => String::new(),
+        n => format!(" (expiry date not carried over on {n})"),
+    };
     let partly_note = match partly {
         0 => String::new(),
         n => format!("; {n} not fully scoped"),
     };
     Parsed::new(
         format!(
-            "Scoped {noun} access on {}{partly_note}; {failed} failed{}.",
+            "Scoped {noun} access on {}{dated_note}{partly_note}; {failed} failed{}.",
             count_noun(scoped, "app", "apps"),
             cancelled_suffix(r.cancelled)
         ),
@@ -2417,6 +2462,60 @@ mod tests {
             assert_eq!(narrow_label(&p.failures), button);
             assert!(!p.is_clean(p.reached.unwrap()), "{summary}");
         }
+    }
+
+    /// An app that only lost an expiry date is a scoped app: counted with them,
+    /// listed for its date, and never offered for another run.
+    #[test]
+    fn an_app_that_only_lost_an_expiry_date_is_counted_as_scoped() {
+        let dated = || Some(err(bulk::SCOPED_EXPIRY_ENDED));
+        let run = |outcomes| {
+            parse_scope(
+                "mailbox",
+                bulk::BulkScopeResult {
+                    outcomes,
+                    cancelled: false,
+                },
+                upper,
+            )
+        };
+
+        let p = run(vec![scope_outcome("a", dated())]);
+        assert_eq!(
+            p.summary,
+            "Scoped mailbox access on 1 app (expiry date not carried over on 1); 0 failed."
+        );
+        assert_eq!(
+            rows_title(&p.failures),
+            "1 item scoped with an expiry date not carried over:"
+        );
+        assert!(rows_to_retry(&p.failures).is_empty());
+
+        let p = run(vec![
+            scope_outcome("a", None),
+            scope_outcome("b", dated()),
+            scope_outcome("c", Some(err(bulk::SCOPED_WITH_WARNINGS))),
+            scope_outcome("d", Some(err("forbidden"))),
+        ]);
+        assert_eq!(
+            p.summary,
+            "Scoped mailbox access on 2 apps (expiry date not carried over on 1); \
+             1 not fully scoped; 1 failed."
+        );
+        assert_eq!(
+            rows_title(&p.failures),
+            "1 item failed, 1 not fully scoped, 1 scoped with an expiry date not carried over:"
+        );
+        let retry = rows_to_retry(&p.failures);
+        let ids: Vec<_> = retry
+            .iter()
+            .filter_map(|f| f.object_id.as_deref())
+            .collect();
+        assert_eq!(ids, ["c", "d"]);
+        assert_eq!(
+            narrow_label(&retry),
+            "Select only the 2 failed or not fully scoped"
+        );
     }
 
     #[test]

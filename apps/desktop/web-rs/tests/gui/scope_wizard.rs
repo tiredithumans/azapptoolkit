@@ -88,6 +88,7 @@ fn site_scope_result() -> SiteScopeResult {
         sites_granted: Vec::new(),
         removed_orgwide_grants: vec!["Sites.Read.All".to_string()],
         warnings: Vec::new(),
+        expiries_ended: 0,
     }
 }
 
