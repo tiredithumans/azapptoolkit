@@ -1,0 +1,7 @@
+# Check every text file out with LF, on Windows too. Tests read tracked files with
+# `include_str!` and split them on "\n"; a CRLF checkout made one fail only on the
+# Windows CI leg (#395, #467).
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
