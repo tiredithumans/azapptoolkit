@@ -1450,6 +1450,31 @@ fn the_frontend_check_covers_every_frontend_job() {
     );
 }
 
+/// Only a PR's runs share a group, so only a PR's run is cancelled by a newer
+/// one. With one group for the branch, each merge to `main` cancelled the run of
+/// the merge before it, and that commit never got its verdict. The `release` and
+/// `land` skills rely on it too: a re-run on `main` cancels nothing.
+#[test]
+fn a_newer_run_cancels_only_a_pull_requests_run() {
+    let ci = include_str!("../../../../../.github/workflows/ci.yml");
+    let block: Vec<&str> = ci
+        .lines()
+        .skip_while(|l| *l != "concurrency:")
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .map(yaml_entry)
+        .collect();
+    assert_eq!(
+        block,
+        [
+            "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+            "cancel-in-progress: true",
+        ],
+        "ci.yml's concurrency group must be the PR for a pull request and the run itself for \
+         every other event"
+    );
+}
+
 /// `retry-macos.yml` runs on `workflow_run`: main's copy of the file, with a
 /// token that can write, also when the run it answers came from a fork. It is
 /// safe only while it runs none of that run's code and never splices one of its

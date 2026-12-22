@@ -102,9 +102,8 @@ the finished change does something for users that the request did not mention.
     merge here starts one, a bot's included. Look again a minute later. Still
     none: read the merged PR's own checks (`gh pr checks <n>`).
   - Its `Frontend (Leptos/WASM)` job was `skipped`: that push changed only docs,
-    so its green says nothing about the code. Judge the push run before it. If
-    this push cancelled that one ("Canceling since a higher priority waiting
-    request"), it is neither red nor green: read its merged PR's own checks.
+    so its green says nothing about the code. Judge the push run before it, and
+    wait for that one while it is still running.
 - **Red on `main` blocks one thing, cutting a release (§4).** §1 to §3 go on:
   every PR has to pass its own full CI before it merges. First find out which
   kind of red it is: a job without a machine and a broken test or step have
@@ -167,8 +166,9 @@ gh api repos/{owner}/{repo}/check-runs/<job id>/annotations --jq '.[].message'
 When every job on that list says "not acquired by Runner", nothing failed.
 `retry-macos.yml` re-runs such a `ci.yml` job by itself, up to five times.
 `gh run view <id> --json attempt,status` shows a new attempt within a few
-minutes; when it does not, `gh run rerun <id> --failed`, and only while no newer
-run on that branch is queued or running, because the re-run would cancel it.
+minutes; when it does not, `gh run rerun <id> --failed`. For a PR's run only
+while no newer run of that PR is queued or running, because the re-run would
+cancel it; on `main` a re-run cancels nothing.
 
 - On `main`: a lost, waiting or running macOS job is not red. Carry on without
   waiting, but §4 tags nothing without it.
@@ -638,10 +638,10 @@ it: it only gives it a day, below.
 1. Repeat §0's lockfile read up to the merge commit, which is then the report's
    `Locks read to`. Not clean: do not tag, and say so under "Needs you".
 2. The macOS check of the release skill's §5, on that commit. Merge nothing else
-   until it is in: a later merge cancels that run. A bot's merge did: wait until
-   the later run has ended, then re-run the release commit's. No green result
-   today: do not tag, one line under "Left open", and the next run goes on from
-   there.
+   until it is in: after a later merge `retry-macos.yml` stops asking for a
+   machine for this commit. A bot merged something: re-run a lost job by hand, as
+   §5 says. No green result today: do not tag, one line under "Left open", and
+   the next run goes on from there.
 
 ### Publish
 

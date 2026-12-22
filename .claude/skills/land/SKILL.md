@@ -64,8 +64,9 @@ ambiguous, or if a gate fails.
   Don't wait for it, but look at it once before merging. Still waiting, running, or `cancelled`
   with the annotation "not acquired by Runner": merge. `retry-macos.yml` asks for a machine again,
   and `main`'s own run tests it too. Failed for any other reason: a red check like the others.
-- Before any `gh run rerun`, check that no newer run on that branch is queued or running. A re-run
-  joins the branch's concurrency group again, so re-running an old run cancels the newer one.
+- Before any `gh run rerun` of a PR's `ci.yml` run, check that no newer run of that PR is queued or
+  running. A re-run joins the PR's concurrency group again, so re-running an old run cancels the
+  newer one. On `main` every run has a group of its own, and a re-run cancels nothing.
 - If strict mode marks the branch behind (another PR merged first): `gh pr update-branch <num>`,
   then re-wait — that spawns a fresh CI cycle. With multiple PRs open, merges are therefore
   **sequential**, one CI cycle each (every merge re-behinds the others) — batch related changes

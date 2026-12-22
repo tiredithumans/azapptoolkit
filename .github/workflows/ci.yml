@@ -19,13 +19,14 @@ on:
     # `if:`), so the cron doesn't re-run a full 3-OS matrix it never needed.
     - cron: "0 6 * * *"
 
-# A new push to the same branch/PR supersedes the in-flight run — without this
-# every PR update queues a duplicate full 3-OS matrix. The daily cron has a group
-# of its own: it runs on main's ref and would cancel main's push run.
-# A re-run joins its group again: re-running an OLD run cancels a newer one that is
-# still going.
+# A new push to the same PR supersedes the in-flight run — without this every PR
+# update queues a duplicate full 3-OS matrix. A re-run joins its PR's group again:
+# re-running an OLD run cancels a newer one that is still going.
+# Every other run is alone in its group. With one group for main, each merge
+# cancelled the run of the merge before it (7 of 100 pushes), and that commit never
+# got its verdict (pinned by `a_newer_run_cancels_only_a_pull_requests_run`).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 # Least-privilege token for every job. Declared explicitly so a future change
