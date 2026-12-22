@@ -154,6 +154,15 @@ pub const TIER0_APP_PERMISSIONS: &[&str] = &[
     // Net-new: adds a federated domain and signs in as an existing Global
     // Administrator with no password or MFA.
     "Domain.ReadWrite.All",
+    // Net-new: the least privileged permission for changing how a federated
+    // domain signs in. On a tenant that has one it can swap the domain's token
+    // signing certificate and issuer, and accept the identity provider's word
+    // that MFA was done, so it signs in as any of the domain's users
+    // (`/graph/api/internaldomainfederation-update`,
+    // `/graph/api/domain-post-federationconfiguration`). The admin roles that
+    // create that configuration are tier 0 for the same path
+    // (`PRIVILEGED_DIRECTORY_ROLES`).
+    "Domain-InternalFederation.ReadWrite.All",
     // Net-new: issues a Temporary Access Pass (or another sign-in method) for
     // any user, administrators included.
     "UserAuthenticationMethod.ReadWrite.All",
@@ -1245,6 +1254,7 @@ mod tests {
             ("Policy.ReadWrite.PermissionGrant", Critical, true),
             ("Policy.ReadWrite.ConditionalAccess", Critical, true),
             ("Domain.ReadWrite.All", Critical, true),
+            ("Domain-InternalFederation.ReadWrite.All", Critical, true),
             ("UserAuthenticationMethod.ReadWrite.All", Critical, true),
             ("Directory.ReadWrite.All", High, false),
             ("Application.ReadWrite.OwnedBy", High, true),

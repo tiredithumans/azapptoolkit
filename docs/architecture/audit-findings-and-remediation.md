@@ -48,13 +48,13 @@ Risk levels: Critical ≥ 25, High ≥ 15, Medium ≥ 8 (`Constants.ps1:207-213`
 **Tier-0 vs high.** `TIER0_APP_PERMISSIONS` holds the grants that are, alone, a path to Global
 Administrator or tenant takeover (PIM and role writes, `AppRoleAssignment.ReadWrite.All`,
 `Application.ReadWrite.All`, `Policy.ReadWrite.PermissionGrant` / `.ConditionalAccess`,
-`Domain.ReadWrite.All`, `UserAuthenticationMethod.ReadWrite.All`). Borderline values stay in the
-high list with the reason written on the constant — `Directory.ReadWrite.All` and the
-user/group writers can't touch role membership (their remaining path detours through Azure RBAC
-on an ordinary group), `Application.ReadWrite.OwnedBy` is limited to owned apps, and the rest
-need a precondition or another grant. `risk_level_for_app_permission` answers `Critical` for
-tier-0, so the per-permission badge reads "Tier-0"; the consent-grants view folds it into its
-`high` facet.
+`Domain.ReadWrite.All`, `Domain-InternalFederation.ReadWrite.All`, which can swap a federated
+domain's signing certificate, and `UserAuthenticationMethod.ReadWrite.All`). Borderline values stay
+in the high list with the reason written on the constant — `Directory.ReadWrite.All` and the
+user/group writers can't touch role membership (their remaining path detours through Azure RBAC on
+an ordinary group), `Application.ReadWrite.OwnedBy` is limited to owned apps, and the rest need a
+precondition or another grant. `risk_level_for_app_permission` answers `Critical` for tier-0, so the
+per-permission badge reads "Tier-0"; the consent-grants view folds it into its `high` facet.
 
 **Granted, not just declared (Rule 23).** An app registration is scored on what its SP *holds*:
 `score_one` merges the SP's granted roles from the run's tenant-wide matrices
