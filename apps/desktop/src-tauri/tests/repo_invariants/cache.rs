@@ -2776,7 +2776,7 @@ fn every_sp_tag_writer_holds_the_shared_gate() {
 /// the same permission would inherit its date (and Rule 25 would revoke it).
 /// So every path that revokes an app-role assignment prunes the expiries the
 /// service principal no longer holds a grant for — or, for a downgrade,
-/// carries the expiry onto the narrower grant.
+/// carries the expiry onto the narrower grant it made.
 #[test]
 fn every_app_role_revoke_prunes_unheld_expiries() {
     use super::sources::{calls, command_functions};
@@ -2789,8 +2789,9 @@ fn every_app_role_revoke_prunes_unheld_expiries() {
         (
             "strip_app_role_grants",
             "strips an org-wide grant a scoped one just replaced; a stale expiry on it only \
-             reads as already gone at the Fix, which clears it and leaves the declaration (the \
-             admin-unit command prunes after its strip)",
+             reads as already gone at the Fix, which clears it, and keeps the declaration while \
+             Exchange still gives the app the permission (the admin-unit command prunes after \
+             its strip)",
         ),
     ];
     /// `(stateless core, the caller that prunes for it)`.

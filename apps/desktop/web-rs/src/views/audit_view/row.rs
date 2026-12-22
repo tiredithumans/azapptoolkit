@@ -448,20 +448,33 @@ fn DisableSignInAction(
 /// The toast for a revoke-expired-grants run, and whether the finding cleared
 /// (nothing failed).
 fn revoke_expired_report(r: &RevokeExpiredResult) -> (String, bool) {
+    // A warning may be an expiry that stayed, so only a run without one says
+    // the dates are cleared.
+    let cleared = |note: &'static str| if r.warnings.is_empty() { note } else { "" };
     let mut parts: Vec<String> = Vec::new();
     if !r.revoked.is_empty() {
         parts.push(format!("Revoked {}.", r.revoked.join(", ")));
     }
     if !r.already_gone.is_empty() {
         parts.push(format!(
-            "No longer held: {} (expiry cleared).",
-            r.already_gone.join(", ")
+            "No longer held: {}{}.",
+            r.already_gone.join(", "),
+            cleared(" (expiry cleared)")
+        ));
+    }
+    if !r.kept_in_exchange.is_empty() {
+        parts.push(format!(
+            "Exchange still gives the app this access, so kept in its API permissions: {}{}. \
+             \"Grant admin consent\" would give it back for every mailbox, with no expiry date.",
+            r.kept_in_exchange.join(", "),
+            cleared(" (old expiry cleared)")
         ));
     }
     if !r.regranted.is_empty() {
         parts.push(format!(
-            "Granted again after its expiry date, so kept: {} (old expiry cleared).",
-            r.regranted.join(", ")
+            "Granted again after its expiry date, so kept: {}{}.",
+            r.regranted.join(", "),
+            cleared(" (old expiry cleared)")
         ));
     }
     if !r.unchanged.is_empty() {
@@ -572,7 +585,7 @@ fn RevokeExpiredGrantsAction(
             <ConfirmDialog
                 open=Signal::derive(move || open.get())
                 title="Revoke expired grants?"
-                body="Revokes these application permissions now: their expiry dates have passed. On an app registration they're also removed from its API permissions. To keep one, cancel and set a new expiry on the Permissions tab instead."
+                body="Revokes these application permissions now: their expiry dates have passed. On an app registration they're also removed from its API permissions. A mailbox permission that was already revoked stays there if Exchange still gives it to the app. To keep one, cancel and set a new expiry on the Permissions tab instead."
                 subject=subject
                 confirm_label="Revoke"
                 busy=Signal::derive(move || busy.get())
@@ -981,6 +994,41 @@ mod tests {
             removed: removed.iter().map(|s| s.to_string()).collect(),
             skipped: skipped.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    /// A warning may mean an expiry stayed (the manifest write failed), so the
+    /// toast must not say it was cleared.
+    #[test]
+    fn a_revoke_with_a_warning_never_claims_the_expiry_was_cleared() {
+        let mut r = RevokeExpiredResult {
+            already_gone: vec!["Chat.Read.All".into()],
+            kept_in_exchange: vec!["Mail.Read".into()],
+            regranted: vec!["Sites.Read.All".into()],
+            ..Default::default()
+        };
+        let (msg, done) = revoke_expired_report(&r);
+        assert!(done);
+        assert!(
+            msg.contains("No longer held: Chat.Read.All (expiry cleared)."),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("kept in its API permissions: Mail.Read (old expiry cleared)."),
+            "{msg}"
+        );
+        // Kept declared, so the portal's button can undo the Exchange limit.
+        assert!(
+            msg.contains(
+                "\"Grant admin consent\" would give it back for every mailbox, with no expiry date."
+            ),
+            "{msg}"
+        );
+
+        r.warnings = vec!["Removing Chat.Read.All failed.".into()];
+        let (msg, done) = revoke_expired_report(&r);
+        assert!(!done, "unfinished work keeps the Fix");
+        assert!(msg.contains("No longer held: Chat.Read.All."), "{msg}");
+        assert!(!msg.contains("cleared"), "{msg}");
     }
 
     /// The Fix clears only when nothing it offered is still in place: an

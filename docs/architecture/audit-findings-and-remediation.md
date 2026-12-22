@@ -547,9 +547,18 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   which patches the SP index row; the expiry writers also drop the cached audit run (a HideApp
   toggle doesn't).
 - **An expiry ends with its grant.** Every revoke path prunes the expiries the SP no longer holds a
-  grant for (`prune_unheld_expiries`, best-effort), and a downgrade moves the expiry onto the
-  narrower grant (`carry_expiry`) — pinned by `every_app_role_revoke_prunes_unheld_expiries`. The
-  scope converters' org-wide strip is exempt: a stale expiry there only reads as already gone.
+  grant for (`prune_unheld_expiries`, best-effort, run after any manifest write). One past its date
+  stays while the app registration still declares the permission: it is what has the audit list it
+  and the Fix undeclare it. Only such an expiry costs a read of the app, and an unreadable app keeps
+  it; removing the declaration on the Permissions tab prunes it. A downgrade moves the expiry onto the
+  narrower grant it made (`carry_expiry`) — pinned by
+  `every_app_role_revoke_prunes_unheld_expiries`. A narrower grant already held keeps its own date or
+  none. One made here is dated even when a later step failed, as a retry finds it already held; a
+  grant whose reply was lost is looked for and counts as made if it is there. The downgrade
+  drops the broad grant's expiry only once the permission is neither held (after a 404 on the revoke,
+  only if a new list no longer has it) nor declared. A prune after some other revoke still drops an
+  expiry not yet past its date while the permission is declared; that is accepted.
+  The scope converters' org-wide strip is exempt: a stale expiry there only reads as already gone.
 - **Rule 25** reads every row's tags from the run's SP index (which selects `tags`), so it costs
   no Graph call per app; an SP past the index cap gets no expiry check. Names come from the cached
   resource-SP read, **not** the run's `ResourceResolver`: a tag naming a deleted resource or a role
@@ -561,15 +570,27 @@ works). The dialog says dates are UTC and its picker starts at today. Nothing ha
   (`UnscopableGrant.expires_on`) for the checklist.
 - **The Fix** (`remediate_revoke_expired_grants`, click-confirm naming the app and grants) acts
   only on the pairs the confirm named (`AuditItem.expired_grants`), re-reading the tags and held
-  assignments live. It revokes each still-held grant past its date and removes those declarations
-  from an app registration's manifest in one PATCH (so the portal's "Grant admin consent" can't
-  quietly restore them); if that PATCH fails their tags stay and the next audit lists them again.
-  A grant already gone only has its tag cleared — its declaration may be deliberate (the
-  Exchange-scoped path keeps one); a grant created after its date had passed is a re-grant, kept
-  (`regranted`); a pair no longer past its date is left alone (`unchanged`); a pair whose
-  resource didn't resolve while some assignment still holds its role is never called gone — it
-  keeps its tag and is reported failed with a warning (`unresolved`); a refused revoke
-  keeps its tag and its error rides `RevokeExpiredResult.error`, stopping on a re-auth-fatal code.
+  assignments live. It revokes each still-held grant past its date. Every one no longer held —
+  revoked now, answered 404 (a replayed delete that had landed), or gone already (an earlier run's
+  revoke whose PATCH failed) — leaves an app registration's manifest in one PATCH, built from a
+  re-read just before it (`update_declared_access`, which the downgrade and the redundant-permissions
+  Fix use too; so the portal's "Grant admin consent" can't quietly restore it), and its
+  tag clears only once that PATCH landed or nothing was declared. If the PATCH fails the tags stay,
+  and the Fix, run again, finishes the job.
+  One declaration stays on purpose: the Exchange-scoped path strips the org-wide grant and keeps the
+  permission declared, which is how the Permissions tab and the audit see the scoped access. So a
+  mailbox permission already gone is first looked up in Exchange (`held_in_exchange`): still given
+  there, it stays declared and only its tag clears (`kept_in_exchange`; the toast says that "Grant
+  admin consent" would now grant it org-wide, undated); Exchange unreadable, or a permission on
+  either mailbox resource whose name can't be read, both stay, with a warning naming it. Exchange's
+  error rides the result only when the session is dead, and never over a Graph one. A mailbox grant
+  revoked in this same run is undeclared without asking Exchange: asking would block an operator
+  without Exchange access from an undeclare that needs none. A grant created after its date had
+  passed is a re-grant, kept (`regranted`); a pair no longer past its date is left alone
+  (`unchanged`); a pair whose resource didn't resolve while some assignment still holds its role is
+  never called gone — it keeps its tag and is reported failed with a warning (`unresolved`); a
+  revoke refused, or whose outcome Graph never reported, keeps its tag and its declaration, and its
+  error rides `RevokeExpiredResult.error`, stopping on a re-auth-fatal code.
   Anything unfinished keeps the row's Fix and an error toast.
 
 ## Admin-unit scoping (C1)
