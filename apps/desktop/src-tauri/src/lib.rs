@@ -23,7 +23,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(macos_menu);
 
-    builder
+    let app = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(window_state_plugin())
@@ -275,8 +275,14 @@ pub fn run() {
             commands::permission_tester::test_site_access,
             commands::readiness::check_readiness,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    // The update test in release.yml. Windows open in `run`, so none does here.
+    if std::env::args_os().any(|arg| arg == "--test-updater") {
+        std::process::exit(commands::updater::test_updater(app.handle()));
+    }
+    app.run(|_, _| {});
 }
 
 /// Restores the main window's size, position and maximized/fullscreen state on
