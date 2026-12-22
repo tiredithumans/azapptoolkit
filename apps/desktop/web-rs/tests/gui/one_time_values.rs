@@ -6,7 +6,7 @@
 //! - a detail reload already in flight when the operator presses Create keeps
 //!   the tab, whether it lands during the call or during the reveal;
 //! - closing the item asks first, in words that fit a secret, and so does
-//!   signing out;
+//!   signing out (which asks about typed edits too, in their own words);
 //! - a page change keeps the SSO wizard up while it holds one, and no other
 //!   dialog for a value held elsewhere;
 //! - a reply that lands after its view closed anyway says which credential to
@@ -282,6 +282,102 @@ async fn signing_out_over_a_parked_secret_asks_first() {
     ts::wait_until("the hold released", || !m.session.holds_one_time_value()).await;
     press_sign_out().await;
     ts::wait_until("signed out", || ts::call_count("sign_out") == 1).await;
+}
+
+/// Unsaved edits in an open item are lost to a sign-out as they are to closing
+/// it, so it asks too, in words about edits: Stay keeps them, Sign out anyway
+/// goes ahead.
+#[wasm_bindgen_test]
+async fn signing_out_over_unsaved_edits_asks_first() {
+    const NOTES: &str = ".overview-tab textarea";
+    let m = open_credentials().await;
+    ts::mock_ok("sign_out", &());
+    ts::click_button_labelled("Overview");
+    ts::wait_until("the Overview tab", || ts::button_labelled_enabled("Edit")).await;
+    ts::click_button_labelled("Edit");
+    ts::wait_until("the form", || ts::query(NOTES).is_some()).await;
+    ts::set_textarea_value(NOTES, "Owned by payroll");
+    ts::wait_until("the edits noticed", || m.session.has_unsaved_edits()).await;
+    // Another page: the item, and the edits in it, stay in the dock.
+    m.session.set_view(ActiveView::Security);
+
+    press_sign_out().await;
+    ts::wait_until("the question", || {
+        ts::body_contains("have edits that were not saved. Signing out discards them.")
+    })
+    .await;
+    assert!(
+        !ts::body_contains("one-time secret or private key"),
+        "nothing one-time is lost here"
+    );
+    assert_eq!(
+        ts::call_count("sign_out"),
+        0,
+        "signed out before the answer"
+    );
+    ts::click_button_labelled("Stay signed in");
+    ts::wait_until("the question gone", || {
+        !ts::has_button_labelled("Stay signed in")
+    })
+    .await;
+    assert_eq!(ts::call_count("sign_out"), 0);
+    let typed = ts::query(NOTES)
+        .expect("the form is still open")
+        .unchecked_into::<web_sys::HtmlTextAreaElement>()
+        .value();
+    assert_eq!(typed, "Owned by payroll", "staying keeps the edits");
+    assert!(m.session.active_tenant.get_untracked().is_some());
+
+    press_sign_out().await;
+    ts::wait_until("the question again", || {
+        ts::has_button_labelled("Sign out anyway")
+    })
+    .await;
+    ts::click_button_labelled("Sign out anyway");
+    ts::wait_until("signed out", || {
+        ts::call_count("sign_out") == 1 && m.session.active_tenant.get_untracked().is_none()
+    })
+    .await;
+}
+
+/// With both to lose the question names both.
+#[wasm_bindgen_test]
+async fn signing_out_over_a_secret_and_edits_names_both() {
+    let m = open_credentials().await;
+    ts::mock_ok("add_password", &new_secret());
+    create_secret().await;
+    ts::wait_until("the reveal", || ts::body_contains(VALUE)).await;
+    let other = m.session.open_item(
+        OpenItemKind::AppReg,
+        "app-2".to_string(),
+        "Fabrikam".to_string(),
+    );
+    // A pane reports its own state as it loads, so the edits come after.
+    ts::wait_until("the second item", || {
+        ts::query_all(".app-detail__title").len() == 2
+    })
+    .await;
+    for _ in 0..3 {
+        ts::tick().await;
+    }
+    m.session.set_item_dirty(other, true);
+
+    press_sign_out().await;
+    ts::wait_until("the question", || {
+        ts::body_contains("have edits that were not saved. Also, a restore is running")
+            && ts::body_contains("Signing out discards them all.")
+    })
+    .await;
+}
+
+/// An open item with nothing unsaved signs out at once.
+#[wasm_bindgen_test]
+async fn signing_out_over_a_clean_open_item_does_not_ask() {
+    let _m = open_credentials().await;
+    ts::mock_ok("sign_out", &());
+    press_sign_out().await;
+    ts::wait_until("signed out", || ts::call_count("sign_out") == 1).await;
+    assert!(!ts::has_button_labelled("Stay signed in"));
 }
 
 /// A create still running is a value too: its reply would land on nobody.

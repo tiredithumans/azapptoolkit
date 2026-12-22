@@ -57,9 +57,11 @@ pub fn AppShell(children: Children) -> impl IntoView {
     // double-clicked) while the backend clears the keyring + caches.
     let signing_out = RwSignal::new(false);
     // Asked before a sign-out that would discard a running restore's report, an
-    // unsaved one's one-time secret values (`dr_unsaved_secrets`), or a value a
-    // pane or a dialog is creating or still shows (`one_time_holds`).
+    // unsaved one's one-time secret values (`dr_unsaved_secrets`), a value a
+    // pane or a dialog is creating or still shows (`one_time_holds`), or edits
+    // typed into an open item. The words are set at the click, with the flag.
     let confirm_sign_out = RwSignal::new(false);
+    let sign_out_loses = RwSignal::new("");
     let sign_out = move || {
         let session = session;
         if signing_out.get() {
@@ -104,16 +106,19 @@ pub fn AppShell(children: Children) -> impl IntoView {
         }
     };
     let on_sign_out = move |_| {
-        // Both are one-time values the sign-out would drop: a restore's, and one
-        // a pane or a dialog is creating or still shows, perhaps parked in the
-        // dock behind another page.
+        // The first two are one-time values the sign-out would drop: a
+        // restore's, and one a pane or a dialog is creating or still shows,
+        // perhaps parked in the dock behind another page. Edits can be parked
+        // there too, and closing that item would ask.
         let ui = session.tenant_ui;
-        if ui.dr_unsaved_secrets.get_untracked()
-            || ui.one_time_holds.with_untracked(|h| !h.is_empty())
-        {
-            confirm_sign_out.set(true);
-        } else {
-            sign_out();
+        let one_time = ui.dr_unsaved_secrets.get_untracked()
+            || ui.one_time_holds.with_untracked(|h| !h.is_empty());
+        match sign_out_question(one_time, session.has_unsaved_edits()) {
+            Some(question) => {
+                sign_out_loses.set(question);
+                confirm_sign_out.set(true);
+            }
+            None => sign_out(),
         }
     };
 
@@ -622,7 +627,7 @@ pub fn AppShell(children: Children) -> impl IntoView {
             <ConfirmDialog
                 open=confirm_sign_out
                 title="Sign out?"
-                body="A restore is running, or a one-time secret or private key is still being created or hasn't been saved. Signing out discards them. Sign out anyway?"
+                body=move || sign_out_loses.get()
                 confirm_label="Sign out anyway"
                 cancel_label="Stay signed in"
                 on_confirm=Callback::new(move |()| {
@@ -634,8 +639,8 @@ pub fn AppShell(children: Children) -> impl IntoView {
             // The one "discard unsaved edits?" prompt for the open-items working
             // set — every operator close (chip ×, Close all, Cmd/Ctrl-W) parks
             // here when a pane is dirty (`Session::request_close_item`). Two
-            // dialogs, one question: `ConfirmDialog`'s words are fixed, and what
-            // a one-time secret costs is not "edits".
+            // dialogs, one question: `ConfirmDialog`'s title and buttons are
+            // fixed, and what a one-time secret costs is not "edits".
             <ConfirmDialog
                 open=Signal::derive(move || {
                     session.pending_close.with(Option::is_some) && !closing_loses_value.get()
@@ -657,6 +662,24 @@ pub fn AppShell(children: Children) -> impl IntoView {
             <ToastHost />
             <ToolDialogs />
         </div>
+    }
+}
+
+/// What Sign Out asks when it would discard something, `None` when it would
+/// not: one-time values, edits typed into an open item, or both, and never a
+/// loss that isn't there.
+fn sign_out_question(one_time: bool, edits: bool) -> Option<&'static str> {
+    match (one_time, edits) {
+        (true, false) => Some(
+            "A restore is running, or a one-time secret or private key is still being created or hasn't been saved. Signing out discards them. Sign out anyway?",
+        ),
+        (false, true) => Some(
+            "One or more open items have edits that were not saved. Signing out discards them. Sign out anyway?",
+        ),
+        (true, true) => Some(
+            "One or more open items have edits that were not saved. Also, a restore is running, or a one-time secret or private key is still being created or hasn't been saved. Signing out discards them all. Sign out anyway?",
+        ),
+        (false, false) => None,
     }
 }
 
@@ -841,6 +864,20 @@ mod tests {
                 "{view:?} is filed under unknown nav group {group:?}"
             );
             assert!(!leaf.is_empty(), "{view:?} has a blank breadcrumb leaf");
+        }
+    }
+
+    /// The question names only what would be lost, and nothing lost asks nothing.
+    #[test]
+    fn sign_out_asks_only_about_what_it_would_discard() {
+        const EDITS: &str = "edits that were not saved";
+        const ONE_TIME: &str = "one-time secret or private key";
+        assert_eq!(sign_out_question(false, false), None);
+        for (one_time, edits) in [(true, false), (false, true), (true, true)] {
+            let asks = sign_out_question(one_time, edits).expect("something is lost");
+            assert_eq!(asks.contains(ONE_TIME), one_time, "{asks}");
+            assert_eq!(asks.contains(EDITS), edits, "{asks}");
+            assert!(asks.contains("Signing out discards them"), "{asks}");
         }
     }
 

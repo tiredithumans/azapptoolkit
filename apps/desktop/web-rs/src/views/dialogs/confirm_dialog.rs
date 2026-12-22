@@ -9,6 +9,7 @@
 //! used to share made a stacked confirmation announce the first one's title.
 
 use leptos::prelude::*;
+use leptos::text_prop::TextProp;
 
 use crate::components::modal_shell::ModalShell;
 use crate::components::ui::{Button, ButtonAppearance, FormError, Spinner};
@@ -17,12 +18,15 @@ use crate::components::ui::{Button, ButtonAppearance, FormError, Spinner};
 pub fn ConfirmDialog(
     #[prop(into)] open: Signal<bool>,
     title: &'static str,
-    body: &'static str,
+    /// What confirming does: a fixed sentence, or a closure where it depends on
+    /// what would be lost.
+    #[prop(into)]
+    body: TextProp,
     /// The specific object this action will affect — a credential's display
     /// name, a federated credential's subject, an app's name. Rendered bolded
     /// under the body.
     ///
-    /// `body` is `&'static str` and describes the *kind* of thing ("this client
+    /// `body` describes the *kind* of thing ("this client
     /// secret"), which meant an app with six secrets showed six identical
     /// dialogs and the operator had to trust that the button they clicked
     /// belonged to the row they meant. Additive and optional so the existing
@@ -56,7 +60,10 @@ pub fn ConfirmDialog(
 
     view! {
         <ModalShell open=open title=title busy=busy on_close=on_close>
-            <span class="ui-text">{body}</span>
+            <span class="ui-text">{
+                let body = body.clone();
+                move || body.get()
+            }</span>
             {move || {
                 let s = subject.get();
                 (!s.is_empty())

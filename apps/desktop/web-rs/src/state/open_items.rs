@@ -329,6 +329,14 @@ impl Session {
         self.tenant_ui.one_time_holds.with(|h| !h.is_empty())
     }
 
+    /// Whether any open pane holds edits the operator typed and has not saved
+    /// (untracked: asked once, at the Sign Out click). A pane that also shows a
+    /// one-time value reports only that, the costlier loss.
+    pub fn has_unsaved_edits(&self) -> bool {
+        self.dirty_items
+            .with_untracked(|d| d.values().any(|u| *u == Unsaved::Edits))
+    }
+
     /// Whether any open pane holds unsaved edits — what a restart would lose.
     pub fn has_unsaved_items(&self) -> bool {
         self.dirty_items.with(|d| !d.is_empty())

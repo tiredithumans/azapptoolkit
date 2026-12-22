@@ -500,7 +500,8 @@ the view from the start of the call until the operator dismisses the value:
   saved.
 - **For the whole app** every hold joins `TenantScopedUi::one_time_holds`, which the update dialog
   warns on and Sign Out asks about: a pane parked in the dock behind another page still holds its
-  value.
+  value. Sign Out asks about unsaved edits in an open item too (`Session::has_unsaved_edits`), as
+  closing that item would; `shell::sign_out_question` words the one dialog for what would be lost.
 - **A reply that lands after its view is gone anyway**, on the same tenant, raises a sticky toast
   naming the app and the credential to remove. Its words (`Minted`) are fixed before the call from
   what the operator typed, so the value cannot reach it. After a tenant switch or a sign-out
