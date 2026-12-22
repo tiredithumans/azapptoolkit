@@ -369,10 +369,15 @@ pub(crate) async fn prefetch_sp_index(
     }
 }
 
-/// How many live principals `sps` lacks. `rows` is the run's credential read:
-/// every service principal, whatever it holds, read straight from Graph.
-fn missing_from_index(sps: &[ServicePrincipal], rows: &[SpCredentialRow]) -> usize {
-    let indexed: HashSet<&str> = sps.iter().map(|sp| sp.id.as_str()).collect();
+/// How many live principals none of `indexes` holds. `rows` is the run's
+/// credential read: every service principal, whatever it holds, read straight
+/// from Graph.
+fn missing_from_index(indexes: &[&[ServicePrincipal]], rows: &[SpCredentialRow]) -> usize {
+    let indexed: HashSet<&str> = indexes
+        .iter()
+        .flat_map(|sps| sps.iter())
+        .map(|sp| sp.id.as_str())
+        .collect();
     rows.iter()
         .filter(|row| !indexed.contains(row.id.as_str()))
         .count()
@@ -386,10 +391,12 @@ fn missing_from_index(sps: &[ServicePrincipal], rows: &[SpCredentialRow]) -> usi
 /// An app registered here counts too. Its row falls back to a per-app lookup,
 /// but that one can still answer "no service principal" from its own cache.
 ///
-/// A principal the second read lacks as well leaves the run with the
+/// A principal neither index holds leaves the run with the
 /// [`AuditCoverageGap::ServicePrincipalIndex`] gap, and so does a second read
-/// that fails. An index that already has it (failed, or stopped at its cap) is
-/// left alone: the run says so, and a capped one would miss rows every time.
+/// that fails. One only the old index held was deleted during the run, so it
+/// needs no row and is no gap. An index that already has the gap (failed, or
+/// stopped at its cap) is left alone: the run says so, and a capped one would
+/// miss rows every time.
 pub(crate) async fn refresh_outdated_sp_index(
     state: &AppState,
     client: &GraphClient,
@@ -398,16 +405,16 @@ pub(crate) async fn refresh_outdated_sp_index(
     rows: &[SpCredentialRow],
 ) -> (Arc<Vec<ServicePrincipal>>, Option<AuditCoverageGap>) {
     const GAP: AuditCoverageGap = AuditCoverageGap::ServicePrincipalIndex;
-    if gap.is_some() || missing_from_index(&sp_index, rows) == 0 {
+    if gap.is_some() || missing_from_index(&[&sp_index], rows) == 0 {
         return (sp_index, gap);
     }
     match crate::commands::applications::sp_index_reread(state, client, tenant_id).await {
         Ok(fresh) => {
-            let missing = missing_from_index(&fresh, rows);
+            let missing = missing_from_index(&[&sp_index, &fresh], rows);
             if missing > 0 {
                 tracing::warn!(
                     missing,
-                    "audit: live service principals are missing from a fresh SP index"
+                    "audit: live service principals are missing from both SP index reads"
                 );
             }
             let gap = (missing > 0 || sp_index_capped(fresh.len())).then_some(GAP);

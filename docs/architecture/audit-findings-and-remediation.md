@@ -989,10 +989,10 @@ foreign-tenant (OIDC/multi-tenant) enterprise apps, managed identities, orphaned
 - **The index is read again once when it is out of date** (`refresh_outdated_sp_index`). It can be an
   hour old, while grants, roles and credentials are read live, so a service principal added since
   could be a Global Administrator and have no row. The credential read lists every live principal; an
-  id the index lacks brings one fresh scan (`sp_index_reread`), and an id that scan lacks too, or a
-  scan that fails, is the `ServicePrincipalIndex` gap. An app registered here counts as well: its
-  per-app lookup caches "no service principal" for the same hour. This runs before anything joins on
-  the index.
+  id the index lacks brings one fresh scan (`sp_index_reread`), and an id neither copy holds, or a
+  scan that fails, is the `ServicePrincipalIndex` gap. An id only the old copy held was deleted
+  during the run and is no gap. An app registered here counts as well: its per-app lookup caches "no
+  service principal" for the same hour. This runs before anything joins on the index.
 - **Candidates** (`sp_audit_candidates`, pure + unit-tested): shared `{tenant}|sp_index` rows whose
   `appId` joins to no scanned application AND that hold ≥1 application grant in the run's
   combined matrix (`combine_granted_roles`: the Microsoft Graph `appRoleAssignedTo` read plus one

@@ -3526,6 +3526,29 @@ async fn a_principal_added_to_a_registered_app_is_not_hidden_by_a_cached_miss() 
     server.verify().await;
 }
 
+/// A principal deleted between the credential read and the fresh index is gone,
+/// not unread: the old index held it, so its absence is no gap.
+#[tokio::test]
+async fn a_principal_deleted_during_the_run_is_no_gap() {
+    let (server, state) = tenant_with_an_old_index(
+        serde_json::json!([
+            live_row("sp-old", "old-app", serde_json::json!([])),
+            live_row("sp-new", "new-app", serde_json::json!([])),
+        ]),
+        index_page(serde_json::json!([{ "id": "sp-new", "appId": "new-app" }])),
+        1,
+    )
+    .await;
+    let client = state.graph_for("t1");
+    let read = prefetch_sp_index(&state, &client, "t1").await;
+    let (rows, _) = prefetch_sp_credentials(&client).await;
+    let (index, gap) = refresh_outdated_sp_index(&state, &client, "t1", read, &rows).await;
+    assert_eq!(gap, None);
+    let ids: Vec<&str> = index.iter().map(|sp| sp.id.as_str()).collect();
+    assert_eq!(ids, ["sp-new"], "the fresh index, without the deleted one");
+    server.verify().await;
+}
+
 /// One more read, never two: a principal the fresh index lacks as well, or a
 /// second read that fails, is a gap. An index that was already incomplete is
 /// not read again, since a capped one would miss rows on every run.
