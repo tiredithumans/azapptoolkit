@@ -27,8 +27,12 @@ impl AppKind {
         match self {
             AppKind::AppRegistration => "app",
             AppKind::EnterpriseApp => "ent",
-            AppKind::ManagedIdentitySystem | AppKind::ManagedIdentityUnknown => "mi",
-            AppKind::ManagedIdentityUser => "mi-user",
+            // One icon and colour for every managed identity: the dock, the
+            // workspace and search only know the kind, so a second look for
+            // user-assigned ones changed between the list and everywhere else.
+            AppKind::ManagedIdentitySystem
+            | AppKind::ManagedIdentityUser
+            | AppKind::ManagedIdentityUnknown => "mi",
             AppKind::PermissionApplication => "perm-app",
             AppKind::PermissionDelegated => "perm-deleg",
             AppKind::PermissionUnknown => "perm-unknown",
@@ -89,8 +93,9 @@ fn chip_icon(kind: AppKind) -> impl IntoView {
     let icon = match kind {
         AppKind::AppRegistration => IconName::AppWindow,
         AppKind::EnterpriseApp => IconName::Building,
-        AppKind::ManagedIdentitySystem => IconName::Server,
-        AppKind::ManagedIdentityUser | AppKind::ManagedIdentityUnknown => IconName::ShieldCheck,
+        AppKind::ManagedIdentitySystem
+        | AppKind::ManagedIdentityUser
+        | AppKind::ManagedIdentityUnknown => IconName::Server,
         AppKind::PermissionApplication => IconName::Lock,
         AppKind::PermissionDelegated => IconName::Key,
         AppKind::PermissionUnknown => IconName::Info,

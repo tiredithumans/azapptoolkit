@@ -10,7 +10,7 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use azapptoolkit_core::audit::ListCredentialStatus;
+use azapptoolkit_core::audit::{EXPIRY_WARNING_DAYS, ListCredentialStatus};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use leptos::prelude::*;
@@ -24,7 +24,7 @@ use crate::components::filter_chip::FilterChip;
 use crate::components::icon::{Icon, IconName};
 use crate::components::index_cap_notice::PairingCapNotice;
 use crate::components::list_scaffold::ListScaffold;
-use crate::components::select_all_bar::SelectAllBar;
+use crate::components::select_all_bar::{RowCheck, SelectAllBar};
 use crate::components::type_chip::{AppKind, TypeChip};
 use crate::components::ui::{
     Badge, BadgeTone, Button, ButtonAppearance, Callout, DataAge, DetailLoadError, EmptyState,
@@ -86,10 +86,22 @@ fn cmp_missing_last<T: Ord>(a: Option<&T>, b: Option<&T>, desc: bool) -> Orderin
     }
 }
 
+/// The live end date inside the warning window, if there is one.
+fn imminent_expiry(next: Option<Timestamp>, now: Timestamp) -> Option<Timestamp> {
+    next.filter(|end| floored_days_until(*end, now) <= EXPIRY_WARNING_DAYS)
+}
+
+/// The end date a row shows, which is also what the expiry sort goes by: a
+/// credential about to lapse outranks one that already did. A long-dead secret
+/// used to be the only date shown while a live one had days left.
+fn headline_expiry(row: &ApplicationListRowDto, now: Timestamp) -> Option<Timestamp> {
+    imminent_expiry(row.next_credential_expiry, now).or(row.soonest_credential_expiry)
+}
+
 /// Orders the filtered rows by `col`. Pure so the column semantics — above all
 /// where a missing value lands — are pinned by tests rather than by eyeballing
 /// a 5 000-app tenant.
-fn sort_rows(rows: &mut [Arc<ApplicationListRowDto>], col: AppSortCol, desc: bool) {
+fn sort_rows(rows: &mut [Arc<ApplicationListRowDto>], col: AppSortCol, desc: bool, now: Timestamp) {
     match col {
         AppSortCol::Name => {
             // Lowercase ONCE per row (`sort_by_cached_key`) instead of twice per
@@ -105,8 +117,8 @@ fn sort_rows(rows: &mut [Arc<ApplicationListRowDto>], col: AppSortCol, desc: boo
         }
         AppSortCol::Expiry => rows.sort_by(|a, b| {
             cmp_missing_last(
-                a.soonest_credential_expiry.as_ref(),
-                b.soonest_credential_expiry.as_ref(),
+                headline_expiry(a, now).as_ref(),
+                headline_expiry(b, now).as_ref(),
                 desc,
             )
         }),
@@ -130,18 +142,22 @@ fn sort_rows(rows: &mut [Arc<ApplicationListRowDto>], col: AppSortCol, desc: boo
 struct CredentialMeta {
     label: &'static str,
     tone: BadgeTone,
-    /// `"12d left"` / `"Expired 3d ago"` / `"one expired 239d ago"`. `None`
-    /// when nothing on the app carries an end date, where the badge already
+    /// `"12d left"` / `"Expired 3d ago"` / `"one expired 239d ago"` /
+    /// `"one expires in 11d"`. `None` when nothing on the app carries an end date, where the badge already
     /// says all there is to say.
     expiry: Option<String>,
     /// The expiry date itself, hovered on the relative phrase — a relative
     /// phrase alone is unciteable in a change ticket.
     exact: Option<String>,
+    /// The badge says Active while one credential is about to lapse, so the
+    /// phrase carries the warning colour itself.
+    warn: bool,
 }
 
 fn credential_meta(
     status: ListCredentialStatus,
     soonest: Option<Timestamp>,
+    next: Option<Timestamp>,
     now: Timestamp,
 ) -> CredentialMeta {
     let (label, tone) = match status {
@@ -150,9 +166,27 @@ fn credential_meta(
         ListCredentialStatus::Expired => ("Expired", BadgeTone::Danger),
         ListCredentialStatus::None => ("No creds", BadgeTone::Unknown),
     };
+    if let Some(end) = imminent_expiry(next, now) {
+        let days = floored_days_until(end, now);
+        // Active: another credential outlasts the warning window.
+        let warn = status == ListCredentialStatus::Active;
+        let phrase = match days {
+            _ if !warn => expiry_label(days),
+            0 => "one expires within 1d".to_string(),
+            _ => format!("one expires in {days}d"),
+        };
+        return CredentialMeta {
+            label,
+            tone,
+            expiry: Some(phrase),
+            exact: Some(fmt_day(end)),
+            warn,
+        };
+    }
     CredentialMeta {
         label,
         tone,
+        warn: false,
         expiry: soonest.map(|end| {
             // The app's one expiry phrase, both ways ("12d left", "Expired 3d
             // ago") — the past used to read "240 days ago", a different
@@ -532,7 +566,7 @@ fn LoadedApps(
         // refcount per row, never a copy of a row, and only while a sort is
         // actually held.
         let mut rows = shown.with(|s| s.as_ref().clone());
-        sort_rows(&mut rows, col, desc);
+        sort_rows(&mut rows, col, desc, Timestamp::now());
         Arc::new(rows)
     });
 
@@ -642,7 +676,11 @@ fn LoadedApps(
                             role="group"
                             aria-label="Sort app registrations"
                         >
-                            <span class="app-list__sortbar-label">"Sort"</span>
+                            <span class="app-list__sortbar-label">
+                                {move || {
+                                    if sort.get().is_some() { "Sorted by" } else { "Not sorted. Sort by" }
+                                }}
+                            </span>
                             {sort_buttons}
                         </div>
                     }
@@ -782,7 +820,18 @@ fn view_row(
         tone: cred_tone,
         expiry: cred_expiry,
         exact: cred_exact,
-    } = credential_meta(row.credential_status, row.soonest_credential_expiry, now);
+        warn: cred_warn,
+    } = credential_meta(
+        row.credential_status,
+        row.soonest_credential_expiry,
+        row.next_credential_expiry,
+        now,
+    );
+    let expiry_class = if cred_warn {
+        "app-list__row-expiry app-list__row-expiry--warn"
+    } else {
+        "app-list__row-expiry"
+    };
     // The wide-window columns: what the app authenticates with, when it was
     // created, and who can sign in to it.
     let creds_text = match (row.password_credential_count, row.key_credential_count) {
@@ -820,12 +869,10 @@ fn view_row(
             style:top=format!("{top}px")
             style:height=format!("{ROW_HEIGHT}px")
         >
-            <input
-                type="checkbox"
-                class="app-list__check"
-                aria-label=check_label
-                prop:checked=move || session.is_app_selected(&id_check)
-                on:change=move |_| session.toggle_app_selected(id.to_string())
+            <RowCheck
+                label=check_label
+                checked=Signal::derive(move || session.is_app_selected(&id_check))
+                on_toggle=Callback::new(move |()| session.toggle_app_selected(id.to_string()))
             />
             <button
                 class="app-list__row-btn"
@@ -846,7 +893,7 @@ fn view_row(
                     <Badge label=cred_label tone=cred_tone />
                     // Always rendered (empty with no end date), so the columns
                     // after it line up from row to row on a wide window.
-                    <span class="app-list__row-expiry" title=cred_exact>
+                    <span class=expiry_class title=cred_exact>
                         {cred_expiry.unwrap_or_default()}
                     </span>
                     // Shown only when the window has the room (`styles.css`,
@@ -901,6 +948,7 @@ mod tests {
             password_credential_count: 0,
             key_credential_count: 0,
             soonest_credential_expiry: expiry.map(at),
+            next_credential_expiry: expiry.filter(|d| *d > 0).map(at),
             credential_status: ListCredentialStatus::None,
             paired_service_principal_id: None,
         })
@@ -913,9 +961,9 @@ mod tests {
     #[test]
     fn name_sort_is_case_insensitive_in_both_directions() {
         let mut rows = vec![row("beta", None, None), row("Alpha", None, None)];
-        sort_rows(&mut rows, AppSortCol::Name, false);
+        sort_rows(&mut rows, AppSortCol::Name, false, at(0));
         assert_eq!(names(&rows), ["Alpha", "beta"]);
-        sort_rows(&mut rows, AppSortCol::Name, true);
+        sort_rows(&mut rows, AppSortCol::Name, true, at(0));
         assert_eq!(names(&rows), ["beta", "Alpha"]);
     }
 
@@ -927,15 +975,29 @@ mod tests {
             row("gone", Some(-10), None),
         ];
         let desc = AppSortCol::Expiry.default_desc();
-        sort_rows(&mut rows, AppSortCol::Expiry, desc);
+        sort_rows(&mut rows, AppSortCol::Expiry, desc, at(0));
         assert_eq!(names(&rows), ["gone", "soon", "far"]);
+    }
+
+    /// The sort goes by the date the row shows, not a lapsed one it hides.
+    #[test]
+    fn expiry_sort_follows_the_date_each_row_shows() {
+        let mut lapsed_too = (*row("eleven", Some(-240), None)).clone();
+        lapsed_too.next_credential_expiry = Some(at(11));
+        let mut rows = vec![
+            Arc::new(lapsed_too),
+            row("twenty", Some(20), None),
+            row("two", Some(2), None),
+        ];
+        sort_rows(&mut rows, AppSortCol::Expiry, false, at(0));
+        assert_eq!(names(&rows), ["two", "eleven", "twenty"]);
     }
 
     #[test]
     fn created_sort_puts_the_newest_first_by_default() {
         let mut rows = vec![row("old", None, Some(-400)), row("new", None, Some(-2))];
         let desc = AppSortCol::Created.default_desc();
-        sort_rows(&mut rows, AppSortCol::Created, desc);
+        sort_rows(&mut rows, AppSortCol::Created, desc, at(0));
         assert_eq!(names(&rows), ["new", "old"]);
     }
 
@@ -949,15 +1011,15 @@ mod tests {
             row("far", Some(90), None),
             row("soon", Some(3), None),
         ];
-        sort_rows(&mut rows, AppSortCol::Expiry, false);
+        sort_rows(&mut rows, AppSortCol::Expiry, false, at(0));
         assert_eq!(names(&rows), ["soon", "far", "none"]);
-        sort_rows(&mut rows, AppSortCol::Expiry, true);
+        sort_rows(&mut rows, AppSortCol::Expiry, true, at(0));
         assert_eq!(names(&rows), ["far", "soon", "none"]);
     }
 
     #[test]
     fn credential_meta_reuses_the_dashboard_badge_vocabulary() {
-        let tone = |s| credential_meta(s, None, at(0)).tone;
+        let tone = |s| credential_meta(s, None, None, at(0)).tone;
         assert_eq!(tone(ListCredentialStatus::Active), BadgeTone::Ok);
         assert_eq!(tone(ListCredentialStatus::Expiring), BadgeTone::Warning);
         assert_eq!(tone(ListCredentialStatus::Expired), BadgeTone::Danger);
@@ -967,7 +1029,12 @@ mod tests {
     #[test]
     fn credential_meta_reads_forward_to_an_expiry_and_back_from_a_lapse() {
         let now = at(0);
-        let soon = credential_meta(ListCredentialStatus::Expiring, Some(at(12)), now);
+        let soon = credential_meta(
+            ListCredentialStatus::Expiring,
+            Some(at(12)),
+            Some(at(12)),
+            now,
+        );
         assert_eq!(soon.expiry.as_deref(), Some("12d left"));
         // The relative phrase is unciteable on its own, so the exact date rides
         // along as the hover title.
@@ -977,6 +1044,7 @@ mod tests {
         let lapsed = credential_meta(
             ListCredentialStatus::Expired,
             Some(at(-3) - SignedDuration::from_hours(1)),
+            None,
             now,
         );
         assert_eq!(lapsed.expiry.as_deref(), Some("Expired 3d ago"));
@@ -985,12 +1053,42 @@ mod tests {
         let mixed = credential_meta(
             ListCredentialStatus::Active,
             Some(at(-240) - SignedDuration::from_hours(1)),
+            None,
             now,
         );
         assert_eq!(mixed.expiry.as_deref(), Some("one expired 240d ago"));
 
         // Nothing with an end date: the badge alone carries the state.
-        let bare = credential_meta(ListCredentialStatus::None, None, now);
+        let bare = credential_meta(ListCredentialStatus::None, None, None, now);
         assert!(bare.expiry.is_none() && bare.exact.is_none());
+    }
+
+    /// The green badge must not hide a live credential about to lapse, nor an
+    /// old lapsed one take its place on the row.
+    #[test]
+    fn an_active_app_names_the_credential_about_to_expire() {
+        let meta = |next, status| credential_meta(status, Some(at(-240)), next, at(0));
+        let soon = meta(Some(at(11)), ListCredentialStatus::Active);
+        assert_eq!(soon.label, "Active");
+        assert_eq!(soon.expiry.as_deref(), Some("one expires in 11d"));
+        assert_eq!(soon.exact.as_deref(), Some("2026-09-13"));
+        assert!(soon.warn);
+        let today = at(0) + SignedDuration::from_hours(5);
+        assert_eq!(
+            meta(Some(today), ListCredentialStatus::Active)
+                .expiry
+                .as_deref(),
+            Some("one expires within 1d")
+        );
+
+        // The badge already warns: the plain phrase, about the live credential.
+        let expiring = meta(Some(at(11)), ListCredentialStatus::Expiring);
+        assert_eq!(expiring.expiry.as_deref(), Some("11d left"));
+        assert!(!expiring.warn);
+
+        // Nothing inside the warning window: the lapsed one is the news.
+        let far = meta(Some(at(400)), ListCredentialStatus::Active);
+        assert!(far.expiry.unwrap().starts_with("one expired"));
+        assert!(!far.warn);
     }
 }

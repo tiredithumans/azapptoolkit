@@ -77,7 +77,7 @@ pub fn ProvisioningContent(signal: Signal<Arc<EnterpriseApplicationDetail>>) -> 
                                             None => ("Unknown".to_string(), BadgeTone::Neutral),
                                         };
                                         let last = match (j.last_state.clone(), j.last_run.clone()) {
-                                            (Some(s), Some(t)) => format!("{s} — {t}"),
+                                            (Some(s), Some(t)) => format!("{s} — {}", run_time(&t)),
                                             (Some(s), None) => s,
                                             _ => "—".to_string(),
                                         };
@@ -114,6 +114,25 @@ pub fn ProvisioningContent(signal: Signal<Arc<EnterpriseApplicationDetail>>) -> 
                 }
             })}
         </Suspense>
+    }
+}
+
+/// A provisioning job's last run as the rest of the app writes a time; Graph's
+/// own text when it is not a timestamp.
+fn run_time(raw: &str) -> String {
+    raw.parse::<jiff::Timestamp>()
+        .map(crate::util::fmt_datetime)
+        .unwrap_or_else(|_| raw.to_string())
+}
+
+#[cfg(test)]
+mod run_time_tests {
+    use super::run_time;
+
+    #[test]
+    fn a_run_time_reads_like_every_other_time() {
+        assert_eq!(run_time("2026-06-25T02:14:00Z"), "2026-06-25 02:14 UTC");
+        assert_eq!(run_time("never"), "never");
     }
 }
 

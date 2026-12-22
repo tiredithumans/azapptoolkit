@@ -371,8 +371,8 @@ fn ExposeApiLoaded(
         .unwrap_or_else(|| format!("api://{app_id}"));
 
     view! {
-        <div class="expose-api">
-            <section>
+        <div class="expose-api detail-sections">
+            <section class="detail-stack">
                 <header class="row-between">
                     <strong>"Application ID URI"</strong>
                     <Button
@@ -417,7 +417,7 @@ fn ExposeApiLoaded(
                     }
                 />
             </section>
-            <section>
+            <section class="detail-stack">
                 <header class="row-between">
                     <strong>
                         {format!("Scopes defined by this API ({})", dto.scopes.len())}
@@ -490,7 +490,7 @@ fn ExposeApiLoaded(
                     }
                 />
             </section>
-            <section>
+            <section class="detail-stack">
                 <header class="row-between">
                     <strong>
                         {format!(
@@ -512,7 +512,7 @@ fn ExposeApiLoaded(
                     .then(|| {
                         view! {
                             <span class="ui-text hint">
-                                "Add a scope first — a client is authorized for specific scopes."
+                                "Add a scope first — a client is authorized for specific scopes. "
                             </span>
                         }
                     })}

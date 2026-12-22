@@ -30,6 +30,26 @@ async fn loads_and_renders_rows() {
     );
 }
 
+/// The subtype is in the row in words: the chip is the same for both kinds.
+#[wasm_bindgen_test]
+async fn rows_say_system_or_user_assigned() {
+    use azapptoolkit_web_rs::bindings::managed_identity::MiSubtype;
+    ts::reset();
+    let mut rows = fixtures::managed_identities(&["mi-system", "mi-user"]);
+    rows[0].mi_subtype = MiSubtype::SystemAssigned;
+    ts::mock_ok("list_managed_identities", &rows);
+    let _m = ts::mount_view(|| view! { <ManagedIdentitiesView /> });
+
+    ts::wait_for(|| ts::query_all(".app-list__row").len() == 2).await;
+    assert!(ts::body_contains("System-assigned"));
+    assert!(ts::body_contains("User-assigned"));
+    assert!(
+        ts::query("button[aria-label='Open managed identity mi-system, System-assigned']")
+            .is_some()
+    );
+    assert_eq!(ts::query_all(".app-list__row .type-chip--mi").len(), 2);
+}
+
 /// A11Y-02: the third virtualized inventory list gets the same roving-tabindex
 /// row navigation as the other two (wired once, in the shared `VirtualList`).
 #[wasm_bindgen_test]

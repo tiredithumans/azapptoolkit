@@ -61,15 +61,19 @@ pub(super) fn CredentialsContent(
     };
 
     view! {
-        <section class="ent-creds">
+        <div class="detail-sections">
+        <section class="detail-stack">
             <h4>"Client secrets"</h4>
             {secrets_view}
+        </section>
+        <section class="detail-stack">
             <h4>"Certificates"</h4>
             <span class="ui-text mi-view__intro">
                 "For SAML single sign-on apps these are the token-signing certificates — watch the expiry to avoid SSO outages."
             </span>
             {certs_view}
         </section>
+        </div>
     }
     .into_any()
 }

@@ -14,6 +14,8 @@ pub enum IconName {
     Server,
     ShieldCheck,
     ShieldAlert,
+    /// Fewer privileges: swap a permission for a narrower one.
+    ShieldMinus,
     Wrench,
     Database,
     Activity,
@@ -105,6 +107,11 @@ fn paths(name: IconName) -> AnyView {
         IconName::ShieldCheck => view! {
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
             <path d="m9 12 2 2 4-4"></path>
+        }
+        .into_any(),
+        IconName::ShieldMinus => view! {
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="M9 12h6"></path>
         }
         .into_any(),
         IconName::ShieldAlert => view! {

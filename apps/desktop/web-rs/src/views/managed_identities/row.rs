@@ -20,6 +20,15 @@ pub(crate) fn chip_kind_for(subtype: MiSubtype) -> AppKind {
     }
 }
 
+/// Which kind of identity a row is, in words: the chip only says it is one.
+fn subtype_text(subtype: MiSubtype) -> &'static str {
+    match subtype {
+        MiSubtype::SystemAssigned => "System-assigned",
+        MiSubtype::UserAssigned => "User-assigned",
+        MiSubtype::Unknown => "",
+    }
+}
+
 // Reuses the shared `app-list__*` row classes (and the VirtualList scroller)
 // so the managed-identity list matches the App Registration / Enterprise
 // Application lists exactly. Rows are absolutely positioned inside the sizer.
@@ -59,7 +68,12 @@ pub(super) fn render_row(idx: usize, mi: Arc<ManagedIdentityDto>) -> impl IntoVi
     // Screen readers announce the row by name — without this the button's
     // accessible name is whatever the chip + truncated spans happen to
     // concatenate to (the sibling lists both label their rows).
-    let row_label = format!("Open managed identity {display_name}");
+    let subtype = subtype_text(mi.mi_subtype);
+    let row_label = if subtype.is_empty() {
+        format!("Open managed identity {display_name}")
+    } else {
+        format!("Open managed identity {display_name}, {subtype}")
+    };
     let app_id = mi.app_id.clone();
     view! {
         <div
@@ -97,6 +111,7 @@ pub(super) fn render_row(idx: usize, mi: Arc<ManagedIdentityDto>) -> impl IntoVi
                                 />
                             }
                         })}
+                    <span class="app-list__row-col app-list__row-col--always">{subtype}</span>
                 </span>
             </button>
         </div>

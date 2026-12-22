@@ -283,7 +283,7 @@ pub fn FederatedTab(#[prop(into)] detail: Signal<Arc<ApplicationDetail>>) -> imp
     };
 
     view! {
-        <div class="federated-tab">
+        <div class="federated-tab detail-stack">
             <header class="row-between">
                 <strong>"Federated credentials"</strong>
                 <Button

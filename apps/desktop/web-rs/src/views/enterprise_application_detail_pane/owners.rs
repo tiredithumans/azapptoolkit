@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::owners_table::OwnersTable;
 use crate::components::tenant_defaults_hint::OwnerDefaultsHint;
 use crate::components::ui::Callout;
 use crate::util::count_noun;
@@ -167,7 +168,8 @@ pub(super) fn OwnersContent(
     };
 
     view! {
-        <div class="ent-owners">
+        <div class="detail-sections">
+            <section class="detail-stack">
             {move || {
                 let owners = signal.with(|d| d.owners.clone());
                 let empty = owners.is_empty();
@@ -181,47 +183,21 @@ pub(super) fn OwnersContent(
                                 </Callout>
                             }
                         })}
-                    <ul class="candidates">
-                        {owners
-                            .into_iter()
-                            .map(|o| {
-                                let name = o.display_name.clone().unwrap_or_else(|| o.id.clone());
-                                let sub = o
-                                    .user_principal_name
-                                    .clone()
-                                    .unwrap_or_else(|| o.id.clone());
-                                let id_click = o.id.clone();
-                                let id_busy = o.id.clone();
-                                let name_click = name.clone();
-                                let remove_aria = format!("Remove owner {name}");
-                                view! {
-                                    <li>
-                                        <div>
-                                            <div>{name}</div>
-                                            <div class="mono small">{sub}</div>
-                                        </div>
-                                        <Button
-                                            class="button--danger"
-                                            appearance=Signal::derive(|| ButtonAppearance::Subtle)
-                                            attr:aria-label=remove_aria
-                                            disabled=Signal::derive(move || {
-                                                busy.with(|b| b.as_deref() == Some(id_busy.as_str()))
-                                            })
-                                            on_click=Box::new(move |_| {
-                                                pending_remove
-                                                    .set(Some((id_click.clone(), name_click.clone())))
-                                            })
-                                        >
-                                            "Remove"
-                                        </Button>
-                                    </li>
-                                }
-                            })
-                            .collect_view()}
-                    </ul>
+                    {(!empty)
+                        .then(|| {
+                            view! {
+                                <OwnersTable
+                                    owners=owners
+                                    empty_message=""
+                                    removing=busy
+                                    on_remove=Callback::new(move |row| pending_remove.set(Some(row)))
+                                />
+                            }
+                        })}
                 }
             }}
-
+            </section>
+            <section class="detail-stack">
             <h4>"Add an owner"</h4>
             <p class="muted">
                 "Only users can own a service principal. An owner can manage this app's single sign-on, provisioning, and user assignments."
@@ -255,6 +231,7 @@ pub(super) fn OwnersContent(
                     busy.with(|b| b.as_deref() == Some(id.as_str()))
                 })
             />
+            </section>
             {move || error.get().map(|e| view! { <span class="ui-text app-detail__error">{e}</span> })}
             <Show when=move || no_owner_defaults.get() fallback=|| ()>
                 <OwnerDefaultsHint class="app-detail__error" tab="enterprise" />

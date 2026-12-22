@@ -119,10 +119,13 @@ async fn sorting_by_name_reorders_the_rows() {
         || ts::query(".app-list__sortbar button").and_then(|b| b.get_attribute("aria-pressed"));
     assert_eq!(pressed().as_deref(), Some("false"));
 
+    assert!(ts::text(".app-list__sortbar-label").contains("Not sorted"));
+
     // Name: A→Z, then reversed, then back to the order Graph returned.
     ts::click(".app-list__sortbar button");
     ts::wait_for(|| ts::text(".app-list__row-title") == "Alpha").await;
     assert_eq!(pressed().as_deref(), Some("true"));
+    assert_eq!(ts::text(".app-list__sortbar-label"), "Sorted by");
     ts::click(".app-list__sortbar button");
     ts::wait_for(|| ts::text(".app-list__row-title") == "Zulu").await;
     assert_eq!(pressed().as_deref(), Some("true"));

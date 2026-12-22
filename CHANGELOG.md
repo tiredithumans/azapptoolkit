@@ -13,6 +13,13 @@ After 0.34.1, each change is one line written for the person using the app.
 - Findings has larger arrows and checkboxes, and its bulk button says how many of the affected apps it covers.
 - The expiry notices no longer start with "0 already expired", and SSO certificate dates stay on one line.
 - Screen readers hear the same severity words on Home as in Security.
+- App Registrations says when an active app has a credential about to expire, and sorts by the date it shows.
+- The sort choices above App Registrations look like buttons and say whether the list is sorted.
+- Managed Identities says which are system- or user-assigned, with the same icon everywhere.
+- Object and app IDs have copy buttons on every Overview, and API permissions shows short IDs you can copy.
+- Row buttons line up on the right in every details table, and sections are evenly spaced.
+- Both Owners tabs use the same table, and Assign Azure role moved to the top right.
+- The Credentials tab fits the smallest window, and the Downgrade button has its own icon.
 
 ## [0.39.1] - 2026-12-22
 

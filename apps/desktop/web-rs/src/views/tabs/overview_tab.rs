@@ -8,7 +8,7 @@ use leptos::prelude::*;
 
 use crate::bindings::applications::{self, ApplicationDetail, UpdateApplicationInput};
 use crate::components::ui::{
-    Button, ButtonAppearance, Field, FormError, Input, Select, Spinner, Textarea,
+    Button, ButtonAppearance, Field, FormError, Input, ReadId, Select, Spinner, Textarea,
 };
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;
@@ -274,25 +274,22 @@ pub fn OverviewTab(
                     let is_public_client = app.is_fallback_public_client == Some(true);
                     view! {
                         <dl class="read-grid">
-                            <ReadField label="Object ID" value=app.id.clone() mono=true />
-                            <ReadField label="App ID" value=app.app_id.clone() mono=true />
-                            <ReadField label="Display name" value=app.display_name.clone() mono=false />
+                            <ReadId label="Object ID" value=app.id.clone() />
+                            <ReadId label="App ID" value=app.app_id.clone() />
+                            <ReadField label="Display name" value=app.display_name.clone() />
                             <ReadField
                                 label="Sign-in audience"
                                 value=audience_label(app.sign_in_audience.as_deref())
-                                mono=false
                             />
                             <ReadField
                                 label="Publisher domain"
                                 value=app.publisher_domain.clone().unwrap_or_else(|| "—".into())
-                                mono=false
                             />
                             <ReadField
                                 label="Publisher verification"
                                 value=verified_text
-                                mono=false
                             />
-                            <ReadField label="Instance lock" value=lock_text mono=false />
+                            <ReadField label="Instance lock" value=lock_text />
                             {is_public_client
                                 .then(|| {
                                     view! {
@@ -300,7 +297,6 @@ pub fn OverviewTab(
                                             label="Public client flows"
                                             value="Enabled — if used only as a public/installed client, it should not hold credentials"
                                                 .to_string()
-                                            mono=false
                                             wide=true
                                         />
                                     }
@@ -311,9 +307,8 @@ pub fn OverviewTab(
                             <ReadField
                                 label="Created"
                                 value=fmt_date(app.created_date_time)
-                                mono=false
                             />
-                            <ReadField label="Service principal" value=sp_text mono=false />
+                            <ReadField label="Service principal" value=sp_text />
                             {app
                                 .description
                                 .as_ref()
@@ -322,7 +317,6 @@ pub fn OverviewTab(
                                         <ReadField
                                             label="Description"
                                             value=d.clone()
-                                            mono=false
                                             wide=true
                                         />
                                     }
@@ -334,7 +328,6 @@ pub fn OverviewTab(
                                     .clone()
                                     .filter(|n| !n.is_empty())
                                     .unwrap_or_else(|| "—".into())
-                                mono=false
                                 wide=true
                             />
                         </dl>
@@ -353,17 +346,10 @@ pub fn OverviewTab(
     }
 }
 
-/// One label/value pair of the Overview's `.read-grid`. `mono` sets the
-/// *value* in monospace (an id) — it used to sit on the pair, so "Object ID"
-/// and "App ID" were the only labels in a different typeface. `wide` spans the
-/// grid for free text.
+/// One label/value pair of the Overview's `.read-grid`. `wide` spans the grid
+/// for free text; an id is a [`ReadId`].
 #[component]
-fn ReadField(
-    label: &'static str,
-    value: String,
-    mono: bool,
-    #[prop(optional)] wide: bool,
-) -> impl IntoView {
+fn ReadField(label: &'static str, value: String, #[prop(optional)] wide: bool) -> impl IntoView {
     let item_class = if wide {
         "read-grid__item read-grid__item--wide"
     } else {
@@ -372,7 +358,7 @@ fn ReadField(
     view! {
         <div class=item_class>
             <dt>{label}</dt>
-            <dd class=mono.then_some("mono")>{value}</dd>
+            <dd>{value}</dd>
         </div>
     }
 }
