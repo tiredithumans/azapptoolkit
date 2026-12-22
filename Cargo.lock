@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "azapptoolkit-arm"
-version = "0.39.1"
+version = "0.40.0"
 dependencies = [
  "azapptoolkit-core",
  "bytes",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "azapptoolkit-auth"
-version = "0.39.1"
+version = "0.40.0"
 dependencies = [
  "apple-native-keyring-store",
  "aws-lc-rs",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "azapptoolkit-core"
-version = "0.39.1"
+version = "0.40.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "azapptoolkit-dto"
-version = "0.39.1"
+version = "0.40.0"
 dependencies = [
  "azapptoolkit-arm",
  "azapptoolkit-auth",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "azapptoolkit-exchange"
-version = "0.39.1"
+version = "0.40.0"
 dependencies = [
  "azapptoolkit-core",
  "bytes",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "azapptoolkit-graph"
-version = "0.39.1"
+version = "0.40.0"
 dependencies = [
  "async-trait",
  "azapptoolkit-core",
@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "azapptoolkit-keyvault"
-version = "0.39.1"
+version = "0.40.0"
 dependencies = [
  "azapptoolkit-core",
  "bytes",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "azapptoolkit-permissions"
-version = "0.39.1"
+version = "0.40.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.39.1"
+version = "0.40.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -2086,9 +2086,9 @@ dependencies = [
 
 [[package]]
 name = "hyper-rustls"
-version = "0.27.10"
+version = "0.27.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfa8e654703247911e29c23fbeaa261834bd9bb74efba2f9acddc37bfb127f53"
+checksum = "9c0534eaceb2efbacd90cfc1e9263d6b58a94340cafa4f0c3f093181ff5826a1"
 dependencies = [
  "http",
  "hyper",
@@ -5137,9 +5137,9 @@ dependencies = [
 
 [[package]]
 name = "tracing-appender"
-version = "0.2.5"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "050686193eb999b4bb3bc2acfa891a13da00f79734704c4b8b4ef1a10b368a3c"
+checksum = "56e3fe0775abb70cbc66b077673efaa6dcaaf562728ff553d61e82537737a554"
 dependencies = [
  "crossbeam-channel",
  "symlink",
