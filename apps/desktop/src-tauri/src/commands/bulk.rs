@@ -1944,35 +1944,6 @@ mod tests {
         assert!(failed.session_fatal(), "a dead session still stops the run");
     }
 
-    /// Both scoping commands build their rows through [`scoped_outcome`];
-    /// mapping the core's error alone dropped every warning it returned, so an
-    /// app whose sites were all mistyped read as scoped.
-    #[test]
-    fn the_bulk_scoping_commands_keep_their_cores_warnings() {
-        // A Windows checkout ends its lines in CRLF, which the split below
-        // would never find.
-        let source = include_str!("bulk.rs").replace("\r\n", "\n");
-        for (command, core) in [
-            ("bulk_scope_mailbox_access", "scope_all_mailbox_access("),
-            (
-                "bulk_scope_sharepoint_access",
-                "remediate_scope_sharepoint_access(",
-            ),
-        ] {
-            let body = source
-                .split_once(&format!("pub async fn {command}("))
-                .and_then(|(_, rest)| rest.split_once("\n}\n"))
-                .expect(command)
-                .0;
-            assert!(body.contains(core), "{command}: {body}");
-            assert!(
-                body.contains("scoped_outcome(object_id, result.map(|r| r.warnings))"),
-                "{command}: {body}"
-            );
-            assert!(!body.contains(".err()"), "{command}: {body}");
-        }
-    }
-
     /// `(done, current_app)` per `bulk-progress` event, in order.
     fn events(rec: &Recorder) -> Vec<(usize, Option<String>)> {
         rec.payloads::<BulkProgress>(crate::dto::events::BULK_PROGRESS)

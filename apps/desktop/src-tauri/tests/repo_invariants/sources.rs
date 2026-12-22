@@ -200,8 +200,37 @@ pub(crate) fn code_mask(src: &str) -> Vec<bool> {
 /// Sorted, so failure messages are stable run to run.
 pub(crate) fn command_modules() -> Vec<(String, String)> {
     let root = commands_root();
+    let out = backend_modules_under(&root, "commands/");
+    assert!(
+        out.len() > 20,
+        "walked {} command modules from {} — the source-tree walk is broken, and a rule that \
+         scans nothing passes vacuously",
+        out.len(),
+        root.display()
+    );
+    out
+}
+
+/// [`command_modules`] plus the rest of the backend's `src` (`lib.rs`,
+/// `state.rs`, …), named relative to `src`: for a rule about every caller of a
+/// function, wherever it sits.
+pub(crate) fn backend_modules() -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let out = backend_modules_under(&root, "");
+    assert!(
+        out.len() > command_modules().len(),
+        "walked only {} modules from {}",
+        out.len(),
+        root.display()
+    );
+    out
+}
+
+/// Every `.rs` file under `root`, test modules stripped, each named by its path
+/// relative to `root` after `prefix`.
+fn backend_modules_under(root: &Path, prefix: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let mut stack = vec![root.clone()];
+    let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -226,19 +255,12 @@ pub(crate) fn command_modules() -> Vec<(String, String)> {
                 continue;
             };
             let name = format!(
-                "commands/{}",
-                path.strip_prefix(&root).unwrap_or(&path).display()
+                "{prefix}{}",
+                path.strip_prefix(root).unwrap_or(&path).display()
             );
             out.push((name.replace('\\', "/"), strip_tests(&src)));
         }
     }
-    assert!(
-        out.len() > 20,
-        "walked {} command modules from {} — the source-tree walk is broken, and a rule that \
-         scans nothing passes vacuously",
-        out.len(),
-        root.display()
-    );
     out.sort();
     out
 }
