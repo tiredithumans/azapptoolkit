@@ -1650,9 +1650,7 @@ async fn expired_grants_group_offers_revoke_with_a_named_confirm() {
         .and_then(|el| el.text_content())
         .expect("the confirm is open");
     assert!(
-        confirm.contains(
-            "A mailbox permission that was already revoked stays there if Exchange still gives it"
-        ),
+        confirm.contains("A mailbox permission stays there if Exchange still gives it"),
         "the confirm must say which mailbox permissions stay declared: {confirm}"
     );
     ts::click_button_labelled("Revoke");

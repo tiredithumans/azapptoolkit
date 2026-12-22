@@ -184,7 +184,7 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
     GroupSpec {
         key: "expired_grants",
         title: "Grants past their expiry",
-        blurb: "Application permissions whose expiry date has passed. Revoke them, or set a new date on the Permissions tab if the app still needs them. On an app registration the revoke also removes them from its API permissions, so \"Grant admin consent\" can't quietly restore them. A mailbox permission that was already revoked stays there if Exchange still gives it to the app, and that button would grant it for every mailbox.",
+        blurb: "Application permissions whose expiry date has passed. Revoke them, or set a new date on the Permissions tab if the app still needs them. On an app registration the revoke also removes them from its API permissions, so \"Grant admin consent\" can't quietly restore them. A mailbox permission stays there if Exchange still gives it to the app, and that button would grant it for every mailbox.",
         tab: "permissions",
         section: GroupSection::Actionable,
     },
@@ -492,18 +492,19 @@ mod tests {
             .unwrap_or_else(|| panic!("no group {key}"))
     }
 
-    /// The expired-grants Fix keeps a mailbox permission whose grant was
-    /// already gone while Exchange still gives it, so the blurb can't promise
-    /// that every one leaves the manifest. One it revokes itself does leave.
+    /// The expired-grants Fix keeps a mailbox permission declared while
+    /// Exchange still gives it, so the blurb can't promise that every one
+    /// leaves the manifest.
     #[test]
     fn the_expired_grants_blurb_admits_what_stays_declared() {
         let spec = GROUP_CATALOG
             .iter()
             .find(|g| g.key == "expired_grants")
             .unwrap();
-        assert!(spec.blurb.contains(
-            "A mailbox permission that was already revoked stays there if Exchange still gives it"
-        ));
+        assert!(
+            spec.blurb
+                .contains("A mailbox permission stays there if Exchange still gives it")
+        );
     }
 
     #[test]
