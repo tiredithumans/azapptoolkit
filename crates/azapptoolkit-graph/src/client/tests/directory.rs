@@ -710,26 +710,36 @@ async fn risky_service_principals_parse_and_follow_paging() {
     Mock::given(method("GET"))
         .and(path("/identityProtection/riskyServicePrincipals"))
         .and(query_param_is_missing("page"))
-        .and(query_param("$top", "999"))
+        // The maximum Microsoft states for `riskyUsers` and `riskDetections`;
+        // it states none for this list, so asking for more risks a refusal.
+        .and(query_param("$top", "500"))
         .and(header("authorization", "Bearer r"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            // Microsoft's documented example row: the principal is named by
+            // `id` and `appId`, and there is no `servicePrincipalId`.
             "value": [{
-                "id": "risk-1",
-                "servicePrincipalId": "sp-obj-1",
-                "isAiApplication": false,
-                "riskState": "confirmedCompromised",
-                "riskDetail": "anonymousIP",
+                "id": "9089a539-a539-9089-39a5-899039a58990",
+                "isEnabled": true,
+                "isProcessing": false,
+                "riskLastUpdatedDateTime": "2021-08-14T13:06:51.0451374Z",
                 "riskLevel": "high",
-                "riskLastUpdatedDateTime": "2026-09-30T10:00:00Z"
+                "riskState": "atRisk",
+                "riskDetail": "none",
+                "displayName": "Contoso App",
+                "appId": "b55552fe-a272-4b56-990b-95038d917878",
+                "servicePrincipalType": "Application"
             }, {
                 // Explicit nulls must deserialize to `None`, not fail the page.
-                "id": "risk-2",
-                "servicePrincipalId": "sp-obj-2",
-                "isAiApplication": null,
-                "riskState": "atRisk",
+                "id": "sp-obj-2",
+                "isEnabled": null,
+                "isProcessing": null,
+                "riskState": "confirmedCompromised",
                 "riskDetail": null,
                 "riskLevel": null,
-                "riskLastUpdatedDateTime": null
+                "riskLastUpdatedDateTime": null,
+                "displayName": null,
+                "appId": null,
+                "servicePrincipalType": null
             }],
             "@odata.nextLink": format!("{uri}/identityProtection/riskyServicePrincipals?page=2")
         })))
@@ -743,8 +753,8 @@ async fn risky_service_principals_parse_and_follow_paging() {
         .and(header("authorization", "Bearer r"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "value": [{
-                "id": "risk-3",
-                "servicePrincipalId": "sp-obj-3",
+                "id": "sp-obj-3",
+                "appId": "app-3",
                 "riskState": "dismissed"
             }]
         })))
@@ -755,9 +765,17 @@ async fn risky_service_principals_parse_and_follow_paging() {
     let client = make_client(&uri).with_risky_sp_token(StaticTokenProvider::new("r"));
     let rows = client.list_risky_service_principals().await.unwrap();
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0].service_principal_id.as_deref(), Some("sp-obj-1"));
-    assert_eq!(rows[0].risk_state.as_deref(), Some("confirmedCompromised"));
+    assert_eq!(
+        rows[0].id.as_deref(),
+        Some("9089a539-a539-9089-39a5-899039a58990")
+    );
+    assert_eq!(
+        rows[0].app_id.as_deref(),
+        Some("b55552fe-a272-4b56-990b-95038d917878")
+    );
+    assert_eq!(rows[0].risk_state.as_deref(), Some("atRisk"));
     assert_eq!(rows[0].risk_level.as_deref(), Some("high"));
+    assert_eq!(rows[1].app_id, None);
     assert_eq!(rows[1].risk_detail, None);
     assert_eq!(rows[1].risk_last_updated_date_time, None);
     // Non-risky states arrive on the wire too; filtering is the caller's call.
@@ -811,7 +829,7 @@ async fn a_throttled_risky_service_principal_page_is_retried_and_the_report_comp
         .and(path("/identityProtection/riskyServicePrincipals"))
         .and(query_param_is_missing("page"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "value": [{ "id": "risk-1", "servicePrincipalId": "sp-obj-1", "riskState": "atRisk" }],
+            "value": [{ "id": "sp-obj-1", "appId": "app-1", "riskState": "atRisk" }],
             "@odata.nextLink": format!("{uri}/identityProtection/riskyServicePrincipals?page=2")
         })))
         .expect(1)
@@ -832,17 +850,14 @@ async fn a_throttled_risky_service_principal_page_is_retried_and_the_report_comp
         // The retried continuation still rides the scoped bearer.
         .and(header("authorization", "Bearer r"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "value": [{ "id": "risk-2", "servicePrincipalId": "sp-obj-2", "riskState": "confirmedCompromised" }]
+            "value": [{ "id": "sp-obj-2", "appId": "app-2", "riskState": "confirmedCompromised" }]
         })))
         .expect(1)
         .mount(&server)
         .await;
     let client = make_client(&uri).with_risky_sp_token(StaticTokenProvider::new("r"));
     let rows = client.list_risky_service_principals().await.unwrap();
-    let ids: Vec<_> = rows
-        .iter()
-        .filter_map(|r| r.service_principal_id.as_deref())
-        .collect();
+    let ids: Vec<_> = rows.iter().filter_map(|r| r.id.as_deref()).collect();
     assert_eq!(ids, ["sp-obj-1", "sp-obj-2"]);
 
     // A 403 is not retried: one request, and the report fails as Forbidden.

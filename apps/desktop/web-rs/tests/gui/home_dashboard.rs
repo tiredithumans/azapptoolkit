@@ -54,6 +54,7 @@ async fn posture_card_renders_the_summary_with_its_age_stamp() {
         Some(five_minutes_ago),
         false,
         None,
+        0,
     );
     assert!(summary.posture.critical > 0, "fixture needs a Critical app");
     ts::mock_ok("get_cached_audit_summary", &Some(summary.clone()));
@@ -96,11 +97,53 @@ async fn posture_card_states_a_known_tenant_cap() {
         Some(five_minutes_ago),
         true,
         Some(90),
+        0,
     );
     ts::mock_ok("get_cached_audit_summary", &Some(summary));
 
     let _m = ts::mount_view(|| view! { <HomeDashboard /> });
     ts::wait_for(|| ts::body_contains("Tenant policy caps secret lifetimes at 90 days.")).await;
+}
+
+/// Home shows counts only, and a flagged principal the audit couldn't match is
+/// in none of them: the card says so instead of calling the tenant healthy.
+#[wasm_bindgen_test]
+async fn posture_card_never_calls_a_tenant_healthy_over_an_unmatched_risky_principal() {
+    const HEALTHY: &str = "the tenant looks healthy";
+    let clean = [fixtures::audit_item(
+        "Clean App",
+        azapptoolkit_core::audit::RiskLevel::Low,
+        &[],
+    )];
+    let summary = |unmatched| {
+        CachedAuditSummary::from_items(
+            &clean,
+            Some(jiff::Timestamp::now().to_string()),
+            false,
+            None,
+            unmatched,
+        )
+    };
+    ts::reset();
+    mock_inventory();
+    ts::mock_ok("get_cached_audit_summary", &Some(summary(1)));
+    let _m = ts::mount_view(|| view! { <HomeDashboard /> });
+    ts::wait_for(|| {
+        ts::body_contains(
+            "Identity Protection flags 1 principal this audit couldn't match. Check it in the \
+             Entra admin center.",
+        )
+    })
+    .await;
+    assert!(!ts::body_contains(HEALTHY));
+
+    // The control: with none unmatched the same counts do read as healthy.
+    ts::reset();
+    mock_inventory();
+    ts::mock_ok("get_cached_audit_summary", &Some(summary(0)));
+    let _m = ts::mount_view(|| view! { <HomeDashboard /> });
+    ts::wait_for(|| ts::body_contains(HEALTHY)).await;
+    assert!(!ts::body_contains("Identity Protection flags"));
 }
 
 #[wasm_bindgen_test]

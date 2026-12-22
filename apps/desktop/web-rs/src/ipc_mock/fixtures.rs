@@ -883,6 +883,7 @@ pub fn audit_run_result() -> AuditRunResult {
         completed_at: Some((Timestamp::now() - SignedDuration::from_mins(12)).to_string()),
         // Fully covered, like the rest of the demo run.
         mailbox_scoping_resolved: true,
+        unmatched_risky_principals: 0,
     }
 }
 

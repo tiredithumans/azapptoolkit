@@ -95,14 +95,22 @@ pub(crate) fn FindingsPane() -> impl IntoView {
                                 // failed, so whole categories of finding may be
                                 // missing). `coverage()` is the backend's own cache
                                 // guard, so "complete" here means what it means there.
+                                // A complete run can still hold a flagged principal
+                                // it couldn't match, which is no all-clear either.
                                 let coverage = ctrl.result.with(|r| {
                                     r.as_ref().map(|r| r.coverage()).unwrap_or_default()
                                 });
                                 let (cancelled, truncated) = (coverage.cancelled, coverage.truncated);
-                                if coverage.is_complete() {
+                                if coverage.is_all_clear() {
                                     view! {
                                         <Callout tone="ok">
                                             "No actionable findings — nothing to fix right now."
+                                        </Callout>
+                                    }
+                                } else if coverage.is_complete() {
+                                    view! {
+                                        <Callout tone="warn">
+                                            "No actionable findings among the principals this scan matched. This is not an all-clear: Identity Protection flags others (see the notice above)."
                                         </Callout>
                                     }
                                 } else if truncated {

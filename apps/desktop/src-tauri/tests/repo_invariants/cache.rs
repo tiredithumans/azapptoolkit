@@ -2529,6 +2529,123 @@ fn the_audit_run_is_cached_only_behind_run_is_cacheable() {
     );
 }
 
+/// How often `body` names a token pre-acquire: any identifier of the form
+/// `ensure_…_token`, whatever it is called on or passed to, so a renamed
+/// receiver, `AppState::ensure_…_token(state, …)` and a bare function reference
+/// all count.
+fn token_pre_acquires(body: &str) -> usize {
+    body.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|ident| ident.starts_with("ensure_") && ident.ends_with("_token"))
+        .count()
+}
+
+#[test]
+fn a_token_pre_acquire_is_recognised_however_it_is_written() {
+    for body in [
+        "match state.ensure_audit_log_token(t).await {",
+        "app\n    .ensure_feature_token(t, f)\n    .await",
+        "AppState::ensure_arm_token(state, t).await",
+        "with(AppState::ensure_arm_token)",
+    ] {
+        assert_eq!(token_pre_acquires(body), 1, "{body}");
+    }
+    for body in [
+        "state.ensure_scope(t)",
+        "my_ensure_arm_token(t)",
+        "token(t)",
+    ] {
+        assert_eq!(token_pre_acquires(body), 0, "{body}");
+    }
+}
+
+/// Every token the audit pre-acquires has its failure classified by
+/// `pre_acquire_gap`, so a sign-in service that never answered is a coverage
+/// gap and the run stays out of the cache.
+///
+/// The risky-service-principal check mapped EVERY token failure to "not
+/// available in this tenant" while its siblings each carried their own copy of
+/// the split: a network blip switched the compromised-principal check off and
+/// the run cached itself as a clean, complete scan.
+///
+/// Derived from the `ensure_…_token` names in `commands/audit/`. The rule
+/// judges a whole function, so a function may hold only one: a second one,
+/// dropped, would hide behind the first one's classifier (or its exemption).
+/// `PRE_ACQUIRES` counts them, so one the scan stops seeing fails too. `EXEMPT`
+/// names the two whose loss is documented as never a gap. Not seen: a token
+/// taken in a helper outside `commands/audit/`.
+#[test]
+fn every_audit_pre_acquire_failure_is_classified() {
+    use super::sources::{calls, command_modules, functions_in};
+    const CLASSIFIER: &str = "pre_acquire_gap";
+    const PRE_ACQUIRES: usize = 5;
+    // Both only add advice and never degrade a run by design: see "Unavailable
+    // disables, never degrades" in docs/architecture/audit-findings-and-remediation.md
+    // and `UsagePrefetch`'s doc.
+    const EXEMPT: [&str; 2] = ["prefetch_credential_activity", "prefetch_graph_usage"];
+
+    let mut acquiring: Vec<(String, usize)> = Vec::new();
+    let mut offenders: Vec<String> = Vec::new();
+    let mut spelled: Vec<String> = Vec::new();
+    for (module, src) in command_modules() {
+        if !module.starts_with("commands/audit/") {
+            continue;
+        }
+        let fns = functions_in(&src);
+        // One helper level: the classifier itself, or a function that calls it.
+        let classifies = |body: &str| {
+            calls(body, CLASSIFIER)
+                || fns
+                    .iter()
+                    .any(|f| calls(&f.body, CLASSIFIER) && calls(body, &f.name))
+        };
+        for f in &fns {
+            // The codes are spelled in the classifier alone; a second copy is
+            // how the three checks drifted apart.
+            if f.body.contains("\"unexpected_responder\"") {
+                spelled.push(f.name.clone());
+            }
+            let held = token_pre_acquires(&f.body);
+            if held == 0 {
+                continue;
+            }
+            acquiring.push((f.name.clone(), held));
+            if !EXEMPT.contains(&f.name.as_str()) && !classifies(&f.body) {
+                offenders.push(format!("{module}::{}", f.name));
+            }
+        }
+    }
+    for exempt in EXEMPT {
+        assert!(
+            acquiring.iter().any(|(f, _)| f == exempt),
+            "`{exempt}` no longer pre-acquires a token; drop it from EXEMPT"
+        );
+    }
+    let crowded: Vec<&(String, usize)> = acquiring.iter().filter(|(_, held)| *held > 1).collect();
+    assert!(
+        crowded.is_empty(),
+        "one token pre-acquire per function, or a dropped one hides behind the other's \
+         classifier: {crowded:?}. Give each its own function."
+    );
+    assert!(
+        offenders.is_empty(),
+        "these audit reads pre-acquire a token and drop why it failed:\n  {}\n\
+         Pass the error through `{CLASSIFIER}` and return its gap, or an unreachable sign-in \
+         service reads as \"not available in this tenant\" and the run is cached as complete.",
+        offenders.join("\n  ")
+    );
+    assert_eq!(
+        acquiring.len(),
+        PRE_ACQUIRES,
+        "the audit's token pre-acquires changed: {acquiring:?}. If that is meant, update \
+         PRE_ACQUIRES; if not, the scan no longer recognises one and stopped checking it."
+    );
+    assert_eq!(
+        spelled,
+        [CLASSIFIER],
+        "the codes that mean \"the token endpoint never answered\" belong in `{CLASSIFIER}` only"
+    );
+}
+
 /// Whether the flattened code at `at` sits DIRECTLY in the block of an
 /// `if run_is_cacheable(…)`: walk back to the nearest unmatched `{`, and the
 /// statement text before it must be that `if`. Rejects a negated condition, an

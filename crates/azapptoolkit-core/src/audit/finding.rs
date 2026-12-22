@@ -124,8 +124,8 @@ pub fn matches_finding(i: &AuditItem, finding: &str) -> bool {
         // report — no longer parsed from the issue text.
         "unused" => i.unused,
         // Structured kind field: SP-only rows (foreign enterprise apps, managed
-        // identities, orphaned SPs) — principals scored from their granted app
-        // roles because no local application object exists.
+        // identities, orphaned SPs) — principals scored from what they were
+        // granted because no local application object exists.
         "no_local_app" => matches!(
             i.principal_kind,
             AuditPrincipalKind::ServicePrincipal | AuditPrincipalKind::ManagedIdentity

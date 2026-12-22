@@ -35,7 +35,11 @@ fn commands_root() -> PathBuf {
 /// item after it. Now only a real attribute counts — a code line whose trimmed
 /// text starts with it, outside any comment or string — and only the item it
 /// gates is dropped.
+///
+/// Returns LF line endings whatever the checkout has: Windows checks out CRLF,
+/// and a rule that matches across a line break passed or failed by platform.
 pub(crate) fn strip_tests(src: &str) -> String {
+    let src = &src.replace("\r\n", "\n");
     // `all(test, …)` is test-only; `any(test, …)` is NOT, so it stays.
     const ATTRS: [&str; 3] = ["#[cfg(test)]", "#[cfg(all(test,", "#[cfg(all(test)"];
     let code = code_mask(src);
@@ -858,6 +862,11 @@ fn all_gated() {}
 fn kept_any_gated() {}
 ";
     let out = strip_tests(src);
+    assert_eq!(
+        strip_tests(&src.replace('\n', "\r\n")),
+        out,
+        "a CRLF checkout must scan the same as an LF one"
+    );
     assert_eq!(
         out.lines().count(),
         src.lines().count(),

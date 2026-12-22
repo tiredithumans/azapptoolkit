@@ -9,8 +9,8 @@ use std::sync::atomic::Ordering;
 use azapptoolkit_core::audit::{
     AppPermissions, AuditItem, CredentialActivity, CredentialLifetime, GrantExpiry, GrantUsage,
     RemediationKind, ResourcePermission, SpAuditInput, apply_service_principal_risk, expiries_in,
-    expiry_has_passed, families_for_permission, grant_usage, is_expired, score_application,
-    score_service_principal, secret_lifetime_advisory, unused_app_advisory,
+    expiry_has_passed, families_for_permission, grant_usage, is_expired, is_risky_delegated_scope,
+    score_application, score_service_principal, secret_lifetime_advisory, unused_app_advisory,
     unused_credential_advisory,
 };
 use azapptoolkit_core::conditional_access::{
@@ -30,7 +30,7 @@ use crate::commands::exchange::resolve_mail_scopes_audit_cached;
 use crate::dto::UiError;
 
 use super::prefetch::UsagePrefetch;
-use super::{ResourceIndex, ResourceResolver, ScoreCtx};
+use super::{ResourceIndex, ResourceResolver, RiskyPrincipals, ScoreCtx};
 
 /// The org-wide-granted mailbox permissions `score_one` reconciles against a
 /// scoped RBAC verdict: the mail-scopable subset of each SP's granted Graph roles,
@@ -226,9 +226,9 @@ pub(crate) fn score_sp_only(
         service_principal_type: sp.service_principal_type.clone(),
     };
     let mut item = score_service_principal(&input, &perms, now);
-    // Rule 22: join the run's tenant-wide risky-SP map before the unused
+    // Rule 22: join the run's tenant-wide risky-SP report before the unused
     // post-pass so the DisableSignIn dedupe in core sees one Fix per row.
-    if let Some((state, level)) = ctx.risk_for(&sp.id) {
+    if let Some((state, level)) = ctx.risk_for(Some(&sp.id), &sp.app_id) {
         item.sp_risk_state = Some(state.to_string());
         item.sp_risk_level = Some(level.to_string());
         apply_service_principal_risk(&mut item);
@@ -460,13 +460,29 @@ pub(crate) fn apply_network_locks(
     }
 }
 
+/// The run's tenant-wide evidence that admits a service principal to the
+/// SP-only phase. The two maps are keyed by the SP's object id. One struct, so an
+/// admission path is a field here plus a line in [`sp_audit_candidates`].
+#[derive(Debug, Default)]
+pub(crate) struct SpAdmission {
+    /// Application permissions granted ([`combine_granted_roles`]).
+    pub(crate) granted_roles: Arc<HashMap<String, Vec<ResourcePermission>>>,
+    /// Delegated scopes consented for every user (AllPrincipals grants).
+    pub(crate) delegated_scopes: Arc<HashMap<String, Vec<String>>>,
+    /// Principals Identity Protection flags as risky, matched by object id or
+    /// `appId`.
+    pub(crate) risky: Arc<RiskyPrincipals>,
+}
+
 /// The SP-only scoring candidates: service principals whose `appId` has no
 /// local application object (foreign enterprise apps, managed identities,
 /// orphaned SPs — paired SPs are already scored via the app-registration
-/// phase) AND that hold at least one application-permission grant OR are
-/// flagged risky by Identity Protection. The grant requirement is the noise
-/// filter: it drops the hundreds of grantless first-party Microsoft SPs every
-/// tenant carries. Disabled SPs stay in (Rule 4 flags them).
+/// phase) AND that hold at least one application-permission grant, OR a
+/// high-risk delegated scope consented for every user, OR are flagged risky by
+/// Identity Protection, OR carry a grant-expiry tag that has passed or can't be
+/// read. That requirement is the noise filter: it drops the hundreds of
+/// grantless first-party Microsoft SPs every tenant carries. Disabled SPs stay
+/// in (Rule 4 flags them).
 ///
 /// "Holds a grant" spans every resource the run reads ([`combine_granted_roles`]):
 /// Microsoft Graph, Office 365 Exchange Online and Office 365 SharePoint
@@ -478,7 +494,14 @@ pub(crate) fn apply_network_locks(
 /// custom API) are in no matrix, so an unflagged SP holding only those is not
 /// scored.
 ///
-/// The risky set joins as a second admission path: a compromised managed
+/// Delegated consent admits on [`is_risky_delegated_scope`], the consent-grant
+/// audit's classifier and the one Rule 13 reads for an AllPrincipals scope, so
+/// an admitted row always names the scope that admitted it. A foreign app that
+/// can write every signed-in user's mail (`Mail.ReadWrite`) holds no app role
+/// at all; it was dropped although the run had already read its scopes.
+/// `User.Read` alone stays out: every consented app holds it.
+///
+/// The risky set is its own admission path: a compromised managed
 /// identity or foreign SP often holds NO enumerable grant (or its grant lives
 /// on a resource no matrix reads), and "Identity Protection says it is
 /// compromised" is precisely the case where "no grants ⇒ skip it" is the wrong
@@ -486,18 +509,22 @@ pub(crate) fn apply_network_locks(
 pub(crate) fn sp_audit_candidates(
     sp_index: &[ServicePrincipal],
     local_app_ids: &HashSet<String>,
-    granted_roles_by_sp: &HashMap<String, Vec<ResourcePermission>>,
-    risky_by_sp: &HashMap<String, (String, String)>,
+    admission: &SpAdmission,
     now: Timestamp,
 ) -> Vec<ServicePrincipal> {
     sp_index
         .iter()
         .filter(|sp| !local_app_ids.contains(&sp.app_id))
         .filter(|sp| {
-            granted_roles_by_sp
+            admission
+                .granted_roles
                 .get(&sp.id)
                 .is_some_and(|v| !v.is_empty())
-                || risky_by_sp.contains_key(&sp.id)
+                || admission
+                    .delegated_scopes
+                    .get(&sp.id)
+                    .is_some_and(|scopes| scopes.iter().any(|s| is_risky_delegated_scope(s)))
+                || admission.risky.flag_for(Some(&sp.id), &sp.app_id).is_some()
                 // Rule 25 fires on the tag alone: a vendor whose only
                 // expiring grant is on an API the matrices don't cover still
                 // gets a row.
@@ -738,10 +765,11 @@ pub(crate) async fn score_one(
     let now = Timestamp::now();
     let mut item = score_application(app, sp_enabled, &perms, now);
     // Rule 22: the risky-SP report is tenant-wide; join it onto this row by
-    // the SP's object id (the same key the grant matrices use), then let the
-    // core post-pass fold in the +20, the marker and the DisableSignIn fix.
-    // Runs BEFORE the unused post-pass, which must not stack a second Fix.
-    if let Some((state, level)) = sp.as_ref().and_then(|s| ctx.risk_for(&s.id)) {
+    // the SP's object id or the app's `appId` (known even when the SP is not),
+    // then let the core post-pass fold in the +20, the marker and the
+    // DisableSignIn fix. Runs BEFORE the unused post-pass, which must not stack
+    // a second Fix.
+    if let Some((state, level)) = ctx.risk_for(sp.as_ref().map(|s| s.id.as_str()), &app.app_id) {
         item.sp_risk_state = Some(state.to_string());
         item.sp_risk_level = Some(level.to_string());
         apply_service_principal_risk(&mut item);
