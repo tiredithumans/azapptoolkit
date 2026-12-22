@@ -146,12 +146,14 @@ pub fn satisfies_tenant_read(
 
 /// Privileged Role Administrator.
 pub const PRIVILEGED_ROLE_ADMIN_ROLE_TEMPLATE_ID: &str = "e8611ab8-c189-46e8-94e1-60213ab1f814";
+const PRIVILEGED_ROLE_ADMIN_NAME: &str = "Privileged Role Administrator";
 
 /// The name of the tenant-scope role `held_role_template_id` if it voids
 /// `mapping`'s unit limit: the same role, Global Administrator, Privileged
 /// Role Administrator (it can assign itself any role), or one of the
-/// mapping's `covered_by` roles.
-pub fn covering_role_name(
+/// mapping's `covered_by` roles. Private: a caller that names what covers takes
+/// every holding, permissions included, from [`covering_names`].
+fn covering_role_name(
     mapping: &DirectoryWriteMapping,
     held_role_template_id: &str,
 ) -> Option<&'static str> {
@@ -161,7 +163,7 @@ pub fn covering_role_name(
     } else if held.eq_ignore_ascii_case(GLOBAL_ADMIN_ROLE_TEMPLATE_ID) {
         Some("Global Administrator")
     } else if held.eq_ignore_ascii_case(PRIVILEGED_ROLE_ADMIN_ROLE_TEMPLATE_ID) {
-        Some("Privileged Role Administrator")
+        Some(PRIVILEGED_ROLE_ADMIN_NAME)
     } else {
         mapping
             .covered_by
@@ -171,15 +173,89 @@ pub fn covering_role_name(
     }
 }
 
-/// Whether holding `value` on `resource_app_id` writes every user, group and
-/// device anyway (Microsoft Graph's `Directory.ReadWrite.All`), voiding any
-/// unit limit.
+/// The Microsoft Graph permission that writes every user, group and device as
+/// it is.
+const DIRECTORY_WRITE_ALL: &str = "Directory.ReadWrite.All";
+
+/// The Microsoft Graph permissions an app can use on itself: assign itself any
+/// directory role, or any application permission, the tenant-wide write
+/// included. They void a limit for the reason Privileged Role Administrator
+/// does.
+const SELF_GRANT_PERMISSIONS: [&str; 2] = [
+    "RoleManagement.ReadWrite.Directory",
+    "AppRoleAssignment.ReadWrite.All",
+];
+
+/// Whether holding `value` on `resource_app_id` (Microsoft Graph only) voids
+/// any unit limit: it writes the whole directory anyway, or it lets the app
+/// give itself the tenant-wide write back.
 pub fn covering_permission(resource_app_id: Option<&str>, value: &str) -> bool {
-    is_graph(resource_app_id) && value == "Directory.ReadWrite.All"
+    is_graph(resource_app_id)
+        && (value == DIRECTORY_WRITE_ALL || SELF_GRANT_PERMISSIONS.contains(&value))
+}
+
+/// Everything a principal holds tenant-wide that voids `mapping`'s unit limit,
+/// by name and each once: the covering roles among `tenant_roles` (template
+/// ids held at tenant scope), then the covering permissions among
+/// `graph_values` (its Microsoft Graph application permissions). All of them,
+/// not the first: removing one makes no limit real while another is left.
+pub fn covering_names<'a>(
+    mapping: &DirectoryWriteMapping,
+    tenant_roles: impl IntoIterator<Item = &'a str>,
+    graph_values: impl IntoIterator<Item = &'a str>,
+) -> Vec<&'a str> {
+    let roles = tenant_roles
+        .into_iter()
+        .filter_map(|id| covering_role_name(mapping, id));
+    let permissions = graph_values
+        .into_iter()
+        .filter(|v| covering_permission(Some(MICROSOFT_GRAPH_APP_ID), v));
+    let mut names: Vec<&'a str> = Vec::new();
+    for name in roles.chain(permissions) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// What holding `covering` (from [`covering_names`]) tenant-wide does to a unit
+/// limit, for a line that names the app or its role first: "also holds X
+/// tenant-wide, so …". `None` when nothing covers. A limit that is void only
+/// because the app can lift it is never described as writes that already reach
+/// everyone.
+pub fn covering_note<S: AsRef<str>>(covering: &[S]) -> Option<String> {
+    if covering.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = covering.iter().map(AsRef::as_ref).collect();
+    let only_self_grants = names
+        .iter()
+        .all(|n| *n == PRIVILEGED_ROLE_ADMIN_NAME || SELF_GRANT_PERMISSIONS.contains(n));
+    Some(format!(
+        "also holds {} tenant-wide, so {}",
+        names.join(", "),
+        if only_self_grants {
+            "it can give itself tenant-wide write access again"
+        } else {
+            "its writes still reach everyone"
+        }
+    ))
+}
+
+/// [`covering_note`] as the warning a run that set the limit ends with, naming
+/// everything that has to go before the limit is real.
+pub fn covering_warning<S: AsRef<str>>(covering: &[S]) -> Option<String> {
+    covering_note(covering).map(|note| {
+        format!(
+            "The app {note}. Remove {} to make the limit real.",
+            if covering.len() == 1 { "it" } else { "them" }
+        )
+    })
 }
 
 /// Whether a tenant-scope assignment of `held_role_template_id` voids a unit
-/// limit for `mapping` (see [`covering_role_name`]).
+/// limit for `mapping`.
 pub fn covers_tenant_wide(mapping: &DirectoryWriteMapping, held_role_template_id: &str) -> bool {
     covering_role_name(mapping, held_role_template_id).is_some()
 }
@@ -457,11 +533,93 @@ mod tests {
             covering_role_name(users, "fdd7a751-b60b-444a-984c-02652fe8fa1c"),
             None
         );
-        assert!(covering_permission(GRAPH, "Directory.ReadWrite.All"));
-        assert!(!covering_permission(GRAPH, "Directory.Read.All"));
-        assert!(!covering_permission(
-            Some(OFFICE365_EXCHANGE_ONLINE_APP_ID),
-            "Directory.ReadWrite.All"
-        ));
+        for covers in [
+            "Directory.ReadWrite.All",
+            "RoleManagement.ReadWrite.Directory",
+            "AppRoleAssignment.ReadWrite.All",
+        ] {
+            assert!(covering_permission(GRAPH, covers), "{covers}");
+            for elsewhere in [Some(OFFICE365_EXCHANGE_ONLINE_APP_ID), None] {
+                assert!(!covering_permission(elsewhere, covers), "{covers}");
+            }
+        }
+        for doesnt in [
+            "Directory.Read.All",
+            "RoleManagement.Read.Directory",
+            "GroupMember.ReadWrite.All",
+            "User.ReadWrite.All",
+        ] {
+            assert!(!covering_permission(GRAPH, doesnt), "{doesnt}");
+        }
+    }
+
+    /// Every holding that voids the limit is named, once, and nothing else is.
+    #[test]
+    fn covering_names_lists_every_role_and_permission_once() {
+        let users = directory_write_mapping(GRAPH, "User.ReadWrite.All").unwrap();
+        assert_eq!(
+            covering_names(
+                users,
+                [
+                    GLOBAL_ADMIN_ROLE_TEMPLATE_ID,
+                    "729827e3-9c14-49f7-bb1b-9608f156bbb8",
+                    GLOBAL_ADMIN_ROLE_TEMPLATE_ID,
+                ],
+                [
+                    "User.Read.All",
+                    "RoleManagement.ReadWrite.Directory",
+                    "Directory.ReadWrite.All",
+                    "RoleManagement.ReadWrite.Directory",
+                ],
+            ),
+            [
+                "Global Administrator",
+                "RoleManagement.ReadWrite.Directory",
+                "Directory.ReadWrite.All"
+            ]
+        );
+        assert!(covering_names(users, [], ["User.ReadWrite.All"]).is_empty());
+    }
+
+    /// The copy says which of the two it is: writes that already reach
+    /// everyone, or an app that can lift its own limit. Beside a grant that
+    /// writes everyone, the first is what is true.
+    #[test]
+    fn the_covering_copy_tells_a_live_reach_from_one_the_app_can_give_itself() {
+        const REACHES: &str = "its writes still reach everyone";
+        const CAN_LIFT: &str = "it can give itself tenant-wide write access again";
+        for (covering, says) in [
+            (&["Directory.ReadWrite.All"][..], REACHES),
+            (&["Global Administrator"], REACHES),
+            (&["User Administrator"], REACHES),
+            (&["Privileged Role Administrator"], CAN_LIFT),
+            (&["RoleManagement.ReadWrite.Directory"], CAN_LIFT),
+            (&["AppRoleAssignment.ReadWrite.All"], CAN_LIFT),
+            (
+                &[
+                    "RoleManagement.ReadWrite.Directory",
+                    "AppRoleAssignment.ReadWrite.All",
+                ],
+                CAN_LIFT,
+            ),
+            (
+                &["AppRoleAssignment.ReadWrite.All", "Directory.ReadWrite.All"],
+                REACHES,
+            ),
+        ] {
+            let note = covering_note(covering).expect("something covers");
+            assert_eq!(
+                note,
+                format!("also holds {} tenant-wide, so {says}", covering.join(", "))
+            );
+            let warning = covering_warning(covering).expect("something covers");
+            let them = if covering.len() == 1 { "it" } else { "them" };
+            assert_eq!(
+                warning,
+                format!("The app {note}. Remove {them} to make the limit real.")
+            );
+        }
+        assert_eq!(covering_note::<&str>(&[]), None);
+        assert_eq!(covering_warning::<&str>(&[]), None);
     }
 }

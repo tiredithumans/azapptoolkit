@@ -14,7 +14,7 @@ use azapptoolkit_core::models::AppRoleAssignment;
 use azapptoolkit_core::scoping::{
     OFFICE365_EXCHANGE_ONLINE_APP_ID, OFFICE365_SHAREPOINT_ONLINE_APP_ID,
 };
-use azapptoolkit_graph::GraphClient;
+use azapptoolkit_graph::{GraphClient, GraphError};
 
 use crate::dto::UiError;
 use crate::dto::managed_identity::AppRoleGrantDto;
@@ -93,8 +93,8 @@ pub(crate) fn graph_role_id(
 }
 
 /// Removes from service principal `sp_id` every assignment in `assignments`
-/// that `select` names, returning the permission values actually removed and
-/// pushing one warning per failed removal. `select` returns the value an
+/// that `select` names, returning the permission values no longer granted and
+/// pushing one warning per grant it could not prove gone. `select` returns the value an
 /// assignment grants when it should go, `None` to keep it: the caller decides
 /// WHICH grants are org-wide (Exchange: its `(resource, appRole)` targets whose
 /// scoped role landed; SharePoint: any org-wide `Sites.*` on Graph), and this
@@ -107,6 +107,13 @@ pub(crate) fn graph_role_id(
 /// a strip reports (or what it does on failure) lands on both at once. Callers
 /// run it only AFTER the scoped replacement landed, so a failure here leaves the
 /// principal with its broad grant, never with nothing.
+///
+/// A delete answered 404 is either the replay of one that landed (its reply was
+/// lost, the graph client's `delete_may_have_landed`) or a grant so new that the
+/// Graph replica answering didn't know it. One new list, however many deletes
+/// answered so, tells them apart: the grant is removed only if no assignment
+/// still gives the role, as the downgrade's revoke decides it. Still there, or
+/// a list that failed, is a failed removal.
 pub(crate) async fn strip_app_role_grants(
     client: &GraphClient,
     sp_id: &str,
@@ -114,14 +121,33 @@ pub(crate) async fn strip_app_role_grants(
     select: impl Fn(&AppRoleAssignment) -> Option<String>,
     warnings: &mut Vec<String>,
 ) -> Vec<String> {
+    let not_removed =
+        |value: &str, err: &GraphError| format!("failed to remove org-wide grant {value}: {err}");
     let mut removed = Vec::new();
+    let mut not_found = Vec::new();
     for a in assignments {
         let Some(value) = select(a) else {
             continue;
         };
         match client.remove_app_role_assignment(sp_id, &a.id).await {
             Ok(()) => removed.push(value),
-            Err(err) => warnings.push(format!("failed to remove org-wide grant {value}: {err}")),
+            Err(err @ GraphError::NotFound(_)) => not_found.push((a, value, err)),
+            Err(err) => warnings.push(not_removed(&value, &err)),
+        }
+    }
+    if not_found.is_empty() {
+        return removed;
+    }
+    let now = client.list_app_role_assignments(sp_id).await;
+    for (a, value, err) in not_found {
+        let still_held = |now: &[AppRoleAssignment]| {
+            now.iter()
+                .any(|n| n.resource_id == a.resource_id && n.app_role_id == a.app_role_id)
+        };
+        match &now {
+            Ok(now) if !still_held(now) => removed.push(value),
+            Ok(_) => warnings.push(not_removed(&value, &err)),
+            Err(unread) => warnings.push(not_removed(&value, unread)),
         }
     }
     removed
@@ -210,6 +236,20 @@ pub(crate) async fn resource_roles(
                 .map(|r| (r.id.clone(), r.value.clone()))
                 .collect(),
         }))
+}
+
+/// Whether `existing` holds a grant on a resource none of `resources` is, so a
+/// residual-reach check cannot classify it. Asked only when a workload's role
+/// index (SharePoint Online's, Exchange Online's) is missing: the grant may
+/// then be an org-wide one there, and "could not check" must not read as
+/// "holds nothing".
+pub(crate) fn holds_unidentified_grant(
+    resources: &[ResourceRoles],
+    existing: &[AppRoleAssignment],
+) -> bool {
+    existing
+        .iter()
+        .any(|a| !resources.iter().any(|r| r.sp_object_id == a.resource_id))
 }
 
 /// Resolves a service principal's **held** app-role assignments
@@ -389,6 +429,13 @@ mod tests {
             .expect(0)
             .mount(&server)
             .await;
+        // Every delete got an answer that settles it, so nothing is read again.
+        Mock::given(method("GET"))
+            .and(path("/v1.0/servicePrincipals/sp1/appRoleAssignments"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
 
         let client = crate::commands::test_support::mock_graph(&server);
         let assignment = |id: &str, role: &str| AppRoleAssignment {
@@ -416,7 +463,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(removed, vec!["Mail.Read".to_string()]);
+        assert_eq!(removed, ["Mail.Read"]);
         assert_eq!(
             warnings.len(),
             1,
@@ -427,6 +474,92 @@ mod tests {
             "the warning names the grant left in place: {}",
             warnings[0]
         );
+    }
+
+    /// Two deletes answer 404 and one new list settles both. A grant made
+    /// moments earlier can be unknown to the replica that took the delete, so a
+    /// 404 alone would call a live org-wide grant removed.
+    #[tokio::test]
+    async fn a_strip_answered_404_counts_as_removed_only_once_the_grant_is_gone() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let assignment = |id: &str, role: &str| AppRoleAssignment {
+            id: id.into(),
+            resource_id: "graph-sp".into(),
+            app_role_id: role.into(),
+            ..Default::default()
+        };
+        let row = |id: &str, resource: &str, role: &str| {
+            serde_json::json!({
+                "id": id, "principalId": "sp1", "resourceId": resource, "appRoleId": role
+            })
+        };
+        let listed = |rows: Vec<serde_json::Value>| {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": rows }))
+        };
+        for (case, list, removed, left) in [
+            (
+                "both gone, the same role on another resource kept",
+                listed(vec![row("a9", "other-sp", "role-send")]),
+                vec!["Mail.Read", "Mail.Send"],
+                vec![],
+            ),
+            (
+                "one still there",
+                listed(vec![row("a2", "graph-sp", "role-send")]),
+                vec!["Mail.Read"],
+                vec!["Mail.Send"],
+            ),
+            (
+                "one held again under a new id",
+                listed(vec![row("a7", "graph-sp", "role-send")]),
+                vec!["Mail.Read"],
+                vec!["Mail.Send"],
+            ),
+            (
+                "the list failed",
+                ResponseTemplate::new(403),
+                vec![],
+                vec!["Mail.Read", "Mail.Send"],
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("DELETE"))
+                .respond_with(ResponseTemplate::new(404))
+                .expect(2)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v1.0/servicePrincipals/sp1/appRoleAssignments"))
+                .respond_with(list)
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let mut warnings = Vec::new();
+            let out = strip_app_role_grants(
+                &crate::commands::test_support::mock_graph(&server),
+                "sp1",
+                &[assignment("a1", "role-read"), assignment("a2", "role-send")],
+                |a| match a.app_role_id.as_str() {
+                    "role-read" => Some("Mail.Read".to_string()),
+                    _ => Some("Mail.Send".to_string()),
+                },
+                &mut warnings,
+            )
+            .await;
+
+            assert_eq!(out, removed, "{case}");
+            assert_eq!(warnings.len(), left.len(), "{case}: {warnings:?}");
+            for (warning, value) in warnings.iter().zip(left) {
+                assert!(
+                    warning.starts_with(&format!("failed to remove org-wide grant {value}: ")),
+                    "{case}: {warning}"
+                );
+            }
+            server.verify().await;
+        }
     }
 
     #[test]

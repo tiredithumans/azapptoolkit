@@ -223,7 +223,8 @@ created the Entra SP busts the list tier itself) lives in
 `commands::exchange::apply_exchange_mailbox_scope`; the two callers differ only in how
 `ExchangeTarget`s are derived:
 
-- `grant_exchange_mailbox_access` reads an app registration manifest (`targets_from_declared`). It
+- `grant_exchange_mailbox_access` reads an app registration manifest (`targets_from_declared`; its
+  body, shared with the bulk run's `scope_all_mailbox_access`, is `grant_app_mailbox_scope`). It
   takes an optional `permissions` filter so it can scope **one** declared mail permission (the
   per-permission "Scope…" action) or all of them (`None`, the coarse "scope all" action in the Permissions tab's Exchange scoping section).
 - `grant_managed_identity_scoped_exchange_access` builds them from the permission values being
@@ -241,6 +242,26 @@ principal (the inline MI scope panel is retired); non-scopable permissions grant
 assignments**, never from the targets (the wizard declares a permission before scoping it, so a
 target is routinely declared but not held); the core names those permissions in one "Scoping is NOT
 effective" warning, phrased by the same `still_granted_orgwide` the AAP migration's KEPT note uses.
+It also reads the mailbox grants the run did **not** target (`UnscopedStrip.untargeted`), and
+`ReportUntargeted` says which to report. A **blanket** one always is: a per-permission run never asks
+about `full_access_as_app`, and that grant defeats every scope the run set. The others are reported
+**unless the caller states that a person picked the permissions**: both commands take
+`permissions_picked: Option<bool>`, only the "Grant access" wizard passes true, and an omitted flag
+means "not picked" (`ReportUntargeted::for_picked`). A list of permissions proves nothing. The bulk
+run, the Exchange scoping section and the audit's Fix work theirs out from what the app *declares*,
+and a bare service principal's comes from a tab or an audit that may be older than its newest grant,
+so a `Mail.ReadWrite` the principal only holds would leave it reaching every mailbox behind a clean
+"scoped" result. In the wizard the rest is the operator's choice. `repo_invariants/commands.rs` reads
+every caller of the two commands. Neither kind is ever stripped, and a permission Exchange can't
+scope is not named. An Exchange Online index that couldn't be read is looked up again and, if
+still unreadable, warned about ("cannot say"), never taken as "not held". The bulk command keeps
+every warning (`bulk::scoped_outcome`): an app whose grant came back with any is not counted as
+scoped. The migration needs no line of its own: its targets are every held grant a policy could
+confine, so a blanket grant that stays keeps the legacy policy, and the KEPT note names it. A removal
+Graph answers with 404 is checked against one new list of the principal's assignments
+(`strip_app_role_grants`, as the downgrade's revoke does): gone is removed (often by the same delete
+whose reply was lost); still held, or a list that failed, is a failed removal, because a grant made
+moments earlier can be unknown to the replica that took the delete.
 RBAC grants union in Exchange too: `assign_scoped_roles` (both callers) reads the role snapshot and,
 via the pure `targets::orgwide_role_assignments`, adds one "Scoping is NOT effective for <role>"
 warning per **org-wide Exchange assignment** of a role being scoped (no management scope, AU or
@@ -253,7 +274,7 @@ it already holds instead of re-assigning (and failing) on every re-run.
 or a row with no `Identity`, which is never skipped silently), and returns `Err` when nothing came
 off and something is still assigned — the UI shows a partial removal as an error toast naming the
 leftovers, never as "Removed N".
-`grant_exchange_mailbox_access` validates its targets before `ensure_service_principal`, and a
+`grant_app_mailbox_scope` validates its targets before `ensure_service_principal`, and a
 newly created SP busts the list tier even when the scope step then fails.
 
 Both callers read the tenant's naming patterns (`load_tenant_defaults`) and pass them in, so the

@@ -112,6 +112,8 @@ pub fn ScopeMailboxButton(
                         &targets,
                         &groups,
                         true,
+                        // The audit's list; nobody picked it.
+                        false,
                     )
                     .await
                 }
@@ -209,7 +211,7 @@ pub fn ScopeMailboxButton(
                 on_close=Callback::new(move |()| open.set(false))
             >
                 <span class="ui-text">
-                    "Confine these permissions to members of specific mail-enabled groups via Exchange RBAC for Applications. The app keeps access only to those mailboxes; its org-wide grant is removed once the scoped roles are in place. You must be an Exchange administrator."
+                    "Confine these permissions to members of specific mail-enabled groups via Exchange RBAC for Applications. With these permissions the app then reaches only those mailboxes; their org-wide grants are removed once the scoped roles are in place. If the app holds another mail permission that Exchange can scope, that one stays organization-wide and the result names it. You must be an Exchange administrator."
                 </span>
                 <p class="muted">{action.detail.clone()}</p>
                 <MailboxGroupsField value=groups_text />
@@ -547,8 +549,10 @@ pub fn ScopeSharePointButton(
 
 /// Rule 26's Fix: limit a tenant-wide directory write to an admin unit. Picks
 /// (or creates) the unit, shows what the role also allows and what the app
-/// can no longer do, then runs the same core as the wizard. Anything kept, or
-/// a covering tenant-wide role, stays in the modal and keeps the row's Fix.
+/// can no longer do, then runs the same core as the wizard. A write that was
+/// kept stays in the modal and keeps the row's Fix. Anything held that voids
+/// the limit stays in the modal too, but the write itself was removed, so that
+/// permission leaves the Fix.
 #[component]
 pub fn ScopeDirectoryWriteButton(
     target: ScopeFixTarget,
@@ -566,7 +570,7 @@ pub fn ScopeDirectoryWriteButton(
     use crate::components::ui::Select;
     use crate::hooks::use_command::use_command;
     use azapptoolkit_core::scoping::MICROSOFT_GRAPH_APP_ID;
-    use azapptoolkit_core::scoping::admin_unit::directory_write_mapping;
+    use azapptoolkit_core::scoping::admin_unit::{covering_warning, directory_write_mapping};
 
     let session = use_session();
     let open = RwSignal::new(false);
@@ -617,11 +621,7 @@ pub fn ScopeDirectoryWriteButton(
                     let landed = r.orgwide_removed && r.kept_reason.is_none();
                     let mut notes: Vec<String> = Vec::new();
                     notes.extend(r.kept_reason.clone());
-                    if let Some(c) = &r.covering_role {
-                        notes.push(format!(
-                            "The app also holds {c} tenant-wide, so its writes still reach everyone. Remove that role to make the limit real."
-                        ));
-                    }
+                    notes.extend(covering_warning(&r.covering));
                     notes.extend(r.warnings.clone());
                     if notes.is_empty() {
                         open.set(false);

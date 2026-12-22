@@ -17,18 +17,24 @@ struct GrantArgs<'a> {
     permissions: Option<&'a [String]>,
     groups: &'a [String],
     remove_unscoped_entra_grants: bool,
+    permissions_picked: bool,
 }
 
 /// Scopes an app's mailbox access via Exchange RBAC. `permissions = None` scopes
 /// every declared mail permission (the coarse "scope all" action in the
 /// Exchange scoping section); `Some` scopes only the listed values (the
 /// per-permission "Scope…" action).
+///
+/// `permissions_picked` is true only where a person chose the permissions, which
+/// is the Grant access wizard. Everywhere else pass `false`: the result then
+/// warns about any other mail permission still held org-wide.
 pub async fn grant_exchange_mailbox_access(
     tenant_id: &str,
     object_id: &str,
     permissions: Option<&[String]>,
     groups: &[String],
     remove_unscoped_entra_grants: bool,
+    permissions_picked: bool,
 ) -> Result<ExchangeAccessResult, UiError> {
     invoke_result(
         "grant_exchange_mailbox_access",
@@ -38,6 +44,7 @@ pub async fn grant_exchange_mailbox_access(
             permissions,
             groups,
             remove_unscoped_entra_grants,
+            permissions_picked,
         },
     )
     .await
@@ -53,11 +60,13 @@ struct MiScopeArgs<'a> {
     mail_permissions: &'a [String],
     groups: &'a [String],
     remove_unscoped_entra_grants: bool,
+    permissions_picked: bool,
 }
 
 /// Scopes a managed identity's mail permission(s) to mailbox group(s) via
 /// Exchange RBAC for Applications. Mirrors `grant_exchange_mailbox_access` but
-/// targets the permissions being granted rather than an app manifest.
+/// targets the permissions being granted rather than an app manifest
+/// (`permissions_picked` means the same).
 #[allow(clippy::too_many_arguments)]
 pub async fn grant_managed_identity_scoped_exchange_access(
     tenant_id: &str,
@@ -67,6 +76,7 @@ pub async fn grant_managed_identity_scoped_exchange_access(
     mail_permissions: &[String],
     groups: &[String],
     remove_unscoped_entra_grants: bool,
+    permissions_picked: bool,
 ) -> Result<ExchangeAccessResult, UiError> {
     invoke_result(
         "grant_managed_identity_scoped_exchange_access",
@@ -78,6 +88,7 @@ pub async fn grant_managed_identity_scoped_exchange_access(
             mail_permissions,
             groups,
             remove_unscoped_entra_grants,
+            permissions_picked,
         },
     )
     .await

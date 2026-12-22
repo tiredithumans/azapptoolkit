@@ -29,8 +29,8 @@ use crate::commands::dispatch::{SessionDead, dispatch_capped};
 use crate::commands::export::{coverage_comment_block, coverage_json, csv_field};
 use crate::commands::graph_err::forbidden_remediation;
 use crate::commands::graph_roles::{
-    ResourceRoles, graph_resource_roles, graph_role_id, graph_role_index, resolve_grant,
-    resource_roles, strip_app_role_grants,
+    ResourceRoles, graph_resource_roles, graph_role_id, graph_role_index, holds_unidentified_grant,
+    resolve_grant, resource_roles, strip_app_role_grants,
 };
 use crate::commands::permissions::{declare_resource_access, grant_failure_message};
 use crate::commands::progress::emit_progress;
@@ -341,16 +341,6 @@ fn orgwide_reach_warning(held: &[(&str, &str)], remove_orgwide: bool) -> Option<
         line.push_str(" Re-run once the problems above are fixed.");
     }
     Some(line)
-}
-
-/// Whether `existing` holds a grant on a resource none of `resources` is, so
-/// the residual check cannot classify it. Asked only when Office 365 SharePoint
-/// Online's role index could not be read: such a grant may then be an org-wide
-/// `Sites.*` there, and "could not check" must not read as "holds nothing".
-fn holds_unidentified_grant(resources: &[ResourceRoles], existing: &[AppRoleAssignment]) -> bool {
-    existing
-        .iter()
-        .any(|a| !resources.iter().any(|r| r.sp_object_id == a.resource_id))
 }
 
 /// The distinct resources in a pasted target list, in the order given. Both

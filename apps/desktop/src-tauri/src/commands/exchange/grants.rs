@@ -5,6 +5,12 @@
 
 use super::*;
 
+use azapptoolkit_core::scoping::{
+    OFFICE365_EXCHANGE_ONLINE_APP_ID, exchange_role_for_resource_permission,
+    is_blanket_mailbox_grant,
+};
+
+use crate::commands::graph_roles::{holds_unidentified_grant, resource_roles};
 use crate::commands::sharepoint::require_same_app;
 
 /// Whether assignment `a` is the org-wide Entra grant target `t` names.
@@ -34,11 +40,18 @@ pub(super) struct UnscopedStrip {
     /// assignments — never from the targets alone, which may be declared but
     /// never granted. `None` when the assignments could not be read at all.
     pub(super) still_orgwide: Option<Vec<String>>,
+    /// Mailbox grants RBAC could have scoped that the principal still holds
+    /// org-wide and this run did not target. A blanket one
+    /// ([`is_blanket_mailbox_grant`]) defeats every scope the run set; what the
+    /// others mean depends on what was asked ([`ReportUntargeted`]). A grant on
+    /// a resource that could not be read is not here; `warnings` says so.
+    pub(super) untargeted: Vec<String>,
 }
 
 /// Removes the org-wide Entra app-role assignments for the targets in `scoped`
 /// whose scoped Exchange role landed, so the scoped grant is not unioned away.
-/// Appends any failures to `warnings`.
+/// Appends any failures to `warnings`. `resources` names what the principal's
+/// assignments grant, beyond the targets.
 ///
 /// The strand guard lives here: `scoped` is `assign_scoped_roles`' per-target
 /// outcome, and only a target whose scoped role is in place is stripped
@@ -48,6 +61,7 @@ pub(super) struct UnscopedStrip {
 /// `Sites.Selected` conversion.
 pub(super) async fn remove_unscoped_grants(
     client: &GraphClient,
+    resources: &[ResourceRoles],
     sp_id: &str,
     scoped: &[(ExchangeTarget, bool)],
     warnings: &mut Vec<String>,
@@ -63,6 +77,7 @@ pub(super) async fn remove_unscoped_grants(
             return UnscopedStrip {
                 removed: Vec::new(),
                 still_orgwide: None,
+                untargeted: Vec::new(),
             };
         }
     };
@@ -75,10 +90,64 @@ pub(super) async fn remove_unscoped_grants(
     )
     .await;
     let still_orgwide = still_held_orgwide(scoped.iter().map(|(t, _)| t), &assignments, &removed);
+    let (held, unread) = scopable_mailbox_grants(client, resources, &assignments).await;
+    if let Some(err) = unread {
+        warnings.push(format!(
+            "could not read the Office 365 Exchange Online permissions, so this cannot say \
+             whether the app still reaches every mailbox through full_access_as_app, and \
+             scoping may NOT be effective: {}",
+            err.message
+        ));
+    }
+    let untargeted = held
+        .into_iter()
+        .filter(|v| !removed.contains(v) && !still_orgwide.contains(v))
+        .collect();
     UnscopedStrip {
         removed,
         still_orgwide: Some(still_orgwide),
+        untargeted,
     }
+}
+
+/// The mailbox grants among `assignments` that RBAC for Applications can scope,
+/// each named once: the Microsoft Graph values and the EWS `full_access_as_app`
+/// scope, which reaches every mailbox whatever else is scoped
+/// (`verdict::reconcile_orgwide_grant`). Asked of everything the principal
+/// holds, because a run that scopes only `Mail.Read` never targets the rest.
+///
+/// `mailbox_resource_roles` leaves Office 365 Exchange Online out both when the
+/// tenant has no such service principal and when it could not be read. Only
+/// the first proves nothing is held there, so when a grant sits on a resource
+/// nothing identified, the lookup is made again; if it fails too, its error
+/// comes back beside the grants the other resources did name.
+async fn scopable_mailbox_grants(
+    client: &GraphClient,
+    resources: &[ResourceRoles],
+    assignments: &[AppRoleAssignment],
+) -> (Vec<String>, Option<UiError>) {
+    let (exchange_online, unread) = if !mailbox_resources_complete(resources)
+        && holds_unidentified_grant(resources, assignments)
+    {
+        match resource_roles(client, OFFICE365_EXCHANGE_ONLINE_APP_ID).await {
+            Ok(roles) => (roles, None),
+            Err(err) => (None, Some(err)),
+        }
+    } else {
+        (None, None)
+    };
+    let mut held: Vec<String> = Vec::new();
+    for a in assignments {
+        let resolved = resolve_grant(resources, &a.resource_id, &a.app_role_id)
+            .or_else(|| resolve_grant(exchange_online.as_slice(), &a.resource_id, &a.app_role_id));
+        if let Some((resource_app_id, _, value)) = resolved
+            && exchange_role_for_resource_permission(resource_app_id, value).is_some()
+            && !held.iter().any(|v| v == value)
+        {
+            held.push(value.to_string());
+        }
+    }
+    (held, unread)
 }
 
 /// The values of `targets` the principal still holds org-wide: some live
@@ -136,6 +205,59 @@ pub(super) fn orgwide_assignment_warnings(
         .collect()
 }
 
+/// Which org-wide mailbox grants outside its targets a run reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReportUntargeted {
+    /// Only a blanket one, which voids the scopes just set. A person picked the
+    /// permissions, so another one left org-wide is their choice.
+    Blanket,
+    /// Every one RBAC could have scoped. Nobody picked the permissions, so one
+    /// the run missed would leave the app reaching every mailbox behind a clean
+    /// result.
+    Every,
+}
+
+impl ReportUntargeted {
+    /// What a command reports, from its caller's `permissions_picked`. Only a
+    /// caller that states a person picked them (the Grant access wizard) gets
+    /// the short report. A list proves nothing: the audit works its own out
+    /// from what the app declares, and a tab's may be older than a grant. So an
+    /// omitted flag means "not picked", and errs towards telling the operator.
+    pub(super) fn for_picked(permissions_picked: Option<bool>) -> Self {
+        match permissions_picked {
+            Some(true) => Self::Blanket,
+            Some(false) | None => Self::Every,
+        }
+    }
+}
+
+/// The lines for `untargeted` grants (see [`UnscopedStrip::untargeted`]). The
+/// run was never asked about them, so nothing else in the result mentions
+/// them: say what each means and what to do, not "re-run".
+fn untargeted_warnings(untargeted: &[String], report: ReportUntargeted) -> Vec<String> {
+    let (blanket, others): (Vec<&str>, Vec<&str>) = untargeted
+        .iter()
+        .map(String::as_str)
+        .partition(|v| is_blanket_mailbox_grant(v));
+    let mut lines = Vec::new();
+    if !blanket.is_empty() {
+        lines.push(format!(
+            "Scoping is NOT effective: {}, and it reaches every mailbox whatever else is scoped. \
+             Scope it too, or remove it if the app doesn't use Exchange Web Services.",
+            still_granted_orgwide(&blanket)
+        ));
+    }
+    if report == ReportUntargeted::Every && !others.is_empty() {
+        let them = it_or_them(others.len());
+        lines.push(format!(
+            "{}, and this run didn't scope {them}. Use Grant access on the app to scope {them}, \
+             or remove {them}.",
+            still_granted_orgwide(&others)
+        ));
+    }
+    lines
+}
+
 /// "it" for one permission, "them" for several.
 pub(super) fn it_or_them(n: usize) -> &'static str {
     if n == 1 { "it" } else { "them" }
@@ -155,9 +277,12 @@ pub(super) struct ApplyExchangeMailboxScopeParams<'a> {
     app_id: &'a str,
     sp_object_id: &'a str,
     display_name: &'a str,
+    /// The mailbox resources' role indexes the caller derived `targets` from.
+    resources: &'a [ResourceRoles],
     targets: &'a [ExchangeTarget],
     groups: &'a [String],
     remove_unscoped: bool,
+    report: ReportUntargeted,
     warnings: Vec<String>,
 }
 
@@ -272,9 +397,11 @@ pub(super) async fn apply_exchange_mailbox_scope(
         app_id,
         sp_object_id,
         display_name,
+        resources,
         targets,
         groups,
         remove_unscoped,
+        report,
         mut warnings,
     } = params;
     // Register the Exchange service-principal pointer to the Entra SP.
@@ -344,7 +471,8 @@ pub(super) async fn apply_exchange_mailbox_scope(
         assign_scoped_roles(exo, app_id, &scope_name, targets, &mut warnings).await?;
 
     let removed_entra_grants = if remove_unscoped {
-        let strip = remove_unscoped_grants(graph, sp_object_id, &scoped, &mut warnings).await;
+        let strip =
+            remove_unscoped_grants(graph, resources, sp_object_id, &scoped, &mut warnings).await;
         // The per-item lines above say what failed; this says what it MEANS,
         // once — the same consequence `migrate_one` states when it keeps a
         // legacy policy. Built from the live assignments, so a permission the
@@ -360,6 +488,7 @@ pub(super) async fn apply_exchange_mailbox_scope(
                 it_or_them(kept.len())
             ));
         }
+        warnings.extend(untargeted_warnings(&strip.untargeted, report));
         strip.removed
     } else {
         warnings.push(
@@ -372,7 +501,7 @@ pub(super) async fn apply_exchange_mailbox_scope(
     // audit's findings, never the app/SP set: `ensure_service_principal` above
     // registers Exchange's pointer to an Entra SP that already exists. The one
     // caller that may have created that SP busts the list tier itself
-    // (`grant_exchange_mailbox_access`'s `sp_created`). Only on this success path.
+    // (`grant_app_mailbox_scope`'s `sp_created`). Only on this success path.
     invalidate_app_detail_state(&state.cache, tenant_id);
 
     Ok(ExchangeAccessResult {
@@ -395,7 +524,9 @@ pub(super) async fn apply_exchange_mailbox_scope(
 /// Graph mail/calendar/contacts permissions. When `permissions` is `Some`, only
 /// the listed permission values are scoped (the per-permission "scope this one"
 /// path); `None` scopes every declared mail permission (the coarse Exchange-scoping-section
-/// action).
+/// action). `permissions_picked` says whether a person chose that list: unless
+/// it is `Some(true)`, a run that removes org-wide grants also reports each mail
+/// permission it did not target ([`ReportUntargeted::for_picked`]).
 #[tauri::command]
 pub async fn grant_exchange_mailbox_access(
     state: State<'_, AppState>,
@@ -404,21 +535,88 @@ pub async fn grant_exchange_mailbox_access(
     permissions: Option<Vec<String>>,
     groups: Vec<String>,
     remove_unscoped_entra_grants: bool,
+    permissions_picked: Option<bool>,
 ) -> Result<ExchangeAccessResult, UiError> {
-    let graph = state.graph_for(&tenant_id);
     let exo = exchange_client_checked(&state, &tenant_id).await?;
+    grant_app_mailbox_scope(
+        &state,
+        &exo,
+        &tenant_id,
+        &load_tenant_defaults(&tenant_id),
+        AppMailboxScope {
+            object_id: &object_id,
+            permissions: permissions.as_deref(),
+            groups: &groups,
+            remove_unscoped: remove_unscoped_entra_grants,
+            report: ReportUntargeted::for_picked(permissions_picked),
+        },
+    )
+    .await
+}
 
-    let app = graph.get_application(&object_id).await?;
+/// Scopes every mailbox permission one application declares: the per-app path
+/// of the bulk run, where no one picks permissions. One the app holds org-wide
+/// without declaring it is reported, never stripped, because the run would
+/// otherwise count the app as scoped while it still reaches every mailbox
+/// ([`ReportUntargeted`]).
+pub(crate) async fn scope_all_mailbox_access(
+    state: &AppState,
+    tenant_id: &str,
+    object_id: &str,
+    groups: &[String],
+) -> Result<ExchangeAccessResult, UiError> {
+    let exo = exchange_client_checked(state, tenant_id).await?;
+    grant_app_mailbox_scope(
+        state,
+        &exo,
+        tenant_id,
+        &load_tenant_defaults(tenant_id),
+        AppMailboxScope {
+            object_id,
+            permissions: None,
+            groups,
+            remove_unscoped: true,
+            report: ReportUntargeted::Every,
+        },
+    )
+    .await
+}
+
+/// What to scope on one app registration, and what to say about the rest.
+pub(super) struct AppMailboxScope<'a> {
+    pub(super) object_id: &'a str,
+    /// The declared permissions to scope; `None` for all of them.
+    pub(super) permissions: Option<&'a [String]>,
+    pub(super) groups: &'a [String],
+    pub(super) remove_unscoped: bool,
+    pub(super) report: ReportUntargeted,
+}
+
+/// The body of [`grant_exchange_mailbox_access`] and
+/// [`scope_all_mailbox_access`], over the clients they build.
+pub(super) async fn grant_app_mailbox_scope(
+    state: &AppState,
+    exo: &ExchangeClient,
+    tenant_id: &str,
+    tenant_defaults: &TenantDefaults,
+    request: AppMailboxScope<'_>,
+) -> Result<ExchangeAccessResult, UiError> {
+    let AppMailboxScope {
+        object_id,
+        permissions,
+        groups,
+        remove_unscoped,
+        report,
+    } = request;
+    let graph = state.graph_for(tenant_id);
+    let app = graph.get_application(object_id).await?;
     let resources = mailbox_resource_roles(&graph).await?;
 
     // Validate BEFORE creating anything: the targets need only the manifest and
     // the resource indexes, and `ensure_service_principal` below is a directory
     // write (it adds an enterprise app when the app has none). Creating it first
     // meant a "nothing to scope" refusal still left a new enterprise app behind.
-    let targets = filter_targets_by_value(
-        targets_from_declared(&app, &resources),
-        permissions.as_deref(),
-    );
+    let targets = filter_targets_by_value(targets_from_declared(&app, &resources), permissions);
     let warnings = Vec::new();
     require_scopable_targets(&targets).map_err(|_| {
         UiError::validation(
@@ -434,17 +632,19 @@ pub async fn grant_exchange_mailbox_access(
     let (entra_sp, sp_created) = graph.ensure_service_principal(&app.app_id).await?;
 
     let result = apply_exchange_mailbox_scope(ApplyExchangeMailboxScopeParams {
-        state: &state,
+        state,
         graph: &graph,
-        exo: &exo,
-        tenant_id: &tenant_id,
-        tenant_defaults: &load_tenant_defaults(&tenant_id),
+        exo,
+        tenant_id,
+        tenant_defaults,
         app_id: &app.app_id,
         sp_object_id: &entra_sp.id,
         display_name: &app.display_name,
+        resources: &resources,
         targets: &targets,
-        groups: &groups,
-        remove_unscoped: remove_unscoped_entra_grants,
+        groups,
+        remove_unscoped,
+        report,
         warnings,
     })
     .await;
@@ -453,7 +653,7 @@ pub async fn grant_exchange_mailbox_access(
     // Exchange error). That is a brand-new Enterprise App row the cached lists
     // must show — the `invalidate_after_grant` / `GrantRun.sp_created` precedent.
     if sp_created {
-        invalidate_app_lists(&state.cache, &tenant_id);
+        invalidate_app_lists(&state.cache, tenant_id);
     }
     result
 }
@@ -465,7 +665,9 @@ pub async fn grant_exchange_mailbox_access(
 /// A thin wrapper: the clients and this tenant's naming patterns, then
 /// [`grant_managed_identity_scope`]. `app_display_name` is part of the IPC
 /// contract but unread: the Exchange pointer takes the name Graph returns with
-/// the service principal.
+/// the service principal. `permissions_picked` as in
+/// [`grant_exchange_mailbox_access`]: the list may come from a tab or an audit
+/// older than the principal's newest grant.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn grant_managed_identity_scoped_exchange_access(
@@ -477,6 +679,7 @@ pub async fn grant_managed_identity_scoped_exchange_access(
     mail_permissions: Vec<String>,
     groups: Vec<String>,
     remove_unscoped_entra_grants: bool,
+    permissions_picked: Option<bool>,
 ) -> Result<ExchangeAccessResult, UiError> {
     let _ = app_display_name;
     let exo = exchange_client_checked(&state, &tenant_id).await?;
@@ -491,6 +694,7 @@ pub async fn grant_managed_identity_scoped_exchange_access(
             mail_permissions: &mail_permissions,
             groups: &groups,
             remove_unscoped: remove_unscoped_entra_grants,
+            report: ReportUntargeted::for_picked(permissions_picked),
         },
     )
     .await
@@ -506,6 +710,7 @@ pub(super) struct ManagedIdentityScope<'a> {
     pub(super) mail_permissions: &'a [String],
     pub(super) groups: &'a [String],
     pub(super) remove_unscoped: bool,
+    pub(super) report: ReportUntargeted,
 }
 
 /// The body of [`grant_managed_identity_scoped_exchange_access`], over the
@@ -529,6 +734,7 @@ pub(super) async fn grant_managed_identity_scope(
         mail_permissions,
         groups,
         remove_unscoped,
+        report,
     } = request;
     let graph = state.graph_for(tenant_id);
     let sp = graph
@@ -580,9 +786,11 @@ pub(super) async fn grant_managed_identity_scope(
         app_id: &sp.app_id,
         sp_object_id: &sp.id,
         display_name: &sp.display_name,
+        resources: &resources,
         targets: &targets,
         groups,
         remove_unscoped,
+        report,
         warnings,
     })
     .await

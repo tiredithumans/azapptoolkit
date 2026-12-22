@@ -14,7 +14,8 @@ use wasm_bindgen_test::*;
 
 use azapptoolkit_core::scoping::SelectedScopeLevel;
 use azapptoolkit_dto::sharepoint::{
-    AppItemScopeDto, AppItemScopesDto, ItemScopeRef, ItemScopeStatus, SelectedItemScopeResult,
+    AppItemScopeDto, AppItemScopesDto, ItemScopeRef, ItemScopeRemoval, ItemScopeStatus,
+    SelectedItemScopeResult,
 };
 use azapptoolkit_web_rs::components::sharepoint_item_scopes_section::SharePointItemScopesSection;
 use azapptoolkit_web_rs::test_support::{self as ts, fixtures};
@@ -52,6 +53,7 @@ fn four_statuses() -> AppItemScopesDto {
                 ItemScopeStatus::Granted {
                     permission_id: "perm-17".into(),
                     roles: vec!["read".into()],
+                    other_entries: 0,
                 },
             ),
             entry("18", "2026", true, ItemScopeStatus::NotGranted),
@@ -133,7 +135,7 @@ async fn each_recorded_grant_reads_as_what_sharepoint_said() {
 #[wasm_bindgen_test]
 async fn remove_confirms_then_revokes_by_ids() {
     let _m = mount_with(four_statuses()).await;
-    ts::mock_ok("remove_app_item_scope", &serde_json::json!(null));
+    ts::mock_ok("remove_app_item_scope", &ItemScopeRemoval::default());
     ts::wait_for(|| ts::body_contains("Q1 Invoices.xlsx")).await;
 
     ts::click("button[aria-label='Remove access to Q1 Invoices.xlsx']");
@@ -153,12 +155,48 @@ async fn remove_confirms_then_revokes_by_ids() {
     ts::wait_for(|| ts::call_count("list_app_item_scopes") == 2).await;
 }
 
+/// An app with two entries on one file: the row says there is more than the one
+/// Remove takes away, and after it the reason the row stayed is on screen.
+#[wasm_bindgen_test]
+async fn removing_one_of_two_entries_says_access_remains() {
+    let mut scopes = four_statuses();
+    scopes.entries[0].status = ItemScopeStatus::Granted {
+        permission_id: "perm-17".into(),
+        roles: vec!["read".into()],
+        other_entries: 1,
+    };
+    let _m = mount_with(scopes).await;
+    ts::mock_ok(
+        "remove_app_item_scope",
+        &ItemScopeRemoval {
+            kept: Some("SharePoint shows this app still has access there".into()),
+        },
+    );
+    ts::wait_for(|| ts::body_contains("read, and 1 more access entry")).await;
+
+    ts::click("button[aria-label='Remove access to Q1 Invoices.xlsx']");
+    ts::wait_for(|| ts::query(".modal").is_some()).await;
+    let confirm = ts::query(".modal")
+        .unwrap()
+        .text_content()
+        .unwrap_or_default();
+    assert!(confirm.contains("Q1 Invoices.xlsx (read)"), "{confirm}");
+    assert!(
+        !confirm.contains("more access"),
+        "the confirm names only the entry it removes: {confirm}"
+    );
+    ts::click_button_labelled_in(".modal", "Remove");
+
+    ts::wait_for(|| ts::body_contains("SharePoint shows this app still has access there")).await;
+    ts::wait_for(|| ts::call_count("list_app_item_scopes") == 2).await;
+}
+
 /// A stale row is forgotten without a confirm and without a permission id:
 /// it only drops the record, never touches SharePoint.
 #[wasm_bindgen_test]
 async fn forget_drops_only_the_record() {
     let _m = mount_with(four_statuses()).await;
-    ts::mock_ok("remove_app_item_scope", &serde_json::json!(null));
+    ts::mock_ok("remove_app_item_scope", &ItemScopeRemoval::default());
     ts::wait_for(|| ts::body_contains("Old.docx")).await;
 
     ts::click("button[aria-label='Forget Old.docx']");

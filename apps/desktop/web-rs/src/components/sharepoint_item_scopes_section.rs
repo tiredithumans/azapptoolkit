@@ -41,7 +41,18 @@ fn type_label(entry: &AppItemScopeDto) -> &'static str {
 /// What a row's access column says.
 fn status_label(status: &ItemScopeStatus) -> String {
     match status {
-        ItemScopeStatus::Granted { roles, .. } => roles.join(", "),
+        ItemScopeStatus::Granted {
+            roles,
+            other_entries,
+            ..
+        } => match other_entries {
+            0 => roles.join(", "),
+            n => format!(
+                "{}, and {n} more access {}",
+                roles.join(", "),
+                if *n == 1 { "entry" } else { "entries" }
+            ),
+        },
         ItemScopeStatus::NotGranted => "Not granted (removed outside azapptoolkit)".into(),
         ItemScopeStatus::Missing => "Not found (deleted, or moved to another library)".into(),
         ItemScopeStatus::Unreadable { message } => format!("Couldn't check: {message}"),
@@ -226,9 +237,14 @@ pub fn SharePointItemScopesSection(
     let do_remove = move |scope: ItemScopeRef, permission_id: Option<String>| {
         cmd.error.set(None);
         done.set(None);
+        warnings.set(Vec::new());
         let (object_id, app_id) = (object_id.get(), app_id.get());
         cmd.run_with(
-            move |()| reload.update(|n| *n += 1),
+            move |r: sharepoint::ItemScopeRemoval| {
+                // The row stays, and the reload shows what is left to remove.
+                warnings.set(r.kept.into_iter().collect());
+                reload.update(|n| *n += 1);
+            },
             fail,
             move |tenant_id| async move {
                 sharepoint::remove_app_item_scope(
@@ -295,8 +311,10 @@ pub fn SharePointItemScopesSection(
                                         let location = entry.web_url.clone();
                                         let scope = entry.scope.clone();
                                         let action = match entry.status {
-                                            ItemScopeStatus::Granted { permission_id, .. } => {
-                                                let label = format!("{name} ({access})");
+                                            ItemScopeStatus::Granted { permission_id, roles, .. } => {
+                                                // The roles alone: Remove takes this one entry,
+                                                // not the others the row counts.
+                                                let label = format!("{name} ({})", roles.join(", "));
                                                 let aria = format!("Remove access to {name}");
                                                 view! {
                                                     <Button
@@ -436,7 +454,7 @@ pub fn SharePointItemScopesSection(
             <ConfirmDialog
                 open=Signal::derive(move || pending_remove.with(|p| p.is_some()))
                 title="Remove this access?"
-                body="This app immediately loses its access to this library, folder or file, and it leaves this list. The access can be granted again from this section."
+                body="This app immediately loses this access to the library, folder or file. The row leaves this list unless the app has other access there. The access can be granted again from this section."
                 subject=Signal::derive(move || {
                     pending_remove
                         .with(|p| p.as_ref().map(|(_, _, label)| label.clone()))

@@ -6,7 +6,9 @@
 
 use leptos::prelude::*;
 
-use azapptoolkit_core::scoping::admin_unit::{DIRECTORY_WRITE_MAPPINGS, covering_role_name};
+use azapptoolkit_core::scoping::admin_unit::{
+    DIRECTORY_WRITE_MAPPINGS, covering_names, covering_note,
+};
 
 use crate::bindings::admin_units::{self, DirectoryRoleDto, DirectoryRoleScopeDto};
 use crate::components::icon::IconName;
@@ -19,8 +21,9 @@ use crate::views::dialogs::confirm_dialog::ConfirmDialog;
 /// One line per directory-write role held at an admin unit. `held` is the
 /// principal's Graph application permissions (`None` = unknown): while the
 /// tenant-wide write is still held the line says writes aren't limited yet;
-/// a covering tenant role or `Directory.ReadWrite.All` says "Not limited";
-/// unknown permissions never claim the writes are limited.
+/// a tenant-wide role or permission that voids the limit says "Not limited"
+/// and names every one of them; unknown permissions never claim the writes are
+/// limited.
 pub(crate) fn limit_lines(roles: &[DirectoryRoleDto], held: Option<&[String]>) -> Vec<String> {
     let mut lines = Vec::new();
     for m in DIRECTORY_WRITE_MAPPINGS {
@@ -36,19 +39,16 @@ pub(crate) fn limit_lines(roles: &[DirectoryRoleDto], held: Option<&[String]>) -
             continue;
         }
         let units = units.join(", ");
-        let covering_role = roles.iter().find_map(|r| {
-            matches!(r.scope, DirectoryRoleScopeDto::Tenant)
-                .then(|| covering_role_name(m, &r.role_template_id))
-                .flatten()
-        });
-        let covering = covering_role.or_else(|| {
-            held.into_iter()
-                .flatten()
-                .any(|v| v == "Directory.ReadWrite.All")
-                .then_some("Directory.ReadWrite.All")
-        });
-        lines.push(if let Some(c) = covering {
-            format!("{} — Not limited: also holds {c} tenant-wide", m.role_name)
+        let covering = covering_names(
+            m,
+            roles
+                .iter()
+                .filter(|r| matches!(r.scope, DirectoryRoleScopeDto::Tenant))
+                .map(|r| r.role_template_id.as_str()),
+            held.into_iter().flatten().map(String::as_str),
+        );
+        lines.push(if let Some(note) = covering_note(&covering) {
+            format!("{} — Not limited: {note}", m.role_name)
         } else {
             match held {
                 Some(values) if values.iter().any(|v| v == m.permission) => format!(
@@ -248,7 +248,7 @@ mod tests {
                 Some(&none)
             ),
             vec![
-                "User Administrator — Not limited: also holds User Administrator tenant-wide"
+                "User Administrator — Not limited: also holds User Administrator tenant-wide, so its writes still reach everyone"
                     .to_string()
             ]
         );
@@ -265,7 +265,23 @@ mod tests {
                 Some(&dir)
             ),
             vec![
-                "User Administrator — Not limited: also holds Directory.ReadWrite.All tenant-wide"
+                "User Administrator — Not limited: also holds Directory.ReadWrite.All tenant-wide, so its writes still reach everyone"
+                    .to_string()
+            ]
+        );
+        // An app that can assign itself any role or permission is not limited
+        // either, and every such permission is named.
+        let self_grants = vec![
+            "RoleManagement.ReadWrite.Directory".to_string(),
+            "AppRoleAssignment.ReadWrite.All".to_string(),
+        ];
+        assert_eq!(
+            limit_lines(
+                &[role(user_admin, "User Administrator", unit.clone())],
+                Some(&self_grants)
+            ),
+            vec![
+                "User Administrator — Not limited: also holds RoleManagement.ReadWrite.Directory, AppRoleAssignment.ReadWrite.All tenant-wide, so it can give itself tenant-wide write access again"
                     .to_string()
             ]
         );

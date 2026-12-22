@@ -200,7 +200,8 @@ Per-mechanism apply (each does grant-before-strip, so a failure never strands th
 
 - **Exchange** — declare-only: `declare_app_permission` per permission using the cart's id
   (manifest only, **no** runtime grant) then `grant_exchange_mailbox_access(Some([…]))` /
-  `grant_managed_identity_scoped_exchange_access` with `remove_unscoped=true`. RBAC for
+  `grant_managed_identity_scoped_exchange_access` with `remove_unscoped=true` and
+  `permissions_picked=true` (the wizard only; the audit's Fix leaves it unset). RBAC for
   Applications authorizes independently of the Entra grant — reach is the **union**, so leaving an
   org-wide Entra grant in place defeats the scoping. Targets: `ManagedScopeGroupPanel` (mailbox
   group membership) or existing groups.
@@ -421,13 +422,14 @@ nothing it reports is a scope.
   `NetworkLock` via `conditional_access::network_lock_for`: an enabled policy whose client axis
   names the service principal (or every workload identity, `ServicePrincipalsInMyTenant`
   included), whose resource axis covers the **grant's** resource (exclude wins; `Office365` / an
-  application filter only "may"), that includes every location (`All`, trusted ones excluded)
-  with a `block` control and no `servicePrincipalRiskLevels` gate — a block on a deny-list of
-  places or on `AllTrusted` is not a lock. Report-only and may-apply policies get their own
-  verdicts. `NotPossible` covers what Conditional Access for workload identities can't target
-  (managed identities, apps owned by another tenant, multi-tenant apps, apps without a service
-  principal — `lock_ineligibility_for_app` / `_sp`), and wins over `Unknown`: it is known
-  without the read.
+  application filter only "may"; an attribute filter in any mode but `include`, on either axis,
+  may exempt the app or resource, so it caps even an explicit or `All` match at "may"), that
+  includes every location (`All`, trusted ones excluded) with a `block` control and no
+  `servicePrincipalRiskLevels` gate — a block on a deny-list of places or on `AllTrusted` is not a
+  lock. Report-only and may-apply policies get their own verdicts. `NotPossible` covers what
+  Conditional Access for workload identities can't target (managed identities, apps owned by
+  another tenant, multi-tenant apps, apps without a service principal —
+  `lock_ineligibility_for_app` / `_sp`), and wins over `Unknown`: it is known without the read.
 - **Usage, per grant** (`audit/usage.rs`): one static table of Graph request-path families for
   the communications permissions (call records, online meetings and their transcripts /
   recordings / attendance reports, calls, channel messages, chats), most specific first, renders
@@ -619,10 +621,14 @@ only the unit's members. Microsoft lets a service principal hold these roles, ve
   mapped read or `Directory.Read(Write).All`, else granted and declared), and only then strips the
   tenant-wide write and its declaration — **kept**, with the reason, when the unit was created in
   this run, has no members of the right kind, or its rule is paused (the wizard's review says so for
-  a unit just created or paused, and that an app registration's declaration goes too). A tenant-scope copy of the same role, or Global
-  Administrator, voids the limit: reported, never shown healthy. An expiry on the stripped write
-  (Rule 25) can't carry to a role assignment: the result warns with the date and the command prunes
-  the stale tag.
+  a unit just created or paused, and that an app registration's declaration goes too). Anything
+  else held tenant-wide that voids the limit is reported, all of it (`covering_names`), and never
+  shown healthy: a tenant-scope copy of the same role or a broader one, `Directory.ReadWrite.All`,
+  or a way for the app to give itself the write back (Privileged Role Administrator,
+  `RoleManagement.ReadWrite.Directory`, `AppRoleAssignment.ReadWrite.All`). `covering_warning` /
+  `covering_note` word it, telling "its writes still reach everyone" from "it can give itself
+  tenant-wide write access again". An expiry on the stripped write (Rule 25) can't carry to a role
+  assignment: the result warns with the date and the command prunes the stale tag.
 - **Admin units** are picked (a dynamic unit is refused for a group permission: dynamic rules
   can't add groups) or created by rule (a users-whose-attribute-equals builder over properties
   Microsoft documents for dynamic rules, pinned by test; `"` escaped with a backtick, a backtick
@@ -633,7 +639,8 @@ only the unit's members. Microsoft lets a service principal hold these roles, ve
 - **Rule 26** reads the direct, active role assignments once per run (sign-in `Directory.Read.All`;
   unreadable → unknown; a refusal is no gap, a transient failure is
   `AuditCoverageGap::DirectoryRoles`). Org-wide holders get the Scope fix; a limited principal gets the
-  healthy line and the reduced scoped weight, so limiting never reads as all-clear.
+  healthy line and the reduced scoped weight, so limiting never reads as all-clear. Beside a role or
+  permission that voids the limit it gets neither.
 - **The Directory roles section** lists a principal's direct, active roles; only admin-unit-scoped
   ones have Remove (re-read live; `not_admin_unit_scoped` otherwise).
 - **Limitation:** roles inherited through a role-assignable group and PIM-eligible roles are not
@@ -978,7 +985,7 @@ Eight bulk commands (`commands/bulk.rs`) loop a per-app path through the sequent
 |---|---|
 | `bulk_create_applications` | `applications::create_application_core_with` |
 | `bulk_remove_redundant_permissions` | `remediation::remediate_remove_redundant_permissions_core` |
-| `bulk_scope_mailbox_access` | `exchange::grant_exchange_mailbox_access` (`permissions: None` = all) |
+| `bulk_scope_mailbox_access` | `exchange::scope_all_mailbox_access` (every declared mail permission) |
 | `bulk_scope_sharepoint_access` | `remediation::remediate_scope_sharepoint_access` |
 | `bulk_add_owner` | the live owner pre-read + `add_owner` the per-app path uses |
 | `bulk_disable_sign_in` | `remediation::remediate_disable_sign_in` |
@@ -993,6 +1000,11 @@ the expired-secret sweep — fan out through `run_bulk_capped` instead; see
 poll it, emit `bulk-progress` (no `in_flight_cap`), and degrade to a per-app `error` rather than
 aborting; each per-app core busts its own cache (or the command busts once after the loop). The
 scope targets (mailbox groups / site URLs + role) are **uniform across the selection**.
+
+The two scoping commands build their rows through `bulk::scoped_outcome`: a core that answered `Ok`
+with warnings did not confine the app as asked, so its row carries them under
+`SCOPED_WITH_WARNINGS`. The bulk bar counts those rows as "not fully scoped", apart from the scoped
+apps and the failures, and its "Select only the N …" button names both kinds it selects.
 
 ## SP-only principals in the audit (no local application)
 

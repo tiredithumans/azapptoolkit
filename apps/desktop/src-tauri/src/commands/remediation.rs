@@ -132,7 +132,8 @@ pub(crate) async fn remediate_remove_expired_credentials_core(
 /// assigns the scoped Exchange roles, and strips the org-wide Entra grants
 /// **only for permissions whose scoped replacement landed** (grant-before-strip,
 /// so the app is never left with no mailbox access) — and busts caches on Ok.
-/// `permissions` is the specific mail values to scope (the audit's finding set);
+/// `permissions` is the specific mail values to scope (the audit's finding set,
+/// which no one picked, so any other left org-wide is reported);
 /// `groups` are the admin-chosen mailbox groups. Degrades to a `UiError` (e.g.
 /// not an Exchange admin) which the modal surfaces.
 #[tauri::command]
@@ -143,8 +144,16 @@ pub async fn remediate_scope_mailbox_access(
     permissions: Vec<String>,
     groups: Vec<String>,
 ) -> Result<ExchangeAccessResult, UiError> {
-    grant_exchange_mailbox_access(state, tenant_id, object_id, Some(permissions), groups, true)
-        .await
+    grant_exchange_mailbox_access(
+        state,
+        tenant_id,
+        object_id,
+        Some(permissions),
+        groups,
+        true,
+        None,
+    )
+    .await
 }
 
 /// Converts an app's org-wide `Sites.*` access (audit Rule 12) to the
