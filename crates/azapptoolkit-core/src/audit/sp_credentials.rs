@@ -91,16 +91,11 @@ impl SpCredential {
     }
 
     /// `customKeyIdentifier` in one spelling (Graph writes the same bytes as
-    /// base64 or hex); `None` when empty, so two missing ones never match.
+    /// base64 or hex); `None` when missing or empty.
     fn identifier(&self) -> Option<String> {
         let raw = self.custom_key_identifier.as_deref()?.trim();
         (!raw.is_empty())
             .then(|| crate::thumbprint::canonical(raw).unwrap_or_else(|| raw.to_string()))
-    }
-
-    fn shares_identifier(&self, other: &Self) -> bool {
-        self.identifier()
-            .is_some_and(|i| Some(i) == other.identifier())
     }
 
     fn shares_key_id(&self, other: &Self) -> bool {
@@ -108,6 +103,19 @@ impl SpCredential {
             (Some(a), Some(b)) => !a.is_empty() && a.eq_ignore_ascii_case(b),
             _ => false,
         }
+    }
+
+    /// Whether `password` is this `Sign` key's: the same `keyId` and the same
+    /// identifier, where none on both is the same and none on one is not.
+    fn owns_password(&self, password: &Self) -> bool {
+        self.shares_key_id(password) && self.identifier() == password.identifier()
+    }
+
+    /// Whether `certificate` is this `Sign` key's `Verify` half. Only the
+    /// identifier ties the two, so none on both proves nothing.
+    fn owns_verify(&self, certificate: &Self) -> bool {
+        self.identifier()
+            .is_some_and(|i| Some(i) == certificate.identifier())
     }
 }
 
@@ -157,21 +165,29 @@ impl std::fmt::Display for DirectSpCredential {
 /// - expired ones, by the audit's shared whole-day rule;
 /// - token-encryption keys (usage `Encrypt`): they encrypt tokens for the app
 ///   and can't sign in;
-/// - a live SAML token-signing set. Entra stores one certificate as a `Sign`
+/// - a live token-signing set. Entra stores one SAML certificate as a `Sign`
 ///   key, a `Verify` key and the private key's password. "All the objects have
 ///   the same value of customKeyIdentifier", and the password "and the
 ///   associated private key object have the same value of keyId"
-///   (`servicePrincipal: addTokenSigningCertificate`; the
-///   `application-saml-sso-configure-api` tutorial writes the same three). So
-///   all three parts must be there, and an expired `Sign` key excuses nothing:
-///   its whole set has expired with it. A set holds one of each, so when two
-///   certificates (or two passwords) claim it, neither is excused: the label is
-///   free text and can't say which one is Entra's.
+///   (`servicePrincipal: addTokenSigningCertificate`). Real sets made there and
+///   in the portal look the same. "P2P Server", which Microsoft creates in
+///   tenants with Entra-joined devices and admins report they can't clean up,
+///   has the `Sign` key and its password but no `Verify` key, and such a pair
+///   can have no identifier at all. So a password needs only its `Sign` key; a
+///   `Verify` key needs a shared identifier and the password as well. An
+///   uploaded .pfx was not seen in real output: its shape is assumed from the
+///   documentation.
+///
+/// An expired `Sign` key excuses nothing: its whole set has expired with it. A
+/// set holds one of each, so when two certificates (or two passwords) claim it,
+/// neither is excused: the label is free text and can't say which one is
+/// Entra's.
 ///
 /// Everything else counts, a `Verify` certificate without its `Sign` twin and a
-/// key whose usage is missing or new included. What this can't see: a whole
-/// set somebody else made, or a `Verify` key or password that replaced the one
-/// in a live set and copies its label (and the password's `keyId`).
+/// key whose usage is missing or new included. What this can't see: a `Sign`
+/// key somebody else added with its password, `Verify` key or not, or a
+/// `Verify` key or password that replaced the one in a live set and copies its
+/// label (and the password's `keyId`).
 fn direct_sign_in_credentials(row: &SpCredentialRow, now: Timestamp) -> Vec<DirectSpCredential> {
     if row
         .service_principal_type
@@ -193,19 +209,19 @@ fn direct_sign_in_credentials(row: &SpCredentialRow, now: Timestamp) -> Vec<Dire
 
     let mut excused: Vec<&SpCredential> = Vec::new();
     for s in signing.iter().filter(|s| !is_expired(s.end_date_time, now)) {
-        let verify: Vec<&SpCredential> = certificates
-            .iter()
-            .copied()
-            .filter(|c| s.shares_identifier(c))
-            .collect();
         let password: Vec<&SpCredential> = secrets
             .iter()
             .copied()
-            .filter(|p| s.shares_identifier(p) && s.shares_key_id(p))
+            .filter(|p| s.owns_password(p))
             .collect();
-        if verify.is_empty() || password.is_empty() {
+        if password.is_empty() {
             continue;
         }
+        let verify: Vec<&SpCredential> = certificates
+            .iter()
+            .copied()
+            .filter(|c| s.owns_verify(c))
+            .collect();
         for claims in [verify, password] {
             if let [only] = claims[..] {
                 excused.push(only);
@@ -373,6 +389,101 @@ mod tests {
         assert!(described(set).is_empty());
     }
 
+    /// Part `part` of invented signing set `set`. All identifiers and ids are
+    /// made up; only the shapes are real.
+    fn part_id(set: u8, part: u8) -> String {
+        format!("{set:08}-0000-4000-8000-{part:012}")
+    }
+
+    /// `length` equal bytes as Graph writes them: 32 for a portal certificate,
+    /// 20 for one `addTokenSigningCertificate` made.
+    fn identifier(set: u8, length: usize) -> Value {
+        use base64::Engine as _;
+        json!(base64::engine::general_purpose::STANDARD.encode(vec![set; length]))
+    }
+
+    /// A signing set as real tenants return it: the `Sign` key's `type` reads
+    /// back as `AsymmetricX509Cert`, it shares its `keyId` with the password,
+    /// and the `Verify` key's own matches nothing. Returns (keys, password).
+    fn signing_set(set: u8, identifier: &Value) -> ([Value; 2], Value) {
+        let key = |usage: &str, part: u8| {
+            json!({
+                "customKeyIdentifier": identifier, "displayName": "CN=Invented",
+                "endDateTime": "2027-01-22T00:00:00Z", "keyId": part_id(set, part),
+                "startDateTime": "2021-01-22T00:00:00Z", "type": "AsymmetricX509Cert",
+                "usage": usage, "key": null
+            })
+        };
+        let password = json!({
+            "customKeyIdentifier": identifier, "displayName": null,
+            "endDateTime": "2027-01-22T00:00:00Z", "keyId": part_id(set, 1),
+            "startDateTime": "2021-01-22T00:00:00Z", "secretText": null, "hint": null
+        });
+        ([key("Sign", 1), key("Verify", 2)], password)
+    }
+
+    fn holding(keys: &[Value], passwords: &[Value]) -> Vec<String> {
+        described(json!({
+            "id": "sp-1", "servicePrincipalType": "Application",
+            "keyCredentials": keys, "passwordCredentials": passwords
+        }))
+    }
+
+    /// What the portal and `addTokenSigningCertificate` leave behind, and both
+    /// side by side after a rollover.
+    #[test]
+    fn a_signing_set_as_tenants_return_it_is_no_finding() {
+        let (portal, portal_password) = signing_set(1, &identifier(1, 32));
+        let (api, api_password) = signing_set(2, &identifier(2, 20));
+        assert!(holding(&portal, std::slice::from_ref(&portal_password)).is_empty());
+        assert!(holding(&api, std::slice::from_ref(&api_password)).is_empty());
+        let both = [portal, api].concat();
+        assert!(holding(&both, &[portal_password.clone(), api_password]).is_empty());
+        // One set's password doesn't stand in for the other's.
+        assert_eq!(holding(&both, &[portal_password]).len(), 1);
+    }
+
+    /// "P2P Server", which Microsoft creates in tenants with Entra-joined
+    /// devices, has a `Sign` key and its password but no `Verify` key, and one
+    /// real pair had no identifier on either. An admin can't remove those.
+    /// An identifier on only one of the two is no pair.
+    #[test]
+    fn a_sign_key_and_its_password_need_no_verify_key() {
+        for shared in [identifier(1, 20), Value::Null, json!("")] {
+            let ([sign, verify], password) = signing_set(1, &shared);
+            let only = |keys: &[Value], passwords: &[Value]| holding(keys, passwords).len();
+            assert_eq!(
+                only(std::slice::from_ref(&sign), std::slice::from_ref(&password)),
+                0,
+                "{shared}"
+            );
+            // Two passwords claim the one place: neither is excused.
+            let mut second = password.clone();
+            second["displayName"] = json!("planted");
+            assert_eq!(
+                only(std::slice::from_ref(&sign), &[password.clone(), second]),
+                2,
+                "{shared}"
+            );
+            // Another key id is another credential, whatever its identifier.
+            let mut other = password.clone();
+            other["keyId"] = json!(part_id(9, 9));
+            assert_eq!(
+                only(std::slice::from_ref(&sign), &[password.clone(), other]),
+                1,
+                "{shared}"
+            );
+            // A certificate is tied to the set by the identifier alone, so
+            // without one it is a finding.
+            let excused = usize::from(shared != identifier(1, 20));
+            assert_eq!(only(&[sign, verify], &[password]), excused, "{shared}");
+        }
+        let ([labelled, _], labelled_password) = signing_set(1, &identifier(1, 20));
+        let ([bare, _], bare_password) = signing_set(1, &Value::Null);
+        assert_eq!(holding(&[labelled], &[bare_password]).len(), 1);
+        assert_eq!(holding(&[bare], &[labelled_password]).len(), 1);
+    }
+
     /// Without its `Sign` twin the same `Verify` certificate is a sign-in
     /// credential, and so is the password.
     #[test]
@@ -413,8 +524,8 @@ mod tests {
 
     /// Microsoft writes all three parts under one `customKeyIdentifier`, and
     /// the password under the `Sign` key's `keyId`
-    /// (`addTokenSigningCertificate`). Anything less is no signing set, so what
-    /// is left of it is reported.
+    /// (`addTokenSigningCertificate`). Without the password, or with a label
+    /// that differs, what is left of the set is reported.
     #[test]
     fn a_signing_set_with_a_part_missing_or_mislabelled_is_a_finding() {
         const VERIFY: &str = "certificate \"CN=AWSContoso\" with key ID \
@@ -430,13 +541,8 @@ mod tests {
             changed(&|set| set["passwordCredentials"] = json!([])),
             [VERIFY]
         );
-        assert_eq!(
-            changed(&|set| {
-                set["keyCredentials"].as_array_mut().unwrap().remove(1);
-            }),
-            [PASSWORD]
-        );
-        // Two credentials with no label at all don't match each other.
+        // Two certificates with no label at all don't match each other, and
+        // the password's label is no longer the `Sign` key's.
         assert_eq!(
             changed(&|set| {
                 set["keyCredentials"][0]["customKeyIdentifier"] = Value::Null;

@@ -707,17 +707,26 @@ puts one.
 - **Not findings** (`audit::sp_credentials`): a managed identity's credentials (Azure rotates them),
   expired ones (the shared whole-day rule), `Encrypt` keys
   ([token encryption](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/howto-saml-token-encryption)),
-  and a live SAML signing set: a `Sign` key that has not expired, the one `Verify` key with its
-  `customKeyIdentifier`, and the one password with both its `customKeyIdentifier` and its `keyId`, as
+  and a live token-signing set (next point). A `Verify` certificate with no live `Sign` twin signs in,
+  so it is a finding, and so is a key whose usage is missing or unknown.
+- **What makes a signing set.** The password belongs to a live `Sign` key with the same `keyId` and
+  the same `customKeyIdentifier`; none on both counts as the same, none on one does not. The `Verify`
+  key belongs to it when it shares a real `customKeyIdentifier` and that password is there; its own
+  `keyId` matches nothing. That is what
   [addTokenSigningCertificate](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-addtokensigningcertificate)
-  ("All the objects have the same value of customKeyIdentifier") and the
-  [SAML tutorial](https://learn.microsoft.com/en-us/graph/application-saml-sso-configure-api) write
-  it. All three parts must be there. When two certificates or two passwords claim one set, neither is
-  excused. A `Verify` certificate with no live `Sign` twin signs in, so it is a finding, and so is a
-  key whose usage is missing or unknown.
+  describes ("All the objects have the same value of customKeyIdentifier") and how portal and API sets
+  look in real tenants: the identifier is 32 bytes for a portal certificate and 20 for an API one, the
+  `Sign` key's `type` reads back as `AsymmetricX509Cert`, and a rollover leaves two sets side by side.
+  **"P2P Server"**, which Microsoft creates in tenants with Entra-joined devices, has a `Sign` key and
+  its password but **no `Verify` key**, and such a pair can have no identifier at all. Admins report
+  they can't remove those, so the pair alone is excused. An uploaded .pfx was not seen in real output:
+  its shape is assumed from Microsoft's documentation. When two certificates or two passwords claim
+  one place, neither is excused.
 - **Limitation:** the label and the key id are free text, so two things are excused whoever made
-  them: a whole signing set, and a `Verify` key or password that replaced the one in a live set and
-  copies its labels. The SSO certificates lens lists a set only when the app is set up for SAML.
+  them: a `Sign` key with its password, `Verify` key or not, and a `Verify` key or password that
+  replaced the one in a live set and copies its labels. Leaving the `Verify` key out gives an attacker
+  nothing new: whoever can write the pair can write that too. The SSO certificates lens lists a set
+  only when the app is set up for SAML.
 - **Advice only, and it must not cost a certificate somebody meant to keep.**
   `Remove-MgServicePrincipalPassword` needs just the key id. `Remove-MgServicePrincipalKey` needs a
   proof signed with the private key of a certificate already on the service principal, which an
