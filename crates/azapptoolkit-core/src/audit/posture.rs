@@ -39,11 +39,12 @@ pub struct PostureCounts {
     pub no_local_app: usize,
     pub privileged_directory_roles: usize,
     pub direct_sp_credentials: usize,
+    pub risky_service_principal: usize,
 }
 
 /// The finding keys [`PostureCounts`] counts — each one a key
 /// [`PostureCounts::finding`] answers for.
-pub const POSTURE_FINDING_KEYS: [&str; 16] = [
+pub const POSTURE_FINDING_KEYS: [&str; 17] = [
     "expired",
     "unused",
     "high_risk_perms",
@@ -60,6 +61,7 @@ pub const POSTURE_FINDING_KEYS: [&str; 16] = [
     "no_local_app",
     "privileged_directory_roles",
     "direct_sp_credentials",
+    "risky_service_principal",
 ];
 
 impl PostureCounts {
@@ -84,6 +86,7 @@ impl PostureCounts {
             "no_local_app" => self.no_local_app,
             "privileged_directory_roles" => self.privileged_directory_roles,
             "direct_sp_credentials" => self.direct_sp_credentials,
+            "risky_service_principal" => self.risky_service_principal,
             _ => return None,
         })
     }
@@ -114,6 +117,7 @@ pub fn posture_counts(items: &[AuditItem]) -> PostureCounts {
         no_local_app: count_finding(items, "no_local_app"),
         privileged_directory_roles: count_finding(items, "privileged_directory_roles"),
         direct_sp_credentials: count_finding(items, "direct_sp_credentials"),
+        risky_service_principal: count_finding(items, "risky_service_principal"),
     }
 }
 
@@ -267,6 +271,7 @@ mod tests {
         }));
         items.extend((0..14).map(|_| marker(issue::PRIVILEGED_DIRECTORY_ROLES)));
         items.extend((0..15).map(|_| marker(issue::DIRECT_SP_CREDENTIALS)));
+        items.extend((0..16).map(|_| marker(issue::RISKY_SERVICE_PRINCIPAL)));
         let c = posture_counts(&items);
         for key in POSTURE_FINDING_KEYS {
             let expected = items.iter().filter(|i| matches_finding(i, key)).count();

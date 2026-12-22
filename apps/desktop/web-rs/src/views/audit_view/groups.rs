@@ -710,6 +710,7 @@ mod tests {
             marker(issue::SCOPED_SHAREPOINT),
             marker(issue::PRIVILEGED_DIRECTORY_ROLES),
             marker(issue::DIRECT_SP_CREDENTIALS),
+            marker(issue::RISKY_SERVICE_PRINCIPAL),
             marker(issue::NO_OWNERS),
             marker(issue::SINGLE_OWNER),
             AuditItem {

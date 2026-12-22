@@ -923,7 +923,11 @@ healthy positives (`scoped_mailbox` / `scoped_sites`) are demoted to a collapsed
   used to ship it over IPC on every audit reload. The buckets classify through `matches_finding`,
   so a count can't diverge from the group it summarizes (pinned by
   `posture_counts_agree_with_finding_groups`); `PostureCounts::finding(key)` is the one key→bucket
-  map. The Home card counts the two unconfinable-reach groups and the org-wide Files finding too. `groups::tone` is the one
+  map. The Home card counts the two unconfinable-reach groups and the org-wide Files finding too.
+  Its "the tenant looks healthy" needs more than an empty list: no Critical, High or Medium app at
+  all, whichever rule scored it, so a rule without a bucket can't put "High 1" above it. A group the
+  card leaves out is named in `every_actionable_finding_is_listed_on_home_or_left_out_on_purpose`.
+  `groups::tone` is the one
   `RiskLevel` → tone map (group dots, risk badges, the Home card). The Home card's ranked
   Top-findings list goes through `groups::ranked_actionable_findings`, which ranks the summary's
   tallies with the same `rank_key` as `group_findings`, so the finding *order* and tone can't

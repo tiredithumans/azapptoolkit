@@ -479,7 +479,12 @@ pub fn HomeDashboard() -> impl IntoView {
                                     let unmatched = audit::risky_principals_unmatched(
                                         r.unmatched_risky_principals,
                                     );
-                                    let clean = findings.is_empty() && unmatched.is_none();
+                                    // The severity counts too, so that a rule
+                                    // this card doesn't list can't put "High 1"
+                                    // above "the tenant looks healthy".
+                                    let clean = findings.is_empty()
+                                        && (c.critical, c.high, c.medium) == (0, 0, 0)
+                                        && unmatched.is_none();
                                     view! {
                                         // Severity row up top — large, box geometry,
                                         // still clickable drills.
@@ -636,9 +641,10 @@ fn card_skeleton() -> impl IntoView {
 /// an app that reaches every mailbox or site must not leave the card reading
 /// "the tenant looks healthy" — and neither may the org-wide Files finding,
 /// which describes the same kind of blind tenant-wide reach, nor an app that
-/// is a tenant-wide admin or has a credential of its own nobody sees. The counts
-/// themselves come from the summary's `PostureCounts`, the one shared source,
-/// so the card and the Security workbench can't disagree.
+/// is a tenant-wide admin, has a credential of its own nobody sees or is
+/// flagged by Identity Protection. The counts themselves come from the
+/// summary's `PostureCounts`, the one shared source, so the card and the
+/// Security workbench can't disagree.
 fn card_lists(key: &str) -> bool {
     matches!(
         key,
@@ -652,6 +658,7 @@ fn card_lists(key: &str) -> bool {
             | "high_risk_perms"
             | "privileged_directory_roles"
             | "direct_sp_credentials"
+            | "risky_service_principal"
             | "ownership"
             | "unused"
     )
@@ -762,4 +769,43 @@ fn metric_link(
         </button>
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use azapptoolkit_core::audit::{POSTURE_FINDING_KEYS, RiskLevel};
+
+    use super::{card_lists, ranked_actionable_findings};
+
+    /// A new finding group must be listed on the card or left out here on
+    /// purpose. The healthy line already needs every severity count at zero, so
+    /// what a group left out can still hide is a finding that scores nothing.
+    #[test]
+    fn every_actionable_finding_is_listed_on_home_or_left_out_on_purpose() {
+        const LEFT_OUT: [&str; 10] = [
+            "unused_credential",
+            "redundant_perms",
+            "granted_undeclared",
+            "unscopable_privileged",
+            "expired_grants",
+            "orgwide_directory_write",
+            "disabled_by_microsoft",
+            "external_exposure",
+            "high_risk_delegated",
+            "no_local_app",
+        ];
+        let all = ranked_actionable_findings(|_| Some((1, RiskLevel::Low)));
+        assert!(all.len() > LEFT_OUT.len());
+        for (key, ..) in &all {
+            assert_ne!(card_lists(key), LEFT_OUT.contains(key), "{key}");
+            // A listed finding without a count would never show.
+            assert!(
+                !card_lists(key) || POSTURE_FINDING_KEYS.contains(key),
+                "{key}"
+            );
+        }
+        for key in LEFT_OUT {
+            assert!(all.iter().any(|(k, ..)| *k == key), "{key} is no group");
+        }
+    }
 }

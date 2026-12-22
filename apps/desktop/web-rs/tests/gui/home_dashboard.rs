@@ -165,6 +165,52 @@ async fn posture_card_never_calls_a_tenant_healthy_without_the_role_read() {
     }
 }
 
+/// One scored finding is enough: the severity counts sit right above the
+/// healthy line, so "High 1" must never read beside it. Each of these is the
+/// tenant's only finding, and the card names it.
+#[wasm_bindgen_test]
+async fn posture_card_names_a_lone_finding_and_never_calls_it_healthy() {
+    use azapptoolkit_core::audit::{RiskLevel, issue};
+    let summary = |level, line: &str| {
+        let items = [fixtures::audit_item("Lone App", level, &[line.to_string()])];
+        CachedAuditSummary::from_items(&items, None, false, None, 0)
+    };
+    for (level, line, title) in [
+        (
+            RiskLevel::High,
+            issue::RISKY_SERVICE_PRINCIPAL,
+            Some("Risky service principal"),
+        ),
+        (
+            RiskLevel::Critical,
+            issue::PRIVILEGED_DIRECTORY_ROLES,
+            Some("Tenant-wide admin roles"),
+        ),
+        (
+            RiskLevel::Medium,
+            issue::DIRECT_SP_CREDENTIALS,
+            Some("Credentials on the service principal"),
+        ),
+        // Scored by a rule the card doesn't list.
+        (RiskLevel::Medium, "A finding with no bucket", None),
+    ] {
+        ts::reset();
+        mock_inventory();
+        ts::mock_ok("get_cached_audit_summary", &Some(summary(level, line)));
+        let _m = ts::mount_view(|| view! { <HomeDashboard /> });
+        ts::wait_for(|| ts::body_contains("Open security audit")).await;
+        assert!(!ts::body_contains("the tenant looks healthy"), "{line}");
+        let listed: Vec<String> = ts::query_all(".posture-finding")
+            .iter()
+            .filter_map(|el| el.text_content())
+            .collect();
+        assert_eq!(listed.len(), usize::from(title.is_some()), "{listed:?}");
+        if let Some(title) = title {
+            assert!(listed[0].contains(title), "{listed:?}");
+        }
+    }
+}
+
 #[wasm_bindgen_test]
 async fn no_cached_run_trips_pending_audit_run_in_one_click() {
     ts::reset();
