@@ -16,9 +16,11 @@
 //! session, so checking apps in the list and then opening this page works.
 
 use crate::hooks::use_progress_stream::use_progress_stream;
+use leptos::html;
 use leptos::prelude::*;
 use std::collections::HashSet;
 use std::rc::Rc;
+use wasm_bindgen::JsCast;
 
 use crate::bindings::bulk;
 use crate::bindings::bulk::BulkCreateStatus;
@@ -29,11 +31,79 @@ use crate::components::bulk_action_bar::{
 use crate::components::icon::IconName;
 use crate::components::toast::ToastKind;
 use crate::components::ui::{
-    Button, ButtonAppearance, Callout, EmptyState, FormError, SectionHeader, TabBar, TabBarItem,
-    Textarea, tab_id,
+    Button, ButtonAppearance, Callout, EmptyState, Field, FormError, IconButton, SectionHeader,
+    TabBar, TabBarItem, Textarea, tab_id,
 };
+use crate::constants::RENDER_PAGE;
 use crate::state::{ActiveView, use_session};
 use crate::util::{count_noun, keep_alive};
+
+/// The apps the bar will act on, by name, each with a way out of the selection.
+#[component]
+fn SelectedApps() -> impl IntoView {
+    let ui = use_session().tenant_ui;
+    let selection = ui.selected_app_ids;
+    // Removing a row takes its focused button with it: the row now in its
+    // place (or the last one) takes the focus, so the keyboard stays here.
+    let refocus: StoredValue<Option<usize>> = StoredValue::new(None);
+    move || {
+        let ids = selection.get();
+        if ids.is_empty() {
+            return ().into_any();
+        }
+        let mut rows: Vec<(String, String)> = ui.app_names.with(|names| {
+            ids.into_iter()
+                .map(|id| (names.get(&id).cloned().unwrap_or_else(|| id.clone()), id))
+                .collect()
+        });
+        rows.sort_unstable();
+        let overflow = rows.len().saturating_sub(RENDER_PAGE);
+        rows.truncate(RENDER_PAGE);
+        let last = rows.len() - 1;
+        view! {
+            <ul class="bulk-selected" aria-label="Selected apps">
+                {rows
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (name, id))| {
+                        let row: NodeRef<html::Li> = NodeRef::new();
+                        Effect::new(move |_| {
+                            if let Some(li) = row.get()
+                                && refocus.get_value().is_some_and(|at| at.min(last) == i)
+                            {
+                                refocus.set_value(None);
+                                if let Ok(Some(button)) = li.query_selector("button") {
+                                    let _ = button.unchecked_into::<web_sys::HtmlElement>().focus();
+                                }
+                            }
+                        });
+                        view! {
+                            <li node_ref=row>
+                                <span>{name.clone()}</span>
+                                <IconButton
+                                    icon=IconName::Close
+                                    aria_label=format!("Remove {name} from the selection")
+                                    title="Remove from the selection".to_string()
+                                    disabled=ui.bulk_running
+                                    on_click=Callback::new(move |_| {
+                                        refocus.set_value(Some(i));
+                                        selection
+                                            .update(|s| {
+                                                s.remove(&id);
+                                            })
+                                    })
+                                />
+                            </li>
+                        }
+                    })
+                    .collect_view()}
+                {(overflow > 0)
+                    .then(|| view! { <li class="muted">{format!("…and {overflow} more")}</li> })}
+            </ul>
+        }
+        .into_any()
+    }
+}
 
 #[component]
 pub fn BulkActionsView() -> impl IntoView {
@@ -259,13 +329,17 @@ pub fn BulkActionsView() -> impl IntoView {
                 {keep_alive(tab, visited, "create", move || {
                         view! {
                             <div class="bulk-action">
-                                <span class="ui-text">
-                                    "Create apps from a JSON array, e.g. [{\"displayName\":\"App A\",\"signInAudience\":\"AzureADMyOrg\"}], or load a CSV inventory (DisplayName, SignInAudience, Description, Owners, Permissions). Owners are UPNs; permissions are declared, not consented. Validate first to check every name against the tenant without creating anything."
+                                <span class="ui-text hint">
+                                    "Paste a JSON list of apps, or load a CSV file with the columns DisplayName, SignInAudience, Description, Owners and Permissions. Owners are sign-in names (UPNs). Permissions are added but not consented. Validate checks every app without creating anything."
                                 </span>
-                                <label>
-                                    <span class="visually-hidden">"Apps to create, as JSON"</span>
-                                    <Textarea value=create_json />
-                                </label>
+                                <div class="bulk-create__json">
+                                    <Field label="Apps to create (JSON)">
+                                        <Textarea
+                                            value=create_json
+                                            placeholder="[{\"displayName\": \"App A\", \"signInAudience\": \"AzureADMyOrg\"}]"
+                                        />
+                                    </Field>
+                                </div>
                                 <div class="actions-row">
                                     <Button
                                         appearance=Signal::derive(|| ButtonAppearance::Secondary)
@@ -351,9 +425,10 @@ pub fn BulkActionsView() -> impl IntoView {
                         // a result on screen); the hint shows whenever nothing is
                         // checked, including right after a run clears the selection.
                         view! {
-                            // WHAT is selected is reviewed in the bar's armed
-                            // panel now — one implementation, and it reads the
-                            // same on the four hosts that never had it.
+                            // On the other hosts the checked rows are on screen
+                            // behind the bar. Here nothing else says which apps
+                            // Delete is about to act on.
+                            <SelectedApps />
                             <BulkActionBar
                                 names=Signal::derive(move || session.tenant_ui.app_names.get())
                                 selection=session.tenant_ui.selected_app_ids

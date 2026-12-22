@@ -27,7 +27,10 @@ use crate::views::dialogs::confirm_dialog::ConfirmDialog;
 pub fn DisasterRecoveryView() -> impl IntoView {
     view! {
         <div class="tool-page dr-view">
-            <SectionHeader title="Disaster Recovery" />
+            <SectionHeader
+                title="Disaster Recovery"
+                description="Save a copy of this tenant's app registrations, or rebuild them from a saved copy."
+            />
             <BackupCard />
             <RestoreCard />
         </div>

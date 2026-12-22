@@ -43,11 +43,11 @@ pub fn ResourceAccessView() -> impl IntoView {
     // (and any future deep link) needs to land on a named plane.
     let tab = use_session().resource_access_tab;
     view! {
-        <div class="page">
-            <SectionHeader title="Resource Access" />
-            <span class="ui-text">
-                "Reverse lookups: pick a resource plane and see which applications and identities can reach what."
-            </span>
+        <div class="tool-page">
+            <SectionHeader
+                title="Resource Access"
+                description="See which apps and managed identities can open a mailbox, site or vault."
+            />
             <TabBar
                 label="Resource type"
                 items=vec![

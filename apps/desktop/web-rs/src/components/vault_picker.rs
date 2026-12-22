@@ -21,6 +21,12 @@ pub fn VaultPicker(
     /// The chosen/typed vault name — the source of truth.
     value: RwSignal<String>,
     #[prop(optional, into, default = String::from("myvault"))] placeholder: String,
+    /// Runs after a discovered vault is clicked (and `value` holds its name).
+    #[prop(optional)]
+    on_pick: Option<Callback<()>>,
+    /// Drawn beside the input, above the list: a button that acts on the name.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     let session = use_session();
     // All discovered vaults, loaded once per mount / tenant change.
@@ -41,7 +47,17 @@ pub fn VaultPicker(
     });
 
     view! {
-        <Input value=value placeholder=placeholder />
+        {match children {
+            Some(children) => {
+                view! {
+                    <div class="vault-picker__row">
+                        <Input value=value placeholder=placeholder /> {children()}
+                    </div>
+                }
+                    .into_any()
+            }
+            None => view! { <Input value=value placeholder=placeholder /> }.into_any(),
+        }}
         {move || {
             let all = all_vaults.get();
             if all.is_empty() {
@@ -86,7 +102,12 @@ pub fn VaultPicker(
                                                         type="button"
                                                         class="vault-picker__option"
                                                         class:vault-picker__option--selected=is_sel
-                                                        on:click=move |_| value.set(pick.clone())
+                                                        on:click=move |_| {
+                                                            value.set(pick.clone());
+                                                            if let Some(on_pick) = on_pick {
+                                                                on_pick.run(());
+                                                            }
+                                                        }
                                                     >
                                                         {name}
                                                     </button>

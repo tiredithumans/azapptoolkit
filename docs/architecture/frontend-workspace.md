@@ -243,6 +243,9 @@ surfaces reuse it rather than re-implementing the markup.
   chips do. An action column's header is `""` in `DataTable`, which renders a `.visually-hidden`
   "Actions" and right-aligns that column (`.data-table--actions`); a hand-built table writes the same
   span into its empty `<th>`.
+- **Tool pages** — `.tool-page` is the root (16px between parts) and the introduction is
+  `SectionHeader`'s `description`. Controls for a lookup go in `.lookup-row`, whose `.page__search`
+  box takes the room. A required input left empty is a `FormError` under that input, gone on typing.
 - **Ids** — `CopyableId` everywhere an id is worth copying: shortened in a table cell, whole in an
   Overview (`ReadId`). Owners render through `OwnersTable` in both detail panes.
 - **Managed identities have one chip** — one icon and colour whatever the subtype, because the dock

@@ -74,20 +74,37 @@ pub fn KeyVaultView() -> impl IntoView {
         error.set(None);
     });
 
-    let load = move |_| {
-        if busy.get() {
+    // "List secrets" with nothing typed: said under the field, gone on typing.
+    let missing = RwSignal::new(false);
+    Effect::new(move |_| {
+        vault_name.track();
+        missing.set(false);
+    });
+
+    // The newest list request. Clicking a second vault while the first is still
+    // loading must show the second, whichever answers last.
+    let newest = StoredValue::new(0u32);
+
+    let load = Callback::new(move |()| {
+        let v = vault_name.get_untracked();
+        if v.trim().is_empty() {
+            missing.set(true);
             return;
         }
+        newest.update_value(|n| *n += 1);
+        let request = newest.get_value();
         busy.set(true);
         error.set(None);
-        let tenant = session.active_tenant.get();
-        let v = vault_name.get();
+        let tenant = session.active_tenant.get_untracked();
         leptos::task::spawn_local(async move {
             let Some(t) = tenant else {
                 busy.set(false);
                 return;
             };
             let result = keyvault::kv_list_secrets(&t.tenant_id, v.trim()).await;
+            if newest.try_get_value() != Some(request) {
+                return;
+            }
             if session.is_active_tenant(&t.tenant_id) {
                 match result {
                     Ok(items) => {
@@ -110,7 +127,7 @@ pub fn KeyVaultView() -> impl IntoView {
             }
             busy.set(false);
         });
-    };
+    });
 
     let reveal = move |secret_name: String| {
         // Guard against a second click (this row or another) while a reveal is
@@ -135,7 +152,11 @@ pub fn KeyVaultView() -> impl IntoView {
                     // operator navigated away would sit in the hidden page and
                     // be shown, unasked, on the next visit.
                     Ok(value) => {
-                        if session.view.try_get_untracked() == Some(ActiveView::KeyVault) {
+                        // And only under the vault it was read from: another
+                        // one listed meanwhile may hold a secret of this name.
+                        if session.view.try_get_untracked() == Some(ActiveView::KeyVault)
+                            && listed_vault.try_get_untracked().as_ref() == Some(&v)
+                        {
                             revealed.set(Some(value));
                         }
                     }
@@ -157,23 +178,27 @@ pub fn KeyVaultView() -> impl IntoView {
                 description="Browse and reveal secrets in a named vault.".to_string()
             />
             <RequiresRole capability_key="keyvault_secrets" />
-            <div class="row">
+            <div class="key-vault__pick">
                 <Field label="Vault name">
-                    <VaultPicker value=vault_name />
-                </Field>
-                <Button
-                    appearance=Signal::derive(|| ButtonAppearance::Primary)
-                    on_click=Box::new(load)
-                    disabled=Signal::derive(move || busy.get())
-                >
+                    <VaultPicker value=vault_name on_pick=load>
+                        <Button
+                            appearance=Signal::derive(|| ButtonAppearance::Primary)
+                            on_click=Box::new(move |_| load.run(()))
+                            disabled=Signal::derive(move || busy.get())
+                        >
+                            {move || {
+                                if busy.get() {
+                                    view! { <Spinner /> }.into_any()
+                                } else {
+                                    view! { "List secrets" }.into_any()
+                                }
+                            }}
+                        </Button>
+                    </VaultPicker>
                     {move || {
-                        if busy.get() {
-                            view! { <Spinner /> }.into_any()
-                        } else {
-                            view! { "List secrets" }.into_any()
-                        }
+                        missing.get().then(|| view! { <FormError>"Enter a vault name."</FormError> })
                     }}
-                </Button>
+                </Field>
             </div>
             // Names the vault the rows came from, since the box above can
             // have been edited since.
@@ -196,12 +221,17 @@ pub fn KeyVaultView() -> impl IntoView {
                         empty_message=if loaded.get() {
                             "No secrets in this vault.".to_string()
                         } else {
-                            "Enter a vault name and choose List secrets.".to_string()
+                            "Enter a vault name and choose List secrets, or click a vault in the list.".to_string()
                         }
                         row=move |item: KvSecretItemDto| {
                             let name = item.name.clone();
                             let click_name = name.clone();
                             let row_name = name.clone();
+                            let shown_name = name.clone();
+                            // This row's value is on screen, directly under it.
+                            let shown = Memo::new(move |_| {
+                                revealed.with(|r| r.as_ref().is_some_and(|v| v.name == shown_name))
+                            });
                             // Certificate-backed entries are vault certificate
                             // material, not writable secrets (F196): badge them
                             // so the list never reads as "more rotation targets".
@@ -234,7 +264,14 @@ pub fn KeyVaultView() -> impl IntoView {
                                         <Button
                                             appearance=Signal::derive(|| ButtonAppearance::Subtle)
                                             disabled=any_revealing
-                                            on_click=Box::new(move |_| reveal(click_name.clone()))
+                                            attr:aria-expanded=move || shown.get().to_string()
+                                            on_click=Box::new(move |_| {
+                                                if shown.get_untracked() {
+                                                    revealed.set(None);
+                                                } else {
+                                                    reveal(click_name.clone());
+                                                }
+                                            })
                                         >
                                             {move || {
                                                 if this_revealing.get() {
@@ -242,6 +279,8 @@ pub fn KeyVaultView() -> impl IntoView {
                                                         <Spinner />
                                                     }
                                                         .into_any()
+                                                } else if shown.get() {
+                                                    view! { "Hide" }.into_any()
                                                 } else {
                                                     view! { "Reveal" }.into_any()
                                                 }
@@ -249,36 +288,33 @@ pub fn KeyVaultView() -> impl IntoView {
                                         </Button>
                                     </td>
                                 </tr>
+                                // Under its own row: below the table, a long
+                                // list put the value off the screen.
+                                {move || {
+                                    revealed
+                                        .get()
+                                        .filter(|_| shown.get())
+                                        .map(|v| {
+                                            view! {
+                                                <tr class="data-table__detail">
+                                                    <td colspan="4">
+                                                        <Callout tone="ok">
+                                                            <CopyableId
+                                                                value=v.value
+                                                                label="secret value"
+                                                                full=true
+                                                            />
+                                                        </Callout>
+                                                    </td>
+                                                </tr>
+                                            }
+                                        })
+                                }}
                             }
                                 .into_any()
                         }
                     />
                 }
-            }}
-            {move || {
-                revealed
-                    .get()
-                    .map(|v| {
-                        // A revealed secret is something the operator came here to
-                        // USE: it needs a copy affordance (selecting a `<pre>` by
-                        // hand is error-prone with a trailing newline) and a way to
-                        // put it away again without leaving the page — the only
-                        // previous way to re-hide it was navigating away.
-                        view! {
-                            <Callout tone="ok">
-                                <div class="row-between">
-                                    <strong>{v.name}</strong>
-                                    <Button
-                                        appearance=Signal::derive(|| ButtonAppearance::Subtle)
-                                        on_click=Box::new(move |_| revealed.set(None))
-                                    >
-                                        "Hide"
-                                    </Button>
-                                </div>
-                                <CopyableId value=v.value label="secret value" full=true />
-                            </Callout>
-                        }
-                    })
             }}
             {move || error.get().map(|e| view! { <FormError>{e}</FormError> })}
         </main>

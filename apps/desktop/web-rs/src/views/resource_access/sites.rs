@@ -248,9 +248,9 @@ pub(super) fn SitesPanel() -> impl IntoView {
 
     view! {
         <span class="ui-text">
-            "Scans every enumerable site's application permissions; search by app to see its granted sites (Sites.Selected), or by site to see who can touch it."
+            "Lists the apps given access to individual SharePoint sites (the Sites.Selected permission). Filter by app to see its sites, or by site to see its apps."
         </span>
-        <div class="actions-row">
+        <div class="lookup-row">
             {move || {
                 if scanning.get() {
                     view! {

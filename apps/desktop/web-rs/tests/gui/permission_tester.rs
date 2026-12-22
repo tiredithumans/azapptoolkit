@@ -302,3 +302,41 @@ async fn a_seeded_app_id_is_shown_by_display_name() {
         "the selected appId is still shown"
     );
 }
+
+/// A verdict belongs to the identity and resource it was asked about. It names
+/// both, and changing either takes it down: it used to stay up under the next
+/// identity and read as that one's answer.
+#[wasm_bindgen_test]
+async fn changing_an_input_takes_the_old_verdict_down() {
+    const MAILBOX: &str = "input[placeholder='user@contoso.com']";
+    let verdict = || ts::query(".permission-tester__result").and_then(|e| e.text_content());
+    ts::reset();
+    ts::mock_ok("global_search", &fixtures::global_search_apps(&[]));
+    ts::mock_ok(
+        "test_mailbox_access",
+        &serde_json::json!({
+            "has_access": true,
+            "verdict": "org_wide",
+            "roles": [],
+            "detail": null,
+            "resource_label": "ceo@contoso.com",
+        }),
+    );
+    let m = ts::mount_view(|| view! { <PermissionTesterView /> });
+    ts::tick().await;
+
+    ts::click_button_labelled("Test access");
+    ts::wait_for(|| ts::body_contains("Choose an app or managed identity.")).await;
+
+    m.session.open_permission_tester_for(GUID.into());
+    ts::tick().await;
+    assert!(!ts::body_contains("Choose an app or managed identity."));
+    ts::set_input_value(MAILBOX, "ceo@contoso.com");
+    ts::tick().await;
+    ts::click_button_labelled("Test access");
+    ts::wait_for(|| verdict().is_some()).await;
+    assert!(verdict().is_some_and(|v| v.contains(GUID) && v.contains("ceo@contoso.com")));
+
+    ts::set_input_value(PICKER, "another app");
+    ts::wait_for(|| verdict().is_none()).await;
+}
