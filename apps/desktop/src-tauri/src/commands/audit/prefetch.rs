@@ -369,6 +369,60 @@ pub(crate) async fn prefetch_sp_index(
     }
 }
 
+/// How many live principals `sps` lacks. `rows` is the run's credential read:
+/// every service principal, whatever it holds, read straight from Graph.
+fn missing_from_index(sps: &[ServicePrincipal], rows: &[SpCredentialRow]) -> usize {
+    let indexed: HashSet<&str> = sps.iter().map(|sp| sp.id.as_str()).collect();
+    rows.iter()
+        .filter(|row| !indexed.contains(row.id.as_str()))
+        .count()
+}
+
+/// `sp_index`, read again once when the credential read lists a principal it
+/// lacks. The index can be an hour old, while roles and credentials are read
+/// live, so a service principal added since would hold a secret or an admin
+/// role and appear nowhere.
+///
+/// An app registered here counts too. Its row falls back to a per-app lookup,
+/// but that one can still answer "no service principal" from its own cache.
+///
+/// A principal the second read lacks as well leaves the run with the
+/// [`AuditCoverageGap::ServicePrincipalIndex`] gap, and so does a second read
+/// that fails. An index that already has it (failed, or stopped at its cap) is
+/// left alone: the run says so, and a capped one would miss rows every time.
+pub(crate) async fn refresh_outdated_sp_index(
+    state: &AppState,
+    client: &GraphClient,
+    tenant_id: &str,
+    (sp_index, gap): (Arc<Vec<ServicePrincipal>>, Option<AuditCoverageGap>),
+    rows: &[SpCredentialRow],
+) -> (Arc<Vec<ServicePrincipal>>, Option<AuditCoverageGap>) {
+    const GAP: AuditCoverageGap = AuditCoverageGap::ServicePrincipalIndex;
+    if gap.is_some() || missing_from_index(&sp_index, rows) == 0 {
+        return (sp_index, gap);
+    }
+    match crate::commands::applications::sp_index_reread(state, client, tenant_id).await {
+        Ok(fresh) => {
+            let missing = missing_from_index(&fresh, rows);
+            if missing > 0 {
+                tracing::warn!(
+                    missing,
+                    "audit: live service principals are missing from a fresh SP index"
+                );
+            }
+            let gap = (missing > 0 || sp_index_capped(fresh.len())).then_some(GAP);
+            (fresh, gap)
+        }
+        Err(err) => {
+            tracing::warn!(
+                code = err.ui_code(),
+                "audit: SP index is out of date and could not be read again"
+            );
+            (sp_index, Some(GAP))
+        }
+    }
+}
+
 /// What the run learned from the sign-in activity report: `(available,
 /// consent_required, appId -> last sign-in, gap)`.
 pub(crate) type SignInPrefetch = (

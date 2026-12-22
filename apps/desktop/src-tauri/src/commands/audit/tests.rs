@@ -8,8 +8,9 @@ use super::prefetch::{
     GraphUsage, UsagePrefetch, ca_pre_acquire_outcome, conditional_access_outcome,
     directory_roles_refused, graph_usage_from_tables, held_directory_roles,
     prefetch_admin_consent_grants, prefetch_directory_roles, prefetch_office365_role_grants,
-    prefetch_sp_credentials, risky_pre_acquire_outcome, risky_service_principals_outcome,
-    sign_in_activity_outcome, sign_in_pre_acquire_outcome,
+    prefetch_sp_credentials, prefetch_sp_index, refresh_outdated_sp_index,
+    risky_pre_acquire_outcome, risky_service_principals_outcome, sign_in_activity_outcome,
+    sign_in_pre_acquire_outcome,
 };
 use super::run::await_usage;
 use super::score::{
@@ -39,6 +40,7 @@ use crate::dto::audit::{
     AuditCoverageGap, AuditExportCoverage, DIRECTORY_ROLES_UNREAD, MAILBOX_SCOPING_UNRESOLVED,
     risky_principals_unmatched,
 };
+use crate::state::AppState;
 
 #[test]
 fn a_dead_session_stops_the_audit_but_one_bad_app_does_not() {
@@ -3299,6 +3301,236 @@ async fn an_incomplete_credential_read_is_a_gap() {
         assert_eq!(rows.len(), kept);
         assert_eq!(gap, Some(AuditCoverageGap::ServicePrincipalCredentials));
         assert!(!run_is_cacheable(false, false, &[gap.unwrap()]));
+    }
+}
+
+/// A tenant whose SP index was cached holding only `sp-old`, and whose live
+/// `/servicePrincipals` answers the audit's credential read with `live` and an
+/// index scan with `index`, which must be asked for `scans` times.
+async fn tenant_with_an_old_index(
+    live: serde_json::Value,
+    index: wiremock::ResponseTemplate,
+    scans: u64,
+) -> (wiremock::MockServer, AppState) {
+    use wiremock::matchers::{method, path, query_param, query_param_contains};
+    let (server, state) = crate::commands::test_support::mock_state("t1").await;
+    crate::commands::applications::sp_index_store(
+        &state.cache,
+        "t1",
+        vec![sp("sp-old", "old-app", Some("Application"))],
+    );
+    wiremock::Mock::given(method("GET"))
+        .and(path("/v1.0/servicePrincipals"))
+        .and(query_param(
+            "$select",
+            "id,appId,servicePrincipalType,passwordCredentials,keyCredentials",
+        ))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "value": live })),
+        )
+        .mount(&server)
+        .await;
+    wiremock::Mock::given(method("GET"))
+        .and(path("/v1.0/servicePrincipals"))
+        .and(query_param_contains("$select", "accountEnabled,"))
+        .respond_with(index)
+        .expect(scans)
+        .mount(&server)
+        .await;
+    (server, state)
+}
+
+/// A row of the credential read, holding `secrets`.
+fn live_row(id: &str, app_id: &str, secrets: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "id": id, "appId": app_id, "servicePrincipalType": "Application",
+        "passwordCredentials": secrets, "keyCredentials": []
+    })
+}
+
+/// The documented response of `servicePrincipal: addPassword`, its secret left
+/// out as every read of it does and its end date moved on.
+fn planted_secret() -> serde_json::Value {
+    serde_json::json!([{
+        "customKeyIdentifier": null,
+        "endDateTime": "2099-09-09T19:50:29.3086381Z",
+        "keyId": "f0b0b335-1d71-4883-8f98-567911bfdca6",
+        "startDateTime": "2019-09-09T19:50:29.3086381Z",
+        "secretText": null,
+        "hint": "[6g",
+        "displayName": "Password friendly name"
+    }])
+}
+
+fn index_page(rows: serde_json::Value) -> wiremock::ResponseTemplate {
+    wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": rows }))
+}
+
+/// Roles and credentials are read live, but service-principal rows come from an
+/// index that can be an hour old, so a vendor's app added since held a secret or
+/// Global Administrator and appeared nowhere. The live credential read names
+/// it, which brings one fresh index.
+#[tokio::test]
+async fn a_principal_added_since_the_index_was_cached_gets_a_row() {
+    use azapptoolkit_core::scoping::admin_unit::GLOBAL_ADMIN_ROLE_TEMPLATE_ID;
+    let (server, state) = tenant_with_an_old_index(
+        serde_json::json!([
+            live_row("sp-old", "old-app", serde_json::json!([])),
+            live_row("sp-secret", "secret-app", planted_secret()),
+            live_row("sp-admin", "admin-app", serde_json::json!([])),
+        ]),
+        index_page(serde_json::json!([
+            { "id": "sp-old", "appId": "old-app", "servicePrincipalType": "Application" },
+            { "id": "sp-secret", "appId": "secret-app", "servicePrincipalType": "Application" },
+            { "id": "sp-admin", "appId": "admin-app", "servicePrincipalType": "Application" },
+        ])),
+        1,
+    )
+    .await;
+    let client = state.graph_for("t1");
+    let read = prefetch_sp_index(&state, &client, "t1").await;
+    assert_eq!((read.0.len(), read.1), (1, None), "the old copy, no gap");
+    let (rows, gap) = prefetch_sp_credentials(&client).await;
+    assert_eq!(gap, None);
+    // Flagged since the index was cached, and a principal deleted since then.
+    let risky = flagged(vec![
+        risky_row("sp-secret", "secret-app", "atRisk", "high"),
+        risky_row("sp-deleted", "deleted-app", "atRisk", "high"),
+    ]);
+    assert_eq!(risky.unmatched(&read.0, std::iter::empty()), 2);
+
+    let (index, gap) = refresh_outdated_sp_index(&state, &client, "t1", read, &rows).await;
+    assert_eq!(gap, None);
+    // Only the one that really has no row is left in the count.
+    assert_eq!(risky.unmatched(&index, std::iter::empty()), 1);
+    let now = jiff::Timestamp::now();
+    let mut ctx = server_less_ctx();
+    ctx.direct_sp_credentials =
+        Arc::new(azapptoolkit_core::audit::direct_sp_credentials(&rows, now));
+    ctx.directory_roles = Some(Arc::new(HashMap::from([(
+        "sp-admin".to_string(),
+        vec![HeldDirectoryRole {
+            role_template_id: GLOBAL_ADMIN_ROLE_TEMPLATE_ID.to_string(),
+            admin_unit: None,
+        }],
+    )])));
+    let candidates = sp_audit_candidates(
+        &index,
+        &HashSet::new(),
+        &SpAdmission {
+            directory_roles: ctx.directory_roles.clone(),
+            direct_credentials: ctx.direct_sp_credentials.clone(),
+            ..Default::default()
+        },
+        now,
+    );
+    let findings: Vec<(String, bool, bool)> = candidates
+        .iter()
+        .map(|c| {
+            let item = score_sp_only(c, &ctx, &HashMap::new(), now);
+            let has = |line: &str| item.issues.iter().any(|i| i.starts_with(line));
+            (
+                item.app_id.clone(),
+                has(issue::DIRECT_SP_CREDENTIALS),
+                has(issue::PRIVILEGED_DIRECTORY_ROLES),
+            )
+        })
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            ("secret-app".to_string(), true, false),
+            ("admin-app".to_string(), false, true),
+        ]
+    );
+    // The fresh copy replaced the old one for every other reader, and knowing
+    // every live principal it is not read again.
+    let cached = crate::commands::applications::sp_index_hit(&state.cache, "t1");
+    assert_eq!(cached.expect("stored").len(), 3);
+    let again = refresh_outdated_sp_index(&state, &client, "t1", (index, None), &rows).await;
+    assert_eq!((again.0.len(), again.1), (3, None));
+    server.verify().await;
+}
+
+/// An app registered here is no exception. Its row asks Graph for a principal
+/// the index lacks, but that answer is cached too: audited an hour ago without
+/// one, the app still reads as having none.
+#[tokio::test]
+async fn a_principal_added_to_a_registered_app_is_not_hidden_by_a_cached_miss() {
+    use wiremock::matchers::{method, path, query_param};
+    let (server, state) = tenant_with_an_old_index(
+        serde_json::json!([
+            live_row("sp-old", "old-app", serde_json::json!([])),
+            live_row("sp-new", "app-1", planted_secret()),
+        ]),
+        index_page(serde_json::json!([
+            { "id": "sp-old", "appId": "old-app" }, { "id": "sp-new", "appId": "app-1" }
+        ])),
+        1,
+    )
+    .await;
+    wiremock::Mock::given(method("GET"))
+        .and(path("/v1.0/servicePrincipals"))
+        .and(query_param("$filter", "appId eq 'app-1'"))
+        .respond_with(index_page(serde_json::json!([])))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let client = state.graph_for("t1");
+    let miss = client.get_service_principal_by_app_id_lean("app-1").await;
+    assert!(miss.expect("answers").is_none(), "the cached miss");
+
+    let read = prefetch_sp_index(&state, &client, "t1").await;
+    let (rows, _) = prefetch_sp_credentials(&client).await;
+    let (index, gap) = refresh_outdated_sp_index(&state, &client, "t1", read, &rows).await;
+    assert_eq!(gap, None);
+    let mut ctx = score_ctx(client, state.cache.clone());
+    ctx.run_sps = RunSps::new(index);
+    ctx.direct_sp_credentials = Arc::new(azapptoolkit_core::audit::direct_sp_credentials(
+        &rows,
+        jiff::Timestamp::now(),
+    ));
+    let item = score_one(&ctx, &bare_app(), None).await.expect("scores");
+    assert!(
+        item.issues
+            .iter()
+            .any(|i| i.starts_with(issue::DIRECT_SP_CREDENTIALS)),
+        "{:?}",
+        item.issues
+    );
+    server.verify().await;
+}
+
+/// One more read, never two: a principal the fresh index lacks as well, or a
+/// second read that fails, is a gap. An index that was already incomplete is
+/// not read again, since a capped one would miss rows on every run.
+#[tokio::test]
+async fn a_principal_the_second_index_read_lacks_is_a_gap() {
+    const GAP: AuditCoverageGap = AuditCoverageGap::ServicePrincipalIndex;
+    let live = || {
+        serde_json::json!([
+            live_row("sp-old", "old-app", serde_json::json!([])),
+            live_row("sp-lost", "lost-app", planted_secret()),
+        ])
+    };
+    let old_only = || index_page(serde_json::json!([{ "id": "sp-old", "appId": "old-app" }]));
+    for (index, scans, before) in [
+        (old_only(), 1, None),
+        (wiremock::ResponseTemplate::new(403), 1, None),
+        (old_only(), 0, Some(GAP)),
+    ] {
+        let (server, state) = tenant_with_an_old_index(live(), index, scans).await;
+        let client = state.graph_for("t1");
+        let (sps, _) = prefetch_sp_index(&state, &client, "t1").await;
+        let (rows, _) = prefetch_sp_credentials(&client).await;
+        let (sps, gap) =
+            refresh_outdated_sp_index(&state, &client, "t1", (sps, before), &rows).await;
+        assert_eq!(gap, Some(GAP));
+        assert!(!run_is_cacheable(false, false, &[GAP]));
+        // What was read still counts.
+        assert_eq!(sps.len(), 1);
+        server.verify().await;
     }
 }
 

@@ -470,9 +470,10 @@ impl AuditCoverageGap {
             }
             AuditCoverageGap::ServicePrincipalIndex => {
                 "The tenant's service-principal list could not be read in full (the read \
-                 failed, or the tenant has more service principals than the list holds), so \
-                 some or all enterprise applications, managed identities and orphaned service \
-                 principals were not scored. App registrations were still covered."
+                 failed, the tenant has more service principals than the list holds, or one \
+                 added just now was not in it yet), so some or all enterprise applications, \
+                 managed identities and orphaned service principals were not scored. App \
+                 registrations were still covered."
             }
             AuditCoverageGap::EwsFullAccessGrants => {
                 "Office 365 Exchange Online permission grants could not be read, so an \

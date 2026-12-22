@@ -29,7 +29,7 @@ use super::prefetch::{
     prefetch_directory_roles, prefetch_graph_app_roles, prefetch_graph_usage,
     prefetch_legacy_access_policies, prefetch_office365_role_grants,
     prefetch_risky_service_principals, prefetch_sign_in_activity, prefetch_sp_credentials,
-    prefetch_sp_index,
+    prefetch_sp_index, refresh_outdated_sp_index,
 };
 use super::score::{
     SpAdmission, apply_grant_expiries_with, apply_graph_usage, combine_granted_roles,
@@ -252,7 +252,10 @@ pub async fn run_audit(
     // so instead of reading as a clean scan (see `AuditRunResult::degraded`).
     let (graph_roles_by_sp, graph_roles_gap) = graph_roles_by_sp;
     let (office365_grants, office365_gaps) = office365_grants;
-    let (sp_index, sp_index_gap) = sp_index;
+    // Before anything joins on the index: an out-of-date one hides a service
+    // principal added since it was cached.
+    let (sp_index, sp_index_gap) =
+        refresh_outdated_sp_index(&state, &client, &tenant_id, sp_index, &sp_credentials).await;
     // `mut` because a third kind of gap — per-principal scoring failures — can
     // only be known after the fan-out below has run.
     let mut degraded: Vec<AuditCoverageGap> = [
@@ -303,11 +306,12 @@ pub async fn run_audit(
         now,
     );
     let total = apps.len() + sp_candidates.len();
-    // Flagged principals no row can show. On the result rather than only in the
-    // log: the index can be an hour old, so one of them may be an app consented
-    // and flagged since. Not a coverage gap: a principal deleted while flagged
-    // would mark every run of that tenant incomplete. An incomplete index
-    // already is one (`ServicePrincipalIndex`).
+    // Flagged principals no row can show, counted against the index the rows
+    // come from: after the re-read above, so an app consented and flagged since
+    // the index was cached has its row and is not in the count. Not a coverage
+    // gap: a principal deleted while flagged would mark every run of that
+    // tenant incomplete. An incomplete index already is one
+    // (`ServicePrincipalIndex`).
     let unmatched_risky_principals =
         risky.unmatched(&sp_index, apps.iter().map(|a| a.app_id.as_str()));
     if unmatched_risky_principals > 0 {

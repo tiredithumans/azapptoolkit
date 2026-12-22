@@ -38,6 +38,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - Changing page no longer closes the New application wizard while it shows a new client secret.
 - If a new secret or certificate finishes after its view was closed, a message now says which one to remove.
 - Rotate into Key Vault now reports an old secret it could not remove even if you closed that app's details.
+- The security audit no longer misses a service principal that was added in the last hour.
 
 ### Security
 

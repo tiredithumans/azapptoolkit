@@ -745,8 +745,9 @@ principal.
   then the higher level (`hidden` or absent last).
 - **Rows that match nothing** are counted, never named (`AuditRunResult.unmatched_risky_principals`,
   from `RiskyPrincipals::unmatched`). With the whole index read, such a row is a principal deleted
-  since it was flagged, one created after the index was cached (up to an hour ago), or one whose
-  `id` is not the object id and that carries no `appId`. A `riskState` this build doesn't know adds
+  since it was flagged, or one whose `id` is not the object id and that carries no `appId`. One
+  created since the index was cached has a row: `refresh_outdated_sp_index` runs before the count
+  (pinned by `the_audit_uses_the_index_only_once_it_is_current`). A `riskState` this build doesn't know adds
   to the same count and is not flagged; the log tells the causes apart. It is **not** a coverage
   gap: a deleted principal can stay in the report, and a gap would mark every run of that tenant
   incomplete. A failed or capped index is its own gap. Like `mailbox_scoping_resolved`, the count
@@ -971,6 +972,13 @@ The audit run has **two phases**. Phase 1 scores every `/applications` entry
 foreign-tenant (OIDC/multi-tenant) enterprise apps, managed identities, orphaned SPs — via
 `score_service_principal`, from their *granted* state instead of a manifest.
 
+- **The index is read again once when it is out of date** (`refresh_outdated_sp_index`). It can be an
+  hour old, while grants, roles and credentials are read live, so a service principal added since
+  could be a Global Administrator and have no row. The credential read lists every live principal; an
+  id the index lacks brings one fresh scan (`sp_index_reread`), and an id that scan lacks too, or a
+  scan that fails, is the `ServicePrincipalIndex` gap. An app registered here counts as well: its
+  per-app lookup caches "no service principal" for the same hour. This runs before anything joins on
+  the index.
 - **Candidates** (`sp_audit_candidates`, pure + unit-tested): shared `{tenant}|sp_index` rows whose
   `appId` joins to no scanned application AND that hold ≥1 application grant in the run's
   combined matrix (`combine_granted_roles`: the Microsoft Graph `appRoleAssignedTo` read plus one

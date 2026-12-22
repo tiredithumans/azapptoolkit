@@ -1055,6 +1055,55 @@ mod handler_tests {
         assert!(app_name_index_hit(&state.cache, TENANT).is_some());
     }
 
+    /// Answers an index scan after sweeping the index, as if a service
+    /// principal were changed while the scan was in flight.
+    struct SpWriteMidScan(std::sync::Arc<Cache>);
+
+    impl wiremock::Respond for SpWriteMidScan {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            self.0.invalidate(CacheKind::Lists, &sp_index_key(TENANT));
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "value": [{ "id": "sp-1", "appId": "app-1" }]
+            }))
+        }
+    }
+
+    /// A forced re-read replaces the cached index, waits for a scan already in
+    /// flight, and like any scan is not stored over a write that landed
+    /// meanwhile.
+    #[tokio::test]
+    async fn a_forced_index_reread_replaces_the_copy_only_if_current() {
+        let (server, state) = mock_state(TENANT).await;
+        let client = state.graph_for(TENANT);
+        sp_index_store(&state.cache, TENANT, Vec::new());
+        mount_sp_index(&server, 1).await;
+        let gate = state.single_flight(&sp_index_key(TENANT));
+        let held = gate.lock().await;
+        let reread = sp_index_reread(&state, &client, TENANT);
+        tokio::pin!(reread);
+        let early = tokio::time::timeout(std::time::Duration::from_millis(50), &mut reread).await;
+        assert!(early.is_err(), "scanned beside the reader holding the gate");
+        drop(held);
+        assert_eq!(reread.await.expect("reads").len(), 1);
+        assert_eq!(sp_index_hit(&state.cache, TENANT).expect("kept").len(), 1);
+        server.verify().await;
+
+        let (server, state) = mock_state(TENANT).await;
+        let client = state.graph_for(TENANT);
+        sp_index_store(&state.cache, TENANT, Vec::new());
+        Mock::given(method("GET"))
+            .and(path("/v1.0/servicePrincipals"))
+            .respond_with(SpWriteMidScan(state.cache.clone()))
+            .mount(&server)
+            .await;
+        let read = sp_index_reread(&state, &client, TENANT).await;
+        assert_eq!(read.expect("the caller gets its rows").len(), 1);
+        assert!(
+            sp_index_hit(&state.cache, TENANT).is_none(),
+            "re-pinned a pre-write snapshot"
+        );
+    }
+
     /// The roll-up is pinned like the other tenant-wide list caches: per-app
     /// churn in its bucket cannot evict it. Mirrors
     /// `per_app_churn_cannot_evict_the_index` in `cache.rs`.
