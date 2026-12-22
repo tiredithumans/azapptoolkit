@@ -211,7 +211,7 @@ pub fn ScopeMailboxButton(
                 on_close=Callback::new(move |()| open.set(false))
             >
                 <span class="ui-text">
-                    "Confine these permissions to members of specific mail-enabled groups via Exchange RBAC for Applications. The app keeps access only to those mailboxes; its org-wide grant is removed once the scoped roles are in place. You must be an Exchange administrator."
+                    "Confine these permissions to members of specific mail-enabled groups via Exchange RBAC for Applications. With these permissions the app then reaches only those mailboxes; their org-wide grants are removed once the scoped roles are in place. If the app holds another mail permission that Exchange can scope, that one stays organization-wide and the result names it. You must be an Exchange administrator."
                 </span>
                 <p class="muted">{action.detail.clone()}</p>
                 <MailboxGroupsField value=groups_text />
