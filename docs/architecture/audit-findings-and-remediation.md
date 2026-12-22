@@ -693,6 +693,16 @@ puts one.
   a scan that stopped at the cap (its rows still count), or a row without one of its two
   collections. Both are `Nullable="false"` in the v1.0 metadata, so a principal without credentials
   answers `[]`; a missing or null one was not read and is never "none".
+- **AI agent principals are the exception** (`AGENT_TYPES`). The
+  [list](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-list) returns them, and
+  properties that don't apply to one "return `null` or default values"
+  ([agentIdentityBlueprintPrincipal](https://learn.microsoft.com/en-us/graph/api/resources/agentidentityblueprintprincipal),
+  whose table lists neither collection), so one agent would leave every run of its tenant incomplete
+  and uncached. They are known by `@odata.type`, never by `servicePrincipalType`: a blueprint
+  principal's is `Application`. Graph sends the annotation because the client asks for no `metadata`
+  level, and at the default `minimal` it is
+  [required on a derived type](https://docs.oasis-open.org/odata/odata-json-format/v4.01/odata-json-format-v4.01.html#sec_ControlInformationtypeodatatype).
+  Without it the row is a gap, as before. Credentials an agent does come with are judged.
 - **The row types hold no key material:** `key`, `hint` and `secretText` have no field to land in.
 - **Not findings** (`audit::sp_credentials`): a managed identity's credentials (Azure rotates them),
   expired ones (the shared whole-day rule), `Encrypt` keys

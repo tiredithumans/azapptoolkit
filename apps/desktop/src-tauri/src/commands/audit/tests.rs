@@ -3304,6 +3304,30 @@ async fn an_incomplete_credential_read_is_a_gap() {
     }
 }
 
+/// The list returns AI agent principals too, and those come without the two
+/// collections. One of them must not cost every run of its tenant the cache.
+#[tokio::test]
+async fn an_agent_principal_leaves_the_credential_read_complete() {
+    use wiremock::matchers::{method, path};
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(method("GET"))
+        .and(path("/v1.0/servicePrincipals"))
+        .respond_with(index_page(serde_json::json!([
+            { "id": "sp-app", "servicePrincipalType": "Application",
+              "passwordCredentials": [], "keyCredentials": [] },
+            { "@odata.type": "#microsoft.graph.agentIdentityBlueprintPrincipal",
+              "id": "sp-blueprint", "servicePrincipalType": "Application",
+              "passwordCredentials": null, "keyCredentials": null },
+            { "@odata.type": "#microsoft.graph.agentIdentity",
+              "id": "sp-agent", "servicePrincipalType": "ServiceIdentity" }
+        ])))
+        .mount(&server)
+        .await;
+    let client = crate::commands::test_support::mock_graph(&server);
+    let (rows, gap) = prefetch_sp_credentials(&client).await;
+    assert_eq!((rows.len(), gap), (3, None));
+}
+
 /// A tenant whose SP index was cached holding only `sp-old`, and whose live
 /// `/servicePrincipals` answers the audit's credential read with `live` and an
 /// index scan with `index`, which must be asked for `scans` times.

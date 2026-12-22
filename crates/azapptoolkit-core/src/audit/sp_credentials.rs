@@ -18,6 +18,16 @@ use super::credentials::is_expired;
 use super::permissions::PTS_DIRECT_SP_CREDENTIAL;
 use super::types::{AuditItem, AuditPrincipalKind, RiskLevel, issue};
 
+/// The AI agent principals, which the service principal list returns too.
+/// Microsoft says properties that don't apply to one "return `null` or default
+/// values", and lists neither credential collection for either
+/// ([agentIdentityBlueprintPrincipal](https://learn.microsoft.com/graph/api/resources/agentidentityblueprintprincipal),
+/// [agentIdentity](https://learn.microsoft.com/graph/api/resources/agentidentity)).
+const AGENT_TYPES: [&str; 2] = [
+    "#microsoft.graph.agentIdentity",
+    "#microsoft.graph.agentIdentityBlueprintPrincipal",
+];
+
 /// One `/servicePrincipals` row of the audit's credential read. Property names
 /// are those of `servicePrincipal`, `keyCredential` and `passwordCredential` in
 /// <https://graph.microsoft.com/v1.0/$metadata>.
@@ -25,11 +35,17 @@ use super::types::{AuditItem, AuditPrincipalKind, RiskLevel, issue};
 #[serde(rename_all = "camelCase")]
 pub struct SpCredentialRow {
     pub id: String,
+    /// Sent for a type derived from `servicePrincipal`, `$select` or not. It is
+    /// the only thing that tells a blueprint principal apart: its
+    /// `servicePrincipalType` is `Application`.
+    #[serde(default, rename = "@odata.type")]
+    pub odata_type: Option<String>,
     #[serde(default)]
     pub service_principal_type: Option<String>,
-    /// `None` = Graph didn't send it, which is unknown and never "none": both
-    /// collections are `Nullable="false"`, so a principal without credentials
-    /// answers `[]`.
+    /// `None` = Graph didn't send it, which is unknown and never "none", except
+    /// on an agent principal (`AGENT_TYPES`): both collections are
+    /// `Nullable="false"`, so any other principal without credentials answers
+    /// `[]`.
     #[serde(default)]
     pub password_credentials: Option<Vec<SpCredential>>,
     /// As above.
@@ -38,10 +54,16 @@ pub struct SpCredentialRow {
 }
 
 impl SpCredentialRow {
-    /// Whether both collections came back, so that finding nothing on this row
-    /// means it holds nothing.
+    /// Whether finding nothing on this row means it holds nothing: both
+    /// collections came back, or it is an agent principal, which has none to
+    /// send. Credentials an agent principal does come with are judged like any
+    /// other's.
     pub fn is_complete(&self) -> bool {
-        self.password_credentials.is_some() && self.key_credentials.is_some()
+        let agent = self
+            .odata_type
+            .as_deref()
+            .is_some_and(|t| AGENT_TYPES.contains(&t));
+        agent || (self.password_credentials.is_some() && self.key_credentials.is_some())
     }
 }
 
@@ -506,6 +528,35 @@ mod tests {
         let clean = row(json!({ "id": "sp-2", "passwordCredentials": [] }));
         let map = direct_sp_credentials(&[sp(json!("Application")), clean], now());
         assert_eq!(map.keys().collect::<Vec<_>>(), ["sp-1"]);
+    }
+
+    /// An agent principal has no credentials to send, so one must not leave
+    /// every run of its tenant incomplete. Known by `@odata.type` alone, and a
+    /// credential it does come with is a finding.
+    #[test]
+    fn an_agent_principal_without_the_collections_is_complete() {
+        let agent = |odata_type: Value, sp_type: &str| {
+            json!({
+                "@odata.type": odata_type, "id": "sp-1", "servicePrincipalType": sp_type,
+                "passwordCredentials": null, "keyCredentials": null
+            })
+        };
+        let blueprint = json!("#microsoft.graph.agentIdentityBlueprintPrincipal");
+        let identity = json!("#microsoft.graph.agentIdentity");
+        assert!(row(agent(blueprint.clone(), "Application")).is_complete());
+        assert!(row(agent(identity, "ServiceIdentity")).is_complete());
+        for (odata_type, sp_type) in [
+            (Value::Null, "Application"),
+            (Value::Null, "ServiceIdentity"),
+            (json!("#microsoft.graph.servicePrincipal"), "Application"),
+            (json!("#microsoft.graph.somethingNew"), "Application"),
+        ] {
+            let body = agent(odata_type, sp_type);
+            assert!(!row(body.clone()).is_complete(), "{body}");
+        }
+        let mut holder = agent(blueprint, "Application");
+        holder["passwordCredentials"] = json!([documented_password()]);
+        assert_eq!(described(holder).len(), 1);
     }
 
     /// `[]` is a principal without credentials. A collection Graph left out, or

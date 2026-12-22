@@ -985,8 +985,9 @@ pub(crate) async fn prefetch_app_management_policy(
 /// gap, a refusal included: the sign-in scope covers this read, so there is no
 /// consent or license that could make it merely unavailable. A truncated read
 /// is the same gap and keeps the rows it found, and so is a row Graph sent
-/// without one of its two collections: unread is not "none". Only the code is
-/// logged; the rows carry no key material to begin with.
+/// without one of its two collections, unless it is an AI agent principal,
+/// which has none (`SpCredentialRow::is_complete`): unread is not "none". Only
+/// the code is logged; the rows carry no key material to begin with.
 pub(crate) async fn prefetch_sp_credentials(
     client: &GraphClient,
 ) -> (Vec<SpCredentialRow>, Option<AuditCoverageGap>) {
