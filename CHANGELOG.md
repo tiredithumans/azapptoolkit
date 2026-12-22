@@ -10,6 +10,7 @@ After 0.34.1, each change is one line written for the person using the app.
 
 - Revoke expired grants keeps a mailbox permission in API permissions while Exchange still gives the app access.
 - A network lock or Conditional Access policy whose filter may cover the app now shows as may apply, not missing.
+- A network lock is no longer reported as on when its policy also has a filter that may narrow it to other apps.
 
 ## [0.39.0] - 2026-12-21
 

@@ -425,9 +425,10 @@ nothing it reports is a scope.
   `NetworkLock` via `conditional_access::network_lock_for`: an enabled policy whose client axis
   names the service principal (or every workload identity, `ServicePrincipalsInMyTenant`
   included), whose resource axis covers the **grant's** resource (exclude wins; `Office365` / an
-  application filter only "may"; an attribute filter in any mode but `include`, on either axis,
-  may exempt the app or resource, so it caps even an explicit or `All` match at "may", and one in any
-  mode but `exclude` beside a list of others may add it, so that is a "may" too), that
+  application filter only "may"; an attribute filter in any mode, on either axis, may exempt the app
+  or resource (Microsoft doesn't document how an `include` filter combines with a list), so it caps
+  even an explicit or `All` match at "may", and one in any mode but `exclude` beside a list of others
+  may add it, so that is a "may" too), that
   includes every location (`All`, trusted ones excluded) with a `block` control and no
   `servicePrincipalRiskLevels` gate — a block on a deny-list of places or on `AllTrusted` is not a
   lock. Report-only and may-apply policies get their own verdicts. `NotPossible` covers what

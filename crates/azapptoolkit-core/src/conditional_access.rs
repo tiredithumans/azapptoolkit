@@ -144,13 +144,12 @@ fn is_definite(resource_code: &str) -> bool {
     matches!(resource_code, "all" | "appId")
 }
 
-/// Whether an axis' attribute filter may take an explicit match back out. An
-/// `include` filter is read as only adding to the include list (Microsoft
-/// doesn't document how the two combine), so it never weakens one. Any other
-/// mode (`exclude`, one this build doesn't know, none at all) may, and the rule
-/// can't be evaluated here.
+/// Whether an axis' attribute filter may take an explicit match back out. Any
+/// filter may, whatever its mode: the rule can't be evaluated here, and
+/// Microsoft doesn't document whether an `include` filter adds to the include
+/// list beside it or narrows it.
 fn filter_may_exempt(filter: Option<&CaApplicationFilter>) -> bool {
-    filter.is_some_and(|f| f.mode.as_deref() != Some("include"))
+    filter.is_some()
 }
 
 /// Whether an axis' attribute filter may bring in something its include list
@@ -362,7 +361,7 @@ fn lock_client_cover(conditions: &CaConditions, sp_object_id: &str) -> Cover {
 /// The policy's resource axis against the grant's resource — NOT the app's
 /// own appId, which is what [`applies`] asks (the app as the thing called).
 /// Exclude wins; `Office365` and an application filter can't be expanded
-/// here, so they "may" cover, and an exclude-mode filter "may" exempt.
+/// here, so they "may" cover, and a filter "may" exempt.
 fn lock_resource_cover(conditions: &CaConditions, resource_app_id: &str) -> Cover {
     let Some(apps) = &conditions.applications else {
         return Cover::No;
@@ -881,14 +880,14 @@ mod tests {
         }
     }
 
-    /// Every definite code, against both axes' filters in every mode. A filter
-    /// that isn't plainly `include` may leave this app out; on the client codes
+    /// Every definite code, against both axes' filters in every mode. Any
+    /// filter may leave this app out; on the client codes
     /// the app filter is about the other resources and changes nothing.
     #[test]
     fn a_definite_match_a_filter_may_undo_says_so() {
         let modes = [
             (None, false),
-            (Some(Some("include")), false),
+            (Some(Some("include")), true),
             (Some(Some("exclude")), true),
             (Some(Some("unknownFutureValue")), true),
             (Some(None), true),
@@ -1250,13 +1249,11 @@ mod tests {
             }
         }
 
-        /// What an attribute filter does to a match, on both axes: an
-        /// exclude-mode filter may exempt this app or resource whatever the
-        /// include list says, so the lock is never `Enforced` beside one; an
-        /// unknown or missing mode counts the same. An include-mode filter
-        /// beside an explicit match only adds others, so the lock stands. On a
-        /// policy that names others, any filter but an exclude-mode one may
-        /// add this app or resource, so that never reads as "no lock".
+        /// What an attribute filter does to a match, on both axes: in any mode
+        /// it may leave this app or resource out whatever the include list
+        /// says, so the lock is never `Enforced` beside one. On a policy that
+        /// names others, any filter but an exclude-mode one may add this app or
+        /// resource, so that never reads as "no lock".
         #[test]
         fn a_filter_that_may_exempt_is_never_an_enforced_lock() {
             /// (include list, exclude list, the lock it reads as)
@@ -1266,22 +1263,7 @@ mod tests {
                 NetworkLock,
             );
             const TENANT_SPS: &str = "ServicePrincipalsInMyTenant";
-            // (filter mode, whether a certain match stays certain)
-            let modes = [
-                (Some("include"), true),
-                (Some("exclude"), false),
-                (Some("somethingNew"), false),
-                (None, false),
-            ];
-            let enforced = NetworkLock::Enforced {
-                policy_ids: vec!["p1".into()],
-            };
-            for (mode, stays_certain) in modes {
-                let certain = if stays_certain {
-                    enforced.clone()
-                } else {
-                    NetworkLock::MayApply
-                };
+            for mode in [Some("include"), Some("exclude"), Some("somethingNew"), None] {
                 let names_others = if mode == Some("exclude") {
                     NetworkLock::None
                 } else {
@@ -1289,9 +1271,9 @@ mod tests {
                 };
                 // Client axis.
                 let on_client: [Case; 7] = [
-                    (&[SP], &[], certain.clone()),
-                    (&["All"], &[], certain.clone()),
-                    (&[TENANT_SPS], &[], certain.clone()),
+                    (&[SP], &[], NetworkLock::MayApply),
+                    (&["All"], &[], NetworkLock::MayApply),
+                    (&[TENANT_SPS], &[], NetworkLock::MayApply),
                     (&[], &[], NetworkLock::MayApply),
                     (&[OTHER_SP], &[], names_others.clone()),
                     (&[OTHER_SP], &[SP], NetworkLock::None),
@@ -1310,8 +1292,8 @@ mod tests {
                 }
                 // Resource axis.
                 let on_resource: [Case; 7] = [
-                    (&["All"], &[], certain.clone()),
-                    (&[G], &[], certain.clone()),
+                    (&["All"], &[], NetworkLock::MayApply),
+                    (&[G], &[], NetworkLock::MayApply),
                     (&["Office365"], &[], NetworkLock::MayApply),
                     (&[], &[], NetworkLock::MayApply),
                     (&[OTHER], &[], names_others.clone()),
