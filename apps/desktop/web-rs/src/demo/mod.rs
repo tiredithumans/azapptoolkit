@@ -551,19 +551,33 @@ fn held_grants_for(
     variants.into_iter().nth(pick).unwrap_or_default()
 }
 
-/// The directory roles a principal holds: the one the audit run names on
+/// The directory roles a principal holds: the two the audit run names on
 /// "Fourth Coffee Connector", none for anyone else.
 fn directory_roles_of(sp_object_id: &str) -> Vec<DirectoryRoleDto> {
     if sp_object_id != obj_id("Fourth Coffee Connector") {
         return Vec::new();
     }
-    vec![DirectoryRoleDto {
-        assignment_id: f::guid("Fourth Coffee Connector:role"),
-        role_template_id: "fe930be7-5e62-47db-91af-98c3a49a38b1".to_string(),
-        role_name: "User Administrator".to_string(),
-        scope: DirectoryRoleScopeDto::Tenant,
-    }]
+    vec![
+        DirectoryRoleDto {
+            assignment_id: f::guid("Fourth Coffee Connector:role"),
+            role_template_id: "fe930be7-5e62-47db-91af-98c3a49a38b1".to_string(),
+            role_name: "User Administrator".to_string(),
+            scope: DirectoryRoleScopeDto::Tenant,
+        },
+        DirectoryRoleDto {
+            assignment_id: f::guid("Fourth Coffee Connector:unit-role"),
+            role_template_id: "729827e3-9c14-49f7-bb1b-9608f156bbb8".to_string(),
+            role_name: "Helpdesk Administrator".to_string(),
+            scope: DirectoryRoleScopeDto::AdminUnit {
+                id: FINANCE_UNIT_ID.to_string(),
+                name: "Finance".to_string(),
+            },
+        },
+    ]
 }
+
+/// The demo's "Finance" admin unit.
+const FINANCE_UNIT_ID: &str = "6c3e1f0a-1b2c-4d3e-8f4a-5b6c7d8e9f01";
 
 /// The credential-expiry board, derived from the catalog exactly as the
 /// backend's `commands::credentials::credential_rows` derives it from the
@@ -1159,13 +1173,12 @@ fn register_fixtures() {
         &f::conditional_access_policies(),
     );
     mock_ok("get_network_lock", &f::network_lock_status_none());
-    // Two admin units to pick from (one by rule); no app holds a directory
-    // role in the demo.
+    // Two admin units to pick from (one by rule).
     mock_ok(
         "list_admin_units",
         &vec![
             azapptoolkit_dto::admin_units::AdminUnitDto {
-                id: "6c3e1f0a-1b2c-4d3e-8f4a-5b6c7d8e9f01".to_string(),
+                id: FINANCE_UNIT_ID.to_string(),
                 display_name: "Finance".to_string(),
                 dynamic: true,
                 membership_rule: Some("(user.department -eq \"Finance\")".to_string()),
@@ -1182,7 +1195,7 @@ fn register_fixtures() {
             },
         ],
     );
-    // The one demo principal the audit says holds an admin role.
+    // The one demo principal the audit says holds admin roles.
     mock_each("list_directory_roles", |args| {
         directory_roles_of(arg(args, "spObjectId"))
     });
@@ -1753,23 +1766,36 @@ mod tests {
     /// The admin role a finding names is the one the Permissions tab lists.
     #[test]
     fn admin_role_findings_match_the_directory_roles_tab() {
-        let marker = azapptoolkit_core::audit::issue::PRIVILEGED_DIRECTORY_ROLES;
+        use azapptoolkit_core::audit::issue;
         let mut seen = 0;
         for item in audit_run(&catalog()).items {
-            let named = item.issues.iter().find_map(|i| i.strip_prefix(marker));
-            let held: Vec<String> = directory_roles_of(&item.object_id)
+            let (limited, tenant): (Vec<_>, Vec<_>) = directory_roles_of(&item.object_id)
                 .into_iter()
-                .map(|r| r.role_name)
-                .collect();
-            assert_eq!(
-                named.map(str::trim).unwrap_or_default(),
-                held.join(", "),
-                "{}",
-                item.application_name
-            );
-            seen += usize::from(named.is_some());
+                .partition(|r| matches!(r.scope, DirectoryRoleScopeDto::AdminUnit { .. }));
+            for (marker, held) in [
+                (issue::PRIVILEGED_DIRECTORY_ROLES, tenant),
+                (issue::UNIT_LIMITED_ADMIN_ROLES, limited),
+            ] {
+                let named = item.issues.iter().find_map(|i| i.strip_prefix(marker));
+                let held: Vec<String> = held
+                    .into_iter()
+                    .map(|r| match r.scope {
+                        DirectoryRoleScopeDto::AdminUnit { name, .. } => {
+                            format!("{} ({name})", r.role_name)
+                        }
+                        _ => r.role_name,
+                    })
+                    .collect();
+                assert_eq!(
+                    named.map(str::trim).unwrap_or_default(),
+                    held.join(", "),
+                    "{}",
+                    item.application_name
+                );
+                seen += usize::from(named.is_some());
+            }
         }
-        assert_eq!(seen, 1);
+        assert_eq!(seen, 2);
     }
 
     /// The audit covers the whole catalog, so "All apps" and the list agree.

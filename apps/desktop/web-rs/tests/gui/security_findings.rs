@@ -459,6 +459,60 @@ async fn a_tenant_wide_admin_role_is_an_advisory_finding() {
     );
 }
 
+/// Rule 29: an admin role held over an admin unit is an actionable finding, as
+/// advice with no Fix, and its text never calls the app safe.
+#[wasm_bindgen_test]
+async fn an_admin_role_over_a_unit_is_an_advisory_finding() {
+    ts::reset();
+    let mut run = cached_run();
+    let mut helpdesk = fixtures::audit_item(
+        "Unit Helpdesk Bot",
+        RiskLevel::Low,
+        &[format!(
+            "{} Helpdesk Administrator (Finance)",
+            issue::UNIT_LIMITED_ADMIN_ROLES
+        )],
+    );
+    helpdesk.principal_kind = AuditPrincipalKind::ServicePrincipal;
+    run.items = vec![helpdesk];
+    run.total_apps = run.items.len();
+    ts::mock_ok("get_cached_audit", &run);
+    let m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("Admin roles limited to an admin unit")).await;
+    // A finding to act on, so the pane can't say there is none.
+    assert!(!ts::body_contains("nothing to fix right now"));
+    m.session
+        .tenant_ui
+        .audit_expanded_group
+        .set(Some("unit_limited_admin_roles".to_string()));
+    ts::wait_for(|| ts::body_contains("Helpdesk Administrator (Finance)")).await;
+    let group = ts::query(".finding-group__body")
+        .and_then(|el| el.text_content())
+        .unwrap_or_default();
+    assert!(group.contains("Unit Helpdesk Bot"), "{group}");
+    assert!(!group.contains("Fix"), "advice only: {group}");
+    for text in [
+        "the audit doesn't check who they are",
+        "Not checked: roles an app gets through a group, and roles it can activate only when \
+         needed.",
+    ] {
+        assert!(group.contains(text), "{text}: {group}");
+    }
+    let lower = group.to_lowercase();
+    for word in ["safe", "confined", "scoped"] {
+        assert!(!lower.contains(word), "{word}: {group}");
+    }
+    click_row_open("Unit Helpdesk Bot");
+    assert_eq!(
+        m.session
+            .tenant_ui
+            .pending_enterprise_tab
+            .get_untracked()
+            .as_deref(),
+        Some("permissions")
+    );
+}
+
 /// Rule 28: a credential on the service principal is named on its row, with
 /// advice and no Fix, for an app registered here and for a vendor's.
 #[wasm_bindgen_test]

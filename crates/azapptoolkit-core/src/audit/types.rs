@@ -284,8 +284,8 @@ impl ResourcePermission {
     }
 }
 
-/// One directory role a principal holds (Rules 26 and 27): its template id, and the
-/// admin unit it is limited to — `(id, name)`, or `None` for tenant scope.
+/// One directory role a principal holds (Rules 26, 27 and 29): its template id, and
+/// the admin unit it is limited to — `(id, name)`, or `None` for tenant scope.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HeldDirectoryRole {
     pub role_template_id: String,
@@ -813,6 +813,11 @@ pub mod issue {
     /// whole tenant (`audit::PRIVILEGED_DIRECTORY_ROLES`). No remediation:
     /// removing a role is admin-judged.
     pub const PRIVILEGED_DIRECTORY_ROLES: &str = "Tenant-wide admin roles:";
+    /// Rule 29 (net-new): privileged Microsoft Entra roles held over
+    /// administrative units only, less those Rule 26's healthy note names. No
+    /// remediation: removing a role is admin-judged. Never a healthy note: the
+    /// audit doesn't read who is in the unit.
+    pub const UNIT_LIMITED_ADMIN_ROLES: &str = "Admin roles limited to an admin unit:";
     /// Rule 28 (net-new): active credentials added to the service principal
     /// itself (`audit::direct_sp_credentials`). No remediation: whether
     /// something still signs in with one is the admin's call.

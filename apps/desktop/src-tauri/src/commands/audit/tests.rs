@@ -3110,7 +3110,7 @@ async fn a_global_administrator_with_no_grant_is_admitted_and_critical() {
             "admin-app",
             Some("Application"),
         ),
-        // Its role reaches one admin unit only: Rule 26's, no way in here.
+        // Its role reaches one admin unit only: listed too, never Critical.
         sp(
             "6f87972e-2e7e-4b49-9980-eb3888bdcfe1",
             "unit-app",
@@ -3125,10 +3125,20 @@ async fn a_global_administrator_with_no_grant_is_admitted_and_critical() {
     };
     let candidates = sp_audit_candidates(&index, &HashSet::new(), &admission, now);
     let ids: Vec<&str> = candidates.iter().map(|s| s.app_id.as_str()).collect();
-    assert_eq!(ids, ["admin-app"]);
+    assert_eq!(ids, ["admin-app", "unit-app"]);
 
     let mut ctx = server_less_ctx();
     ctx.directory_roles = roles;
+    // The healthy line names it, so the row is not an empty one.
+    let limited = score_sp_only(&candidates[1], &ctx, &HashMap::new(), now);
+    assert_eq!(limited.risk_level, RiskLevel::Low);
+    assert_eq!(
+        limited.issues,
+        [format!(
+            "{} User Administrator (5d107bba-d8e2-4e13-b6ae-884be90e5d1a)",
+            issue::SCOPED_DIRECTORY_WRITE
+        )]
+    );
     let item = score_sp_only(&candidates[0], &ctx, &HashMap::new(), now);
     assert_eq!(item.risk_level, RiskLevel::Critical);
     assert_eq!(
@@ -3140,6 +3150,55 @@ async fn a_global_administrator_with_no_grant_is_admitted_and_critical() {
     );
     // Unreadable roles admit nobody and claim nothing.
     assert!(sp_audit_candidates(&index, &HashSet::new(), &SpAdmission::default(), now).is_empty());
+}
+
+/// Rule 29: a service principal whose only reach is an admin role over a unit
+/// had no row at all. It gets one that names the role, whichever privileged
+/// role it is; a role outside the table still admits nobody.
+#[test]
+fn an_admin_role_over_a_unit_admits_a_principal_with_no_grant() {
+    use azapptoolkit_core::audit::PRIVILEGED_DIRECTORY_ROLES;
+    let over_unit = |template_id: &str| {
+        vec![HeldDirectoryRole {
+            role_template_id: template_id.to_string(),
+            admin_unit: Some(("au-1".into(), "Finance".into())),
+        }]
+    };
+    let mut held = HashMap::new();
+    let mut index = Vec::new();
+    for role in PRIVILEGED_DIRECTORY_ROLES {
+        // The join is by lower-cased object id.
+        held.insert(role.template_id.to_string(), over_unit(role.template_id));
+        index.push(sp(&role.template_id.to_uppercase(), role.name, None));
+    }
+    // Directory Readers.
+    held.insert(
+        "sp-reader".into(),
+        over_unit("88d8e3e3-8f55-4a1e-953a-9b9898b8876b"),
+    );
+    index.push(sp("sp-reader", "reader-app", None));
+
+    let now = jiff::Timestamp::now();
+    let mut ctx = server_less_ctx();
+    ctx.directory_roles = Some(Arc::new(held));
+    let admission = SpAdmission {
+        directory_roles: ctx.directory_roles.clone(),
+        ..Default::default()
+    };
+    let candidates = sp_audit_candidates(&index, &HashSet::new(), &admission, now);
+    let ids: Vec<&str> = candidates.iter().map(|c| c.app_id.as_str()).collect();
+    let all: Vec<&str> = PRIVILEGED_DIRECTORY_ROLES.iter().map(|r| r.name).collect();
+    assert_eq!(ids, all);
+    for c in &candidates {
+        let item = score_sp_only(c, &ctx, &HashMap::new(), now);
+        assert_eq!(item.issues.len(), 1, "{:?}", item.issues);
+        assert!(
+            item.issues[0].contains(&format!("{} (Finance)", c.app_id)),
+            "{:?}",
+            item.issues
+        );
+        assert!(item.risk_score > 0, "{}", c.app_id);
+    }
 }
 
 /// Rule 28: a secret on the service principal itself was invisible to the

@@ -748,6 +748,10 @@ pub fn audit_run_result() -> AuditRunResult {
         &[
             format!("{} Mail.Read", issue::ORG_WIDE_MAILBOX),
             format!("{} User Administrator", issue::PRIVILEGED_DIRECTORY_ROLES),
+            format!(
+                "{} Helpdesk Administrator (Finance)",
+                issue::UNIT_LIMITED_ADMIN_ROLES
+            ),
         ],
     );
     foreign_sp.principal_kind = AuditPrincipalKind::ServicePrincipal;

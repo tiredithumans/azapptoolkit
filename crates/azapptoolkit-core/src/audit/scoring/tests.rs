@@ -795,7 +795,10 @@ fn emitted_issue_markers_are_stable() {
             ResourcePermission::graph("CallRecords.Read.All"), // UNSCOPABLE_PRIVILEGED
         ],
         scope_values: vec!["Directory.AccessAsUser.All".into()], // HIGH_RISK_DELEGATED_PERMS
-        directory_roles: Some(vec![tenant_role(GLOBAL_ADMIN_ROLE_TEMPLATE_ID)]), // PRIVILEGED_DIRECTORY_ROLES
+        directory_roles: Some(vec![
+            tenant_role(GLOBAL_ADMIN_ROLE_TEMPLATE_ID), // PRIVILEGED_DIRECTORY_ROLES
+            unit_role(HELPDESK_ADMIN_ROLE, "Finance"),  // UNIT_LIMITED_ADMIN_ROLES
+        ]),
         ..Default::default()
     };
     let issues = score_application(&app, Some(true), &perms, now()).issues;
@@ -811,6 +814,7 @@ fn emitted_issue_markers_are_stable() {
         issue::REDUNDANT_APP_PERMS,
         issue::UNSCOPABLE_PRIVILEGED,
         issue::PRIVILEGED_DIRECTORY_ROLES,
+        issue::UNIT_LIMITED_ADMIN_ROLES,
     ] {
         assert!(
             emits(marker),
@@ -3337,7 +3341,8 @@ fn app_rows_get_rule_26_too() {
 }
 
 /// A permission that writes everyone, or lets the app give itself that write
-/// back, voids the limit: neither the healthy line nor its scoped weight.
+/// back, voids the limit: no healthy line. The role is still held over the unit,
+/// so Rule 29 names it, with the same weight.
 #[test]
 fn a_covering_graph_permission_voids_the_limit() {
     for covering in [
@@ -3357,7 +3362,12 @@ fn a_covering_graph_permission_voids_the_limit() {
             "{covering}: {:?}",
             item.issues
         );
-        assert_eq!(item.risk_score, unlimited.risk_score, "{covering}");
+        assert_eq!(
+            unit_line(&item).map(String::as_str),
+            Some("Admin roles limited to an admin unit: User Administrator (Finance)"),
+            "{covering}"
+        );
+        assert_eq!(item.risk_score, unlimited.risk_score + 3, "{covering}");
     }
     // The same value on another resource is no such permission.
     let mut perms = sp_perms(&["User.Read.All"]);
@@ -3410,6 +3420,154 @@ fn role_line(item: &AuditItem) -> Option<&String> {
     item.issues
         .iter()
         .find(|x| x.starts_with(issue::PRIVILEGED_DIRECTORY_ROLES))
+}
+
+// ---- Rule 29: privileged roles held over admin units only (net-new) --------
+
+const HELPDESK_ADMIN_ROLE: &str = "729827e3-9c14-49f7-bb1b-9608f156bbb8";
+const PRIVILEGED_AUTH_ADMIN_ROLE: &str = "7be44c8a-adaf-4e2a-84d6-ab2649e08a13";
+
+fn unit_line(item: &AuditItem) -> Option<&String> {
+    item.issues
+        .iter()
+        .find(|x| x.starts_with(issue::UNIT_LIMITED_ADMIN_ROLES))
+}
+
+/// The finding this rule exists for: every one of these but User and Cloud
+/// Device Administrator was named nowhere. Scored per role, once however many
+/// units, on both row kinds; advice only.
+#[test]
+fn a_role_over_units_is_named_with_them_and_scored_once() {
+    let [sp_base, app_base] = scored_with_roles(Some(Vec::new())).map(|i| i.risk_score);
+    for (role, points, line) in [
+        (
+            HELPDESK_ADMIN_ROLE,
+            3,
+            "Admin roles limited to an admin unit: Helpdesk Administrator (Finance, Sales)",
+        ),
+        // Resets an administrator's sign-in methods when one is a member.
+        (
+            PRIVILEGED_AUTH_ADMIN_ROLE,
+            10,
+            "Admin roles limited to an admin unit: Privileged Authentication Administrator \
+             (Finance, Sales)",
+        ),
+    ] {
+        let held = vec![
+            unit_role(&role.to_ascii_uppercase(), "Finance"),
+            unit_role(role, "Sales"),
+        ];
+        let [sp, app] = scored_with_roles(Some(held));
+        assert_eq!(sp.risk_score, sp_base + points, "{line}");
+        assert_eq!(app.risk_score, app_base + points, "{line}");
+        for item in [&sp, &app] {
+            assert_eq!(unit_line(item).map(String::as_str), Some(line));
+            assert!(role_line(item).is_none(), "{:?}", item.issues);
+            assert!(item.remediations.is_empty(), "advice only");
+            let advice = item
+                .recommendations
+                .iter()
+                .find(|r| r.contains("over an administrative unit"))
+                .expect("advice");
+            assert!(advice.contains("who is in the unit"), "{advice}");
+            // The audit can't know this, so it may not say it.
+            for word in ["safe", "scoped", "confined"] {
+                assert!(!advice.contains(word), "{advice}");
+            }
+        }
+    }
+    // Two roles add up.
+    let [item, _] = scored_with_roles(Some(vec![
+        unit_role(HELPDESK_ADMIN_ROLE, "Finance"),
+        unit_role(PRIVILEGED_AUTH_ADMIN_ROLE, "Sales"),
+    ]));
+    assert_eq!(item.risk_score, sp_base + 13);
+    // Unreadable roles are unknown, never a finding.
+    assert!(
+        scored_with_roles(None)
+            .iter()
+            .all(|i| unit_line(i).is_none())
+    );
+}
+
+/// Every privileged role a principal holds is named by exactly one of Rule 26's
+/// limited line, Rule 27 and Rule 29, whatever it holds beside it: a role named
+/// by none is invisible, and one named by two is scored twice.
+#[test]
+fn a_held_privileged_role_is_named_by_exactly_one_rule() {
+    use crate::scoping::admin_unit::{
+        DIRECTORY_WRITE_MAPPINGS, GLOBAL_ADMIN_ROLE_TEMPLATE_ID,
+        PRIVILEGED_ROLE_ADMIN_ROLE_TEMPLATE_ID,
+    };
+    // The roles a finding line names, less its units.
+    let named_by = |item: &AuditItem, marker: &str| -> Vec<String> {
+        item.issues
+            .iter()
+            .filter_map(|i| i.strip_prefix(marker))
+            .flat_map(|list| list.split(", "))
+            .map(|r| r.split(" (").next().unwrap_or(r).trim().to_string())
+            .collect()
+    };
+    let mut permissions: Vec<Vec<&str>> = vec![
+        vec![],
+        vec!["User.Read.All"],
+        vec!["Directory.ReadWrite.All"],
+        vec!["RoleManagement.ReadWrite.Directory"],
+        vec!["AppRoleAssignment.ReadWrite.All"],
+    ];
+    permissions.extend(DIRECTORY_WRITE_MAPPINGS.iter().map(|m| vec![m.permission]));
+    let beside: [Vec<HeldDirectoryRole>; 4] = [
+        vec![],
+        vec![tenant_role(GLOBAL_ADMIN_ROLE_TEMPLATE_ID)],
+        vec![tenant_role(PRIVILEGED_ROLE_ADMIN_ROLE_TEMPLATE_ID)],
+        vec![tenant_role(USER_ADMIN_ROLE)],
+    ];
+    let mut by_rule = [0; 3];
+    for role in PRIVILEGED_DIRECTORY_ROLES {
+        for own in [
+            vec![unit_role(role.template_id, "Finance")],
+            vec![tenant_role(role.template_id)],
+            vec![
+                unit_role(role.template_id, "Finance"),
+                tenant_role(role.template_id),
+            ],
+        ] {
+            for values in &permissions {
+                for other in &beside {
+                    let mut perms = sp_perms(values);
+                    perms.directory_roles = Some([own.clone(), other.clone()].concat());
+                    for item in [
+                        score_service_principal(&base_sp(), &perms, now()),
+                        score_application(&base_app(), None, &perms, now()),
+                    ] {
+                        let times = [
+                            issue::SCOPED_DIRECTORY_WRITE,
+                            issue::PRIVILEGED_DIRECTORY_ROLES,
+                            issue::UNIT_LIMITED_ADMIN_ROLES,
+                        ]
+                        .map(|m| {
+                            named_by(&item, m)
+                                .iter()
+                                .filter(|n| *n == role.name)
+                                .count()
+                        });
+                        assert_eq!(
+                            times.iter().sum::<usize>(),
+                            1,
+                            "{} {times:?} with {:?} and {values:?}: {:?}",
+                            role.name,
+                            perms.directory_roles,
+                            item.issues
+                        );
+                        for (n, t) in by_rule.iter_mut().zip(times) {
+                            *n += t;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(by_rule.iter().all(|n| *n > 0), "{by_rule:?}");
 }
 
 /// The finding this rule exists for: a Global Administrator with no

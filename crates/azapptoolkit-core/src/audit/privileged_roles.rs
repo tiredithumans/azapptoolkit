@@ -1,5 +1,6 @@
 //! The Microsoft Entra built-in roles Microsoft labels **privileged**, tiered
-//! for audit Rule 27 (an application that holds one across the whole tenant).
+//! for audit Rule 27 (an application that holds one across the whole tenant)
+//! and Rule 29 (one that holds it over administrative units only).
 //!
 //! Source: the "Privileged" label, template ids and per-role actions on
 //! <https://learn.microsoft.com/entra/identity/role-based-access-control/permissions-reference>
@@ -9,7 +10,10 @@
 //! the page does not label it privileged.
 
 use super::HeldDirectoryRole;
-use super::permissions::{PTS_HIGH_RISK_APP_PERM, PTS_MEDIUM_RISK_APP_PERM, PTS_TIER0_APP_PERM};
+use super::permissions::{
+    PTS_HIGH_RISK_APP_PERM, PTS_MEDIUM_RISK_APP_PERM, PTS_SCOPED_HIGH_RISK_DIRECTORY,
+    PTS_SCOPED_MEDIUM_RISK_MAIL, PTS_TIER0_APP_PERM,
+};
 
 /// How much a privileged role can do when held tenant-wide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +36,21 @@ impl PrivilegedRoleTier {
             PrivilegedRoleTier::TierZero => PTS_TIER0_APP_PERM,
             PrivilegedRoleTier::Write => PTS_HIGH_RISK_APP_PERM,
             PrivilegedRoleTier::ReadOnly => PTS_MEDIUM_RISK_APP_PERM,
+        }
+    }
+
+    /// Points for a role held over administrative units only, once however
+    /// many units. A write role weighs what Rule 26 gives a limited directory
+    /// write. A tier 0 role keeps a full high-risk weight: today that is only
+    /// Privileged Authentication Administrator, which resets any member's
+    /// sign-in methods, an administrator's included, so the limit alone doesn't
+    /// close its path to Global Administrator. Microsoft lets no read-only role
+    /// be limited this way; one would weigh what a limited read does.
+    pub(super) fn unit_limited_points(self) -> u32 {
+        match self {
+            PrivilegedRoleTier::TierZero => PTS_HIGH_RISK_APP_PERM,
+            PrivilegedRoleTier::Write => PTS_SCOPED_HIGH_RISK_DIRECTORY,
+            PrivilegedRoleTier::ReadOnly => PTS_SCOPED_MEDIUM_RISK_MAIL,
         }
     }
 }
@@ -288,9 +307,8 @@ pub const PRIVILEGED_DIRECTORY_ROLES: &[PrivilegedDirectoryRole] = &[
 ];
 
 /// The privileged roles among `held` that apply to the whole tenant, each once,
-/// in table order (tier 0 first). A role limited to an administrative unit is
-/// left out, and most are then shown by no rule: Rule 26 names only a limited
-/// User, Groups or Cloud Device Administrator.
+/// in table order (tier 0 first). A role held over administrative units only is
+/// [`unit_limited_privileged_roles`]'s.
 pub fn tenant_wide_privileged_roles(
     held: &[HeldDirectoryRole],
 ) -> Vec<&'static PrivilegedDirectoryRole> {
@@ -300,6 +318,28 @@ pub fn tenant_wide_privileged_roles(
             held.iter().any(|h| {
                 h.admin_unit.is_none() && h.role_template_id.eq_ignore_ascii_case(role.template_id)
             })
+        })
+        .collect()
+}
+
+/// The privileged roles among `held` that apply to one or more administrative
+/// units and not to the whole tenant, each once with its units' names, in table
+/// order (tier 0 first). With [`tenant_wide_privileged_roles`] it covers every
+/// privileged role held.
+pub fn unit_limited_privileged_roles(
+    held: &[HeldDirectoryRole],
+) -> Vec<(&'static PrivilegedDirectoryRole, Vec<&str>)> {
+    let tenant_wide = tenant_wide_privileged_roles(held);
+    PRIVILEGED_DIRECTORY_ROLES
+        .iter()
+        .filter(|role| !tenant_wide.contains(role))
+        .filter_map(|role| {
+            let units: Vec<&str> = held
+                .iter()
+                .filter(|h| h.role_template_id.eq_ignore_ascii_case(role.template_id))
+                .filter_map(|h| h.admin_unit.as_ref().map(|(_, name)| name.as_str()))
+                .collect();
+            (!units.is_empty()).then_some((role, units))
         })
         .collect()
 }

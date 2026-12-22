@@ -33,6 +33,7 @@ tests cite — the legacy PowerShell module is not vendored here (see `audit/mod
 | 25 | the runner's `apply_grant_expiries_with` post-pass (names from `resolve_expiry_names`) | advisory | `GRANT_EXPIRED` (structured `expired_grants`) | `expired_grants` | `RevokeExpiredGrants` → `remediate_revoke_expired_grants` | net-new; see [Expiring grants](#expiring-grants-b3) |
 | 26 | `rule_directory_write` (+ the runner's `prefetch_directory_roles`) | advisory for the org-wide line; the limited line scores `PTS_SCOPED_HIGH_RISK_DIRECTORY` (3) per role | `ORG_WIDE_DIRECTORY_WRITE` / `SCOPED_DIRECTORY_WRITE` | `orgwide_directory_write` / `scoped_directory_write` (healthy) | `ScopeDirectoryWrite` → `scope_directory_write` | net-new; see [Admin-unit scoping](#admin-unit-scoping-c1) |
 | 27 | `rule_privileged_directory_roles` (roles from `prefetch_directory_roles`) | per role held tenant-wide: +25 tier 0, +10 other write role, +5 read-only (`PRIVILEGED_DIRECTORY_ROLES`) | `PRIVILEGED_DIRECTORY_ROLES` | `privileged_directory_roles` | — (removing a role is admin-judged) | net-new; see [Tenant-wide admin roles](#tenant-wide-admin-roles-rule-27) |
+| 29 | `rule_unit_limited_admin_roles` (same roles) | per role held over admin units only, once however many units: +10 tier 0 (`PTS_HIGH_RISK_APP_PERM`), +3 other write role (`PTS_SCOPED_HIGH_RISK_DIRECTORY`) | `UNIT_LIMITED_ADMIN_ROLES` | `unit_limited_admin_roles` | — (removing a role is admin-judged) | net-new; see [Admin roles over an admin unit](#admin-roles-over-an-admin-unit-rule-29) |
 | 28 | `apply_direct_sp_credentials` (runner post-pass; holders from `direct_sp_credentials`) | +10 once per principal (`PTS_DIRECT_SP_CREDENTIAL`), however many credentials | `DIRECT_SP_CREDENTIALS` | `direct_sp_credentials` | — (what signs in with one is admin-judged) | net-new; see [Credentials on the service principal](#credentials-on-the-service-principal-rule-28) |
 | 14 | `rule_app_hygiene` | advisory | `NO_OWNERS`, `SINGLE_OWNER` | `ownership` | `AddOwner` | not cited |
 | 15–17 | same | advisory | `INSTANCE_LOCK_DISABLED`, `PUBLIC_CLIENT_CREDENTIALS`, `PREFER_CERT_OVER_SECRET` | — | — | net-new (tests' "Tier-2 advisory rules") |
@@ -72,7 +73,7 @@ scoring but never labelled undeclared (its declarations were what failed — the
 carries `PermissionResolution`).
 
 SP-only rows run
-Rules 1–4, 11–13, 21–22, 24 and 26–27 plus the risky-SP, direct-credential (28) and sign-in
+Rules 1–4, 11–13, 21–22, 24, 26–27 and 29 plus the risky-SP, direct-credential (28) and sign-in
 post-passes (not the credential-usage one, which judges an app registration's credentials; see
 [SP-only principals](#sp-only-principals-in-the-audit-no-local-application)).
 
@@ -640,7 +641,7 @@ only the unit's members. Microsoft lets a service principal hold these roles, ve
   unreadable → unknown; a refusal is no gap, a transient failure is
   `AuditCoverageGap::DirectoryRoles`). Org-wide holders get the Scope fix; a limited principal gets the
   healthy line and the reduced scoped weight, so limiting never reads as all-clear. Beside a role or
-  permission that voids the limit it gets neither.
+  permission that voids the limit it gets neither; a privileged role is then Rule 29's.
 - **The Directory roles section** lists a principal's direct, active roles; only admin-unit-scoped
   ones have Remove (re-read live; `not_admin_unit_scoped` otherwise).
 - **Limitation:** roles inherited through a role-assignable group and PIM-eligible roles are not
@@ -652,7 +653,8 @@ only the unit's members. Microsoft lets a service principal hold these roles, ve
 
 A service principal can be a Global Administrator and hold no application permission at all, so no
 permission rule sees it. Rule 27 scores the roles `prefetch_directory_roles` already reads for
-Rule 26, on both row kinds, and one of them admits an SP-only row by itself.
+Rule 26, on both row kinds, and one of them admits an SP-only row by itself. A role held over an
+admin unit instead is [Rule 29's](#admin-roles-over-an-admin-unit-rule-29).
 
 - **One table:** `core::audit::PRIVILEGED_DIRECTORY_ROLES`, the 35 built-in roles Microsoft labels
   privileged on
@@ -666,11 +668,9 @@ Rule 26, on both row kinds, and one of them admits an SP-only row by itself.
   [Create internalDomainFederation](https://learn.microsoft.com/en-us/graph/api/domain-post-federationconfiguration)
   lists it as a role that can federate a domain.
   Points add up per role, as they do per permission.
-- **Not scored:** a role outside the table (custom roles included), a role limited to an admin unit
-  or to one object, and the two kinds the read never returns: roles inherited through a
-  role-assignable group and PIM-eligible ones. The finding group says on screen that the last two
-  aren't checked. Of the roles limited to an admin unit, Rule 26 names only User, Groups and Cloud
-  Device Administrator; **no rule shows the others**.
+- **Not scored:** a role outside the table (custom roles included), a role limited to one object, and
+  the two kinds the read never returns: roles inherited through a role-assignable group and
+  PIM-eligible ones. The finding group says on screen that the last two aren't checked.
 - **A refused read is unknown, never "no roles".** It stays "unavailable" rather than a gap (a
   re-run with the same account changes nothing, so the run is cached), but it hides a finding, so
   `AuditRunResult::directory_roles_unavailable` makes `AuditExportCoverage::is_complete` false and
@@ -681,6 +681,33 @@ Rule 26, on both row kinds, and one of them admits an SP-only row by itself.
   unit only for a role
   [Microsoft lets one limit](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/manage-roles-portal)
   (`fits_admin_unit`: 6 of the 35, one of them tier 0).
+
+## Admin roles over an admin unit (Rule 29)
+
+An app that is a Helpdesk Administrator over one administrative unit can reset passwords there and
+hold no application permission (another role, such as Directory Readers, can give it the directory
+read it needs), so no permission rule sees it. Rule 29 names every role of
+`PRIVILEGED_DIRECTORY_ROLES` held over one or more units and not across the tenant
+(`unit_limited_privileged_roles`), with the units.
+
+- **One rule names each held role.** Tenant-wide is Rule 27's, a limited User or Cloud Device
+  Administrator whose limit nothing voids is Rule 26's healthy line, and the rest are Rule 29's: it
+  leaves out what `limited_directory_writes`, the helper Rule 26 words its line from, returns. So a
+  limited User Administrator beside `Directory.ReadWrite.All` moves from the healthy line to this one.
+  Pinned over the whole table by `a_held_privileged_role_is_named_by_exactly_one_rule`.
+- **Actionable, never healthy.** The role reaches only the unit's members, but the audit doesn't read
+  who they are, and an administrator can be one. The text says that and what to check, and never calls
+  the app safe or scoped.
+- **Weight** (`PrivilegedRoleTier::unit_limited_points`): a write role scores what a limited directory
+  write does; a tier 0 one keeps +10. Microsoft lets only one tier 0 role be limited to a unit,
+  Privileged Authentication Administrator, and it resets any member's sign-in methods, an
+  administrator's included.
+- **Admission** uses the same classifier, before Rule 26 takes its share, so an SP-only principal whose
+  only reach is a limited User Administrator has a row too, with the healthy line.
+- **Advice only.** The Directory roles section on the Permissions tab, where Open lands, has Remove for
+  a unit-scoped role. The finding isn't on Home, whose card is about reach across the tenant.
+- A refused or failed read is the one Rule 27 describes above. Roles limited to a single object are
+  still shown by no rule.
 
 ## Credentials on the service principal (Rule 28)
 
@@ -1035,8 +1062,8 @@ foreign-tenant (OIDC/multi-tenant) enterprise apps, managed identities, orphaned
   audit's classifier and the one Rule 13 reads for an AllPrincipals scope, so an admitted row always
   names the scope that admitted it; `User.Read`, a Selected scope or a scope one user consented to
   never admits. The fourth is a grant-expiry tag that has passed or can't be read (Rule 25), the
-  fifth a privileged directory role held tenant-wide (Rule 27), the sixth an active credential on
-  the service principal itself (Rule 28). Each path is a field of
+  fifth a privileged directory role, held tenant-wide (Rule 27) or over an admin unit (Rule 29), the
+  sixth an active credential on the service principal itself (Rule 28). Each path is a field of
   `SpAdmission` (tags come from the index row). Requiring one of them is the noise
   filter (grantless first-party Microsoft SPs vanish); disabled SPs stay in (Rule 4). The risky
   admission path is deliberate: a compromised managed identity or foreign SP often holds no

@@ -12,7 +12,7 @@ use azapptoolkit_core::audit::{
     apply_direct_sp_credentials, apply_service_principal_risk, expiries_in, expiry_has_passed,
     families_for_permission, grant_usage, is_expired, is_risky_delegated_scope, score_application,
     score_service_principal, secret_lifetime_advisory, tenant_wide_privileged_roles,
-    unused_app_advisory, unused_credential_advisory,
+    unit_limited_privileged_roles, unused_app_advisory, unused_credential_advisory,
 };
 use azapptoolkit_core::conditional_access::{
     LockIneligible, NetworkLock, lock_ineligibility_for_app, lock_ineligibility_for_sp,
@@ -487,11 +487,11 @@ pub(crate) struct SpAdmission {
 /// orphaned SPs — paired SPs are already scored via the app-registration
 /// phase) AND that hold at least one application-permission grant, OR a
 /// high-risk delegated scope consented for every user, OR are flagged risky by
-/// Identity Protection, OR hold a privileged directory role across the whole
-/// tenant, OR have an active credential of their own, OR carry a grant-expiry
-/// tag that has passed or can't be read. That requirement is the noise filter:
-/// it drops the hundreds of grantless first-party Microsoft SPs every tenant
-/// carries. Disabled SPs stay in (Rule 4 flags them).
+/// Identity Protection, OR hold a privileged directory role (across the whole
+/// tenant or over an admin unit), OR have an active credential of their own, OR
+/// carry a grant-expiry tag that has passed or can't be read. That requirement
+/// is the noise filter: it drops the hundreds of grantless first-party Microsoft
+/// SPs every tenant carries. Disabled SPs stay in (Rule 4 flags them).
 ///
 /// "Holds a grant" spans every resource the run reads ([`combine_granted_roles`]):
 /// Microsoft Graph, Office 365 Exchange Online and Office 365 SharePoint
@@ -517,10 +517,14 @@ pub(crate) struct SpAdmission {
 /// inference.
 ///
 /// So is a directory role: a service principal that is a Global Administrator
-/// needs no grant at all to control the tenant. It admits on
-/// [`tenant_wide_privileged_roles`], the classifier Rule 27 scores with. And a
-/// credential added to the SP itself is how access is kept quietly, on a
-/// Microsoft-owned app as much as any other, so it admits on its own (Rule 28).
+/// needs no grant at all to control the tenant, and one that is a Helpdesk
+/// Administrator over an admin unit can reset passwords there without one. It
+/// admits on [`tenant_wide_privileged_roles`] and
+/// [`unit_limited_privileged_roles`], the classifiers Rules 27 and 29 score
+/// with, so an admitted row always names the role (Rule 26 names the limited
+/// roles Rule 29 leaves to it). And a credential added to the SP itself is how
+/// access is kept quietly, on a Microsoft-owned app as much as any other, so it
+/// admits on its own (Rule 28).
 pub(crate) fn sp_audit_candidates(
     sp_index: &[ServicePrincipal],
     local_app_ids: &HashSet<String>,
@@ -544,7 +548,10 @@ pub(crate) fn sp_audit_candidates(
                     .directory_roles
                     .as_ref()
                     .and_then(|by_sp| by_sp.get(&sp.id.to_ascii_lowercase()))
-                    .is_some_and(|held| !tenant_wide_privileged_roles(held).is_empty())
+                    .is_some_and(|held| {
+                        !tenant_wide_privileged_roles(held).is_empty()
+                            || !unit_limited_privileged_roles(held).is_empty()
+                    })
                 || admission.direct_credentials.contains_key(&sp.id)
                 // Rule 25 fires on the tag alone: a vendor whose only
                 // expiring grant is on an API the matrices don't cover still
