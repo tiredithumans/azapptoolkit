@@ -704,8 +704,8 @@ Paging is strictly **serial** within one chain — each request needs the prior 
 default is **100**, so an omitted `$top` is a 10× round-trip multiplier on any collection that
 pages.
 
-Every paged read in `azapptoolkit-graph` therefore sends `client::MAX_PAGE_SIZE` (999), the
-documented maximum for these directory collections; `/applications` enumerations use the equivalent
+Paged directory reads in `azapptoolkit-graph` therefore send `client::MAX_PAGE_SIZE` (999), the
+documented maximum for these collections; `/applications` enumerations use the equivalent
 public `DEFAULT_APP_PAGE_SIZE`. Asking above an endpoint's real cap is harmless (Graph clamps
 silently), and per-endpoint caps are **not reliably documented**: `/servicePrincipals` is documented
 at 100 a page whatever `$top` asks for. Batched sub-requests carry it too, so a `$batch`
@@ -719,9 +719,13 @@ The rule is pinned by `repo_invariants/fanout.rs::every_paged_graph_read_sends_a
 function in `graph/src/client/` that calls a paging helper (`scan_directory_capped` included) must
 send `$top` (as a query pair or inline, `MAX_PAGE_SIZE` / `DEFAULT_APP_PAGE_SIZE`) or, where an
 endpoint's `$top` ceiling is too low, `Prefer: odata.maxpagesize` (the application gallery, 2800 a
-page). Two exemptions are justified in its table: `list_applications_all` (its params come from
-`app_list_params`, shared with `list_applications`, which sends `DEFAULT_APP_PAGE_SIZE`) and
-`list_federated_credentials` (Graph caps them at 20 per app). A stale exemption fails the rule.
+page). A read that sends no size, or a smaller one of its own, is listed with its reason in the
+rule's table: `list_applications_all` (its params come from `app_list_params`, shared with
+`list_applications`, which sends `DEFAULT_APP_PAGE_SIZE`), `list_federated_credentials` (Graph caps
+them at 20 per app), the two directory-role assignment reads (Microsoft documents no `$top`),
+`list_all_sites` (the site search, 200) and `list_risky_service_principals` (500, the maximum
+Microsoft states for its siblings `riskyUsers` and `riskDetections`; it states none for this list,
+and a refused page size would fail the whole check). A stale exemption fails the rule.
 
 ### The two tenant-wide scans are partitioned
 

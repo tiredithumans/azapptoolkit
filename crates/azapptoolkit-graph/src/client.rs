@@ -43,7 +43,9 @@ pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 ///
 /// Graph's real per-endpoint caps are not always what the reference pages claim, so the
 /// tenant-wide scans log their effective first-page size ([`log_directory_scan`]). Asking for more than an endpoint allows is harmless — Graph silently
-/// clamps to its own maximum — so this is the safe request everywhere.
+/// clamps to its own maximum — so this is the safe request for a directory collection. Identity
+/// Protection is another service and states 500 where it states a maximum at all, so
+/// `list_risky_service_principals` sends that instead.
 pub(crate) const MAX_PAGE_SIZE: &str = "999";
 
 /// Hard cap on the pages any paging helper follows — the cycle guard: a

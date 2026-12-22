@@ -16,7 +16,7 @@ tests cite — the legacy PowerShell module is not vendored here (see `audit/mod
 | Rule | Helper | Score | Issue marker | Finding key | Fix | Provenance |
 |---|---|---|---|---|---|---|
 | 21 | `rule_disabled_by_microsoft` | +15 flat (folded **first**, despite the number: alone it reaches High) | `DISABLED_BY_MICROSOFT` | `disabled_by_microsoft` | — (delete/disable is admin-judged) | net-new |
-| 22 | `apply_service_principal_risk` (runner post-pass, **before** the unused post-pass) | +20 flat (alone it reaches High; stacks any other finding to Critical) | `RISKY_SERVICE_PRINCIPAL` | `risky_service_principal` | `DisableSignIn` (shared with the unused post-pass — deduped to one per row) | net-new |
+| 22 | `apply_service_principal_risk` (runner post-pass, **before** the unused post-pass) | +20 flat (alone it reaches High; stacks any other finding to Critical) | `RISKY_SERVICE_PRINCIPAL` | `risky_service_principal` | `DisableSignIn`, never on a managed identity (shared with the unused post-pass — deduped to one per row) | net-new |
 | 1 | `rule_app_permission_risk` | +25 per tier-0 grant (`TIER0_APP_PERMISSIONS`: one alone is Critical, scored INSTEAD of high — the lists are disjoint); +10 per org-wide high-risk grant (+3 if mailbox-confined) | `HIGH_RISK_APP_PERMS` (the tier-0 line carries it too, worded "tier-0 (a direct path to Global Administrator)") | `high_risk_perms` | — | `Constants.ps1:104-115`; the tier-0 tier is net-new (three of its entries are promoted ported high entries); net-new entries marked in `permissions.rs` |
 | 2 | same | +5 per org-wide medium-risk grant (+2 if confined) | none | — | — | `Constants.ps1:123-130`; net-new entries marked |
 | 3 | `rule_admin_consent` | +5 flat | none | — | — | not cited |
@@ -314,8 +314,13 @@ Two kinds vary the pattern:
   `unused`) are post-pass facts. Safe because it's reversible: the handler
   (`remediate_disable_sign_in`) re-resolves the SP from the live application and sets
   `accountEnabled: false`; the enterprise app's Overview toggle re-enables. SP-only unused rows
-  don't get it (their Open lands on the enterprise/MI detail, which has the toggle) — SP-only
-  *risky* rows do, since that finding is about live abuse, not staleness.
+  don't get it (an enterprise app's Open lands on the detail that has the toggle) — SP-only
+  *risky* rows do, since that finding is about live abuse, not staleness. Theirs calls
+  `set_enterprise_app_account_enabled` on the row's own SP: there is no application to start from.
+  A risky managed identity gets no Fix and different advice (Microsoft: it can't be disabled like an
+  app). Its Azure role assignments go, a user-assigned one can also be detached from its resource,
+  and tokens already issued can keep working for up to 24 hours. The item's recommendation reaches
+  exports only, so the `risky_service_principal` group's text says the same on screen.
 
 ## Redundant application permissions (Rule 18)
 
@@ -637,15 +642,35 @@ only the unit's members. Microsoft lets a service principal hold these roles, ve
 ## The risky-service-principal signal (Rule 22)
 
 The run's tenant-wide Identity Protection read — ONE `GET /identityProtection/riskyServicePrincipals`
-per audit, paged with `$top = MAX_PAGE_SIZE`, each page on `scoped_get_retried` like the two
+per audit, paged with `$top = 500` (the maximum Microsoft states for `riskyUsers` and
+`riskDetections`; it states none for this list), each page on `scoped_get_retried` like the two
 sign-in reports (a 429/5xx/network failure is replayed with `Retry-After` honored, a 403 or 404 is
 terminal, and a first-page 404 is an empty answer). It was the one-shot `scoped_get`, so a single
 throttled page cost the whole run its risky-SP check. Only
-`confirmedCompromised` / `atRisk` rows are kept, keyed by `servicePrincipalId` — the SP **object**
-id, the same join key the grant matrices use — and joined onto audit rows in BOTH phases
-(`score_one` and `score_sp_only`), never via a per-principal read. Deliberately **uncached**: a
-compromise flag must be re-read by every run, and the payload is one row per flagged principal.
+`confirmedCompromised` / `atRisk` rows are kept (`RiskyPrincipals`) and joined onto audit rows in
+BOTH phases (`score_one` and `score_sp_only`), never via a per-principal read. Deliberately
+**uncached**: a compromise flag must be re-read by every run, and the payload is one row per flagged
+principal.
 
+- **Join:** a row matches a principal when its `id` is the SP's object id OR its `appId` is the
+  principal's, ignoring case. The resource has no `servicePrincipalId`; the model read one until this
+  was found, so every row was dropped and the rule never fired. Microsoft calls `id` "the unique
+  identifier assigned to the service principal at risk" and never says it is the directory object id,
+  hence the second key, which also keeps an app registration's flag when the SP index failed or was
+  capped. Of several rows for one principal the worse wins: `confirmedCompromised` over `atRisk`,
+  then the higher level (`hidden` or absent last).
+- **Rows that match nothing** are counted, never named (`AuditRunResult.unmatched_risky_principals`,
+  from `RiskyPrincipals::unmatched`). With the whole index read, such a row is a principal deleted
+  since it was flagged, one created after the index was cached (up to an hour ago), or one whose
+  `id` is not the object id and that carries no `appId`. A `riskState` this build doesn't know adds
+  to the same count and is not flagged; the log tells the causes apart. It is **not** a coverage
+  gap: a deleted principal can stay in the report, and a gap would mark every run of that tenant
+  incomplete. A failed or capped index is its own gap. Like `mailbox_scoping_resolved`, the count
+  rides the cached run, the export coverage and every export format, and `is_complete()` ignores it.
+  Unlike that flag it hides a finding, so above 0 the run is never an all-clear
+  (`AuditExportCoverage::is_all_clear`): the posture strip says so above both panes, the Findings
+  pane drops its green callout, and Home's card drops "the tenant looks healthy". All of them use the
+  one sentence `dto::audit::risky_principals_unmatched`.
 - **Auth:** an on-demand `ScopedTokenAdapter` token for `IdentityRiskyServicePrincipal.Read.All`
   (CAE), capability `identity_protection_risk`. Audit surfaces carry no Grant-consent button, so
   consent arrives only through the readiness checklist's silent probe of every `scope_feature`.
@@ -654,8 +679,14 @@ compromise flag must be re-read by every run, and the payload is one row per fla
   no coverage gap, no degraded banner, following the sign-in-report precedent that most tenants
   are not entitled. A genuine failed read on an entitled tenant (one its retries did not clear) IS
   `AuditCoverageGap::RiskyServicePrincipals`: a failed risky read means the security check
-  silently stopped working, so the run is degraded — never cached, never shown as an all-clear.
-  While unavailable, `ScoreCtx::risk_for` answers `None` even for a principal present in the map;
+  silently stopped working, so the run is degraded — never cached, never shown as an all-clear. So is
+  a token pre-acquire the sign-in service never answered (`risky_pre_acquire_outcome`), which used to
+  read as "unavailable" like every other token failure. `prefetch::pre_acquire_gap` is the one
+  classifier of a failed pre-acquire, shared with the sign-in report and Conditional Access.
+  `repo_invariants/cache.rs` holds every audit pre-acquire to it except two, whose loss is never a
+  gap: the per-credential last-used report (`prefetch_credential_activity`) and the Graph activity
+  logs (`prefetch_graph_usage`).
+  While unavailable, `ScoreCtx::risk_for` answers `None` even for a principal the report flagged;
   Rule 22 never fires on an unchecked assumption. The sign-in report follows the same split
   (`prefetch_sign_in_activity` → `sign_in_activity_outcome`): no consent / license / role is
   unavailable; a transient failure — the report throttled, failing (5xx) or unreachable once
@@ -665,8 +696,8 @@ compromise flag must be re-read by every run, and the payload is one row per fla
   export's coverage note) then say to re-run rather than to grant consent.
 - **Scoring:** `apply_service_principal_risk` adds +20 (alone ⇒ High; stacks any other finding to
   Critical — a CHANGELOG-gated ranking shift), the `RISKY_SERVICE_PRINCIPAL` marker issue, and a
-  `DisableSignIn` Fix while the SP is still enabled. It runs BEFORE the unused post-pass, which
-  then skips its own Fix — one Fix per row either way.
+  `DisableSignIn` Fix while the SP is still enabled, except on a managed identity. It runs BEFORE the
+  unused post-pass, which then skips its own Fix — one Fix per row either way.
 - **UI:** the `risky_service_principal` finding group is advisory (no `group_bulk_actions`, no
   `group_remediation_kinds` entry — `DisableSignIn` stays solely owned by the `unused` group, which
   the exactly-one-owner test pins); risky rows still render their Fix in the All-apps pane, where
@@ -865,24 +896,31 @@ foreign-tenant (OIDC/multi-tenant) enterprise apps, managed identities, orphaned
   scope or SharePoint Online `Sites.*` is scored (high-risk weight, plus `UNCONFINABLE_SHAREPOINT`
   for the SharePoint ones). A failed Exchange Online read is `AuditCoverageGap::EwsFullAccessGrants`,
   a failed SharePoint Online read `SharePointOnlineGrants`; a resource with no SP in the tenant is
-  an empty answer, not a gap. The grant/risk requirement is the noise filter (grantless first-party
-  Microsoft SPs vanish); disabled SPs stay in (Rule 4). The risky admission path is deliberate: a
-  compromised managed identity or foreign SP often holds no *enumerable* grant, and "no grants ⇒
-  skip it" is exactly the wrong inference when Identity Protection says the principal is
-  compromised. Known limitation: roles held only on resources other than these three (a
-  third-party or custom API) aren't in any matrix, so an *unflagged* SP holding only those isn't
-  scored.
+  an empty answer, not a gap. The third path is an **AllPrincipals delegated scope that
+  `is_risky_delegated_scope` flags**: a foreign app with only tenant-wide `Mail.ReadWrite` holds no
+  app role, yet reaches the mail of every user who signs in to it. That is the consent-grant
+  audit's classifier and the one Rule 13 reads for an AllPrincipals scope, so an admitted row always
+  names the scope that admitted it; `User.Read`, a Selected scope or a scope one user consented to
+  never admits. The fourth is a grant-expiry tag that has passed or can't be read (Rule 25). Each
+  path is a field of `SpAdmission` (tags come from the index row). Requiring one of them is the noise
+  filter (grantless first-party Microsoft SPs vanish); disabled SPs stay in (Rule 4). The risky
+  admission path is deliberate: a compromised managed identity or foreign SP often holds no
+  *enumerable* grant, and "no grants ⇒ skip it" is exactly the wrong inference when Identity
+  Protection says the principal is compromised. Known limitation: roles held only on resources
+  other than these three (a third-party or custom API) aren't in any matrix, so an *unflagged* SP
+  holding only those isn't scored.
 - **Zero extra per-item Graph traffic.** Phase 2 reuses the run's tenant-wide reads — the Graph
   `appRoleAssignedTo` matrix (now fetched regardless of Exchange availability; its mail-scopable
   subset still feeds `score_one`'s reconciliation) and the `oauth2PermissionGrants` read (which now
   also keeps AllPrincipals scope strings per client for Rule 13). A failed grants read is
   `AuditCoverageGap::DelegatedConsentGrants`: it drops every admin-consent flag (Rule 3) and the
-  SP rows' delegated scopes, so the run is degraded — never cached, never an all-clear. Phase 1 uses the same map: an app
-  row's broad-prefix delegated scopes (`Mail.`, `Files.`, `Sites.`, …) are reported by Rule 13 only
-  when they are in its SP's AllPrincipals set (`AppPermissions::admin_consented_scopes`), falling
-  back to the declared scopes when the grants read failed; the ported pair
-  (`Directory.AccessAsUser.All`, `user_impersonation`) is reported whenever requested. Scoring is
-  pure CPU — a plain sequential loop, no `dispatch_capped` fan-out.
+  SP rows' delegated scopes (an SP holding only those is not scored at all), so the run is degraded —
+  never cached, never an all-clear. Phase 1 uses the same map: an app row's broad-prefix delegated
+  scopes (`Mail.`, `Files.`, `Sites.`, …) are reported by Rule 13 only when they are in its SP's
+  AllPrincipals set (`AppPermissions::admin_consented_scopes`), falling back to the declared scopes
+  when the grants read failed; the ported pair (`Directory.AccessAsUser.All`, `user_impersonation`)
+  is reported whenever requested. Scoring is pure CPU — a plain sequential loop, no `dispatch_capped`
+  fan-out.
 - **Applicable rules only**: permission risk (1 & 2), admin consent (3), disabled SP (4),
   mailbox/SharePoint advisories (11, 12), high-risk delegated (13), plus the sign-in post-pass.
   Credential rules (5–9) and manifest rules (10, 14–18, downgrades) are deliberately absent —

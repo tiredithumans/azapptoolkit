@@ -57,6 +57,7 @@ fn cached_run() -> AuditRunResult {
         degraded: Vec::new(),
         completed_at: None,
         mailbox_scoping_resolved: true,
+        unmatched_risky_principals: 0,
     }
 }
 
@@ -126,6 +127,45 @@ async fn no_local_app_group_collects_sp_rows_without_checkboxes() {
         ts::query_all("tbody input[type=checkbox]").is_empty(),
         "SP rows render no checkbox even in an actionable group"
     );
+}
+
+/// A foreign app Identity Protection flags carries the Disable sign-in Fix, and
+/// has no app registration here: the app-registration remediation looks one up
+/// by the row's id and would only fail.
+#[wasm_bindgen_test]
+async fn a_risky_sp_row_disables_its_own_service_principal() {
+    ts::reset();
+    let mut run = cached_run();
+    let sp = &mut run.items[0];
+    sp.service_principal_enabled = Some(true);
+    sp.remediations.clear();
+    sp.sp_risk_state = Some("atRisk".to_string());
+    sp.sp_risk_level = Some("high".to_string());
+    azapptoolkit_core::audit::apply_service_principal_risk(sp);
+    ts::mock_ok("get_cached_audit", &run);
+    ts::mock_ok("set_enterprise_app_account_enabled", &());
+    let m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("Risky service principal")).await;
+    m.session
+        .security_tab
+        .set(SecurityTab::Apps.value().to_string());
+    ts::wait_for(|| ts::has_button_labelled("Disable sign-in")).await;
+    ts::click_button_labelled("Disable sign-in");
+    ts::wait_for(|| ts::body_contains("Disable sign-in?")).await;
+    assert!(!ts::body_contains("unused app"), "risky is not unused");
+    ts::click_button_labelled_in(".modal", "Disable sign-in");
+    ts::wait_until("the principal's own disable command", || {
+        ts::call_count("set_enterprise_app_account_enabled") == 1
+    })
+    .await;
+    let call = ts::last_call("set_enterprise_app_account_enabled").unwrap();
+    assert_eq!(
+        call.arg_str("servicePrincipalId").as_deref(),
+        Some("obj-Foreign App")
+    );
+    assert_eq!(call.args["enabled"], false);
+    assert_eq!(ts::call_count("remediate_disable_sign_in"), 0);
+    ts::wait_for(|| !ts::has_button_labelled("Disable sign-in")).await;
 }
 
 #[wasm_bindgen_test]

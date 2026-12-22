@@ -439,12 +439,16 @@ impl GraphClient {
     /// pages), so freshness is cheap here. `nextLink` paging follows via
     /// `collect_pages_from` (origin-checked bearer attachment).
     ///
+    /// `$top=500`, not `MAX_PAGE_SIZE`: Microsoft states no maximum for this
+    /// list, but 500 for its siblings `riskyUsers` and `riskDetections`. A page
+    /// size the endpoint refused would fail the whole check on every run.
+    ///
     /// A 404 on the *first* request means the report is not provisioned →
     /// `Ok(empty)`; errors while paging propagate.
     pub async fn list_risky_service_principals(&self) -> Result<Vec<RiskyServicePrincipal>> {
         let token = self.risky_sp_token()?;
         let url = format!(
-            "{}/identityProtection/riskyServicePrincipals?$top={MAX_PAGE_SIZE}",
+            "{}/identityProtection/riskyServicePrincipals?$top=500",
             self.base_url
         );
         match self.scoped_get_retried(token, &url).await {

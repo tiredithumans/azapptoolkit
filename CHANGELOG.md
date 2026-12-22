@@ -6,6 +6,10 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+### Changed
+
+- The security audit now lists other tenants' apps whose only broad access is delegated consent for every user.
+
 ### Fixed
 
 - Verify identity now satisfies a Conditional Access policy set on a single action, instead of asking again each time.
@@ -17,6 +21,11 @@ After 0.34.1, each change is one line written for the person using the app.
 - A downgrade interrupted partway no longer loses the expiry date of a permission it granted or left in place.
 - An expired permission revoked by hand now stays flagged until it's also removed from API permissions.
 - Downgrading or cleaning up permissions no longer undoes an API permission change someone else made meanwhile.
+- The security audit now says so when a sign-in outage kept it from checking for risky service principals.
+- The security audit now flags apps that Identity Protection reports as risky; until now it never did.
+- When Graph permissions can't be read, the audit's warning now says listed enterprise apps may be missing theirs.
+- The security audit and Home now say when Identity Protection flags principals the audit couldn't match.
+- For risky managed identities, whose sign-in can't be disabled, the security audit now says what to do instead.
 
 ### Security
 

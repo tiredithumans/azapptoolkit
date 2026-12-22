@@ -199,11 +199,13 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
     // from both. Advisory here (no group Fix, and `DisableSignIn` stays
     // owned by the `unused` group's row-mapping); the risky row still offers
     // its DisableSignIn Fix in the All-apps pane, where no per-group filter
-    // narrows it.
+    // narrows it. A managed identity gets no Fix, and this text is the only
+    // place on screen that says what to do instead: the scorer's advice
+    // (`apply_service_principal_risk`) reaches exports only.
     GroupSpec {
         key: "risky_service_principal",
         title: "Risky service principal (Identity Protection)",
-        blurb: "Microsoft Identity Protection flags these service principals as risky or compromised — token issuance may be happening now. Open each in Identity Protection before trusting it again; if it is unknown to you, disable sign-in (reversible) to stop its tokens.",
+        blurb: "Microsoft Identity Protection flags these service principals as risky or compromised — token issuance may be happening now. Open each in Identity Protection before trusting it again; if it is unknown to you, disable sign-in (reversible) to stop its tokens. A managed identity can't be disabled like an app: remove its Azure role assignments instead. A user-assigned identity can also be detached from its resource. Tokens already issued to it can keep working for up to 24 hours.",
         tab: "overview",
         section: GroupSection::Actionable,
     },
@@ -224,7 +226,7 @@ pub(super) const GROUP_CATALOG: &[GroupSpec] = &[
     GroupSpec {
         key: "no_local_app",
         title: "No local app registration",
-        blurb: "Foreign-tenant enterprise apps, managed identities, and orphaned service principals — scored from their granted roles. Credentials and manifest live in their home tenant; their scope fixes are offered in the mailbox and SharePoint findings, which list these principals too.",
+        blurb: "Foreign-tenant enterprise apps, managed identities, and orphaned service principals — scored from their granted permissions. Credentials and manifest live in their home tenant; their scope fixes are offered in the mailbox and SharePoint findings, which list these principals too.",
         tab: "overview",
         section: GroupSection::Actionable,
     },
@@ -642,7 +644,7 @@ mod tests {
                 RiskLevel::High,
             ),
         ];
-        let summary = CachedAuditSummary::from_items(&items, None, false, None);
+        let summary = CachedAuditSummary::from_items(&items, None, false, None, 0);
         let from_summary: Vec<(&str, BadgeTone, usize)> =
             ranked_actionable_findings(|k| summary.finding_tally(k))
                 .into_iter()

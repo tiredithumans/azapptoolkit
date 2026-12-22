@@ -118,6 +118,7 @@ fn cached_run() -> AuditRunResult {
         degraded: Vec::new(),
         completed_at: None,
         mailbox_scoping_resolved: true,
+        unmatched_risky_principals: 0,
     }
 }
 
@@ -589,6 +590,110 @@ async fn org_wide_mailbox_group_says_when_scoping_was_unresolved() {
     assert!(ts::body_contains(
         azapptoolkit_dto::audit::MAILBOX_SCOPING_UNRESOLVED
     ));
+}
+
+/// A principal Identity Protection flags that matches no row leaves nothing in
+/// the list, so the strip has to name it and the pane must not turn green. The
+/// run is complete, so none of the partial-run texts apply either.
+#[wasm_bindgen_test]
+async fn an_unmatched_risky_principal_is_said_and_never_an_all_clear() {
+    ts::reset();
+    let quiet = AuditRunResult {
+        items: vec![fixtures::audit_item("Clean App", RiskLevel::Low, &[])],
+        total_apps: 1,
+        ..cached_run()
+    };
+    ts::mock_ok(
+        "get_cached_audit",
+        &AuditRunResult {
+            unmatched_risky_principals: 2,
+            ..quiet.clone()
+        },
+    );
+    let _m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| {
+        ts::body_contains("No actionable findings among the principals this scan matched")
+    })
+    .await;
+    let strip = strip_text();
+    assert!(
+        strip.contains(
+            "Identity Protection flags 2 principals this audit couldn't match. Check them in the \
+             Entra admin center."
+        ),
+        "{strip}"
+    );
+    assert!(
+        !strip.contains("Part of this scan could not run"),
+        "{strip}"
+    );
+    assert!(!ts::body_contains("nothing to fix right now"));
+
+    // The control: the same run with none unmatched is the plain all-clear.
+    ts::reset();
+    ts::mock_ok("get_cached_audit", &quiet);
+    let _m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("nothing to fix right now")).await;
+    assert!(!strip_text().contains("Identity Protection flags"));
+}
+
+/// A managed identity can't be disabled like an app, and the scorer's advice
+/// for one never reaches the screen: the group's own text has to carry it.
+#[wasm_bindgen_test]
+async fn the_risky_group_says_what_works_on_a_managed_identity() {
+    ts::reset();
+    let mut identity = fixtures::audit_item(
+        "mi-build",
+        RiskLevel::High,
+        &[format!("{} x", issue::RISKY_SERVICE_PRINCIPAL)],
+    );
+    identity.principal_kind = AuditPrincipalKind::ManagedIdentity;
+    ts::mock_ok(
+        "get_cached_audit",
+        &AuditRunResult {
+            items: vec![identity],
+            total_apps: 1,
+            ..cached_run()
+        },
+    );
+    let m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("Risky service principal (Identity Protection)")).await;
+    m.session
+        .tenant_ui
+        .audit_expanded_group
+        .set(Some("risky_service_principal".to_string()));
+    ts::wait_for(|| ts::query(".finding-group__blurb").is_some()).await;
+    let blurb = ts::query(".finding-group__blurb")
+        .and_then(|el| el.text_content())
+        .unwrap_or_default();
+    for fact in [
+        "A managed identity can't be disabled like an app: remove its Azure role assignments",
+        "A user-assigned identity can also be detached",
+        "up to 24 hours",
+    ] {
+        assert!(blurb.contains(fact), "{fact}: {blurb}");
+    }
+}
+
+/// The line does not depend on an empty list: a run full of findings is where
+/// a missing principal is easiest to overlook.
+#[wasm_bindgen_test]
+async fn an_unmatched_risky_principal_is_said_beside_other_findings() {
+    ts::reset();
+    ts::mock_ok(
+        "get_cached_audit",
+        &AuditRunResult {
+            unmatched_risky_principals: 1,
+            ..cached_run()
+        },
+    );
+    let _m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("Missing or single owner")).await;
+    let strip = strip_text();
+    assert!(
+        strip.contains("Identity Protection flags 1 principal this audit couldn't match. Check it"),
+        "{strip}"
+    );
 }
 
 #[wasm_bindgen_test]

@@ -84,6 +84,7 @@ fn mount_home(p: TenantConsentPostureDto) -> ts::Mounted {
         Some(jiff::Timestamp::now().to_string()),
         false,
         None,
+        0,
     );
     ts::mock_ok("get_cached_audit_summary", &Some(summary));
     ts::mock_ok("get_tenant_consent_posture", &p);

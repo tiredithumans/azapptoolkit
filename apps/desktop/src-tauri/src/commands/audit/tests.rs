@@ -3,15 +3,16 @@
 use super::*;
 use jiff::SignedDuration;
 
+use super::export::cached_run_coverage;
 use super::prefetch::{
     GraphUsage, UsagePrefetch, ca_pre_acquire_outcome, conditional_access_outcome,
     graph_usage_from_tables, held_directory_roles, prefetch_admin_consent_grants,
-    prefetch_directory_roles, prefetch_office365_role_grants, risky_service_principals_outcome,
-    sign_in_activity_outcome, sign_in_pre_acquire_outcome,
+    prefetch_directory_roles, prefetch_office365_role_grants, risky_pre_acquire_outcome,
+    risky_service_principals_outcome, sign_in_activity_outcome, sign_in_pre_acquire_outcome,
 };
 use super::run::await_usage;
 use super::score::{
-    ExpiryNames, apply_grant_expiries_with, apply_graph_usage, apply_network_locks,
+    ExpiryNames, SpAdmission, apply_grant_expiries_with, apply_graph_usage, apply_network_locks,
     combine_granted_roles, derive_orgwide_mail_scopes, ews_full_access_holders,
     merge_granted_roles, score_one, score_sp_only, sp_audit_candidates,
 };
@@ -34,7 +35,7 @@ use azapptoolkit_core::token::{BearerProvider, StaticTokenProvider, TokenError};
 use azapptoolkit_graph::GraphClient;
 
 use crate::dto::audit::{
-    AuditCoverageGap, AuditExportCoverage, CachedAuditSummary, MAILBOX_SCOPING_UNRESOLVED,
+    AuditCoverageGap, AuditExportCoverage, MAILBOX_SCOPING_UNRESOLVED, risky_principals_unmatched,
 };
 
 #[test]
@@ -173,6 +174,7 @@ fn the_cached_run_is_stored_typed_and_summarized_from_its_own_stamp() {
             true,
             true,
             Some(90),
+            3,
         )),
     );
     let run = cache
@@ -189,12 +191,7 @@ fn the_cached_run_is_stored_typed_and_summarized_from_its_own_stamp() {
             .is_none(),
         "an untyped read of the typed run entry must miss"
     );
-    let summary = CachedAuditSummary::from_items(
-        run.items(),
-        Some(run.completed_at.clone()),
-        run.credential_policy_available,
-        run.credential_policy_max_days,
-    );
+    let summary = run.summary();
     assert_eq!(
         summary.completed_at.as_deref(),
         Some("2026-01-01T00:00:00Z")
@@ -203,6 +200,11 @@ fn the_cached_run_is_stored_typed_and_summarized_from_its_own_stamp() {
     // The policy state survives the round trip into the Home summary.
     assert_eq!(summary.credential_policy_max_days, Some(90));
     assert!(summary.credential_policy_available);
+    // A run with flagged principals it couldn't match is cached, so every read
+    // of the entry has to repeat them: the workbench, Home and the export.
+    assert_eq!(run.result.unmatched_risky_principals, 3);
+    assert_eq!(summary.unmatched_risky_principals, 3);
+    assert_eq!(cached_run_coverage(&run).unmatched_risky_principals, 3);
 }
 
 fn sp(id: &str, app_id: &str, sp_type: Option<&str>) -> ServicePrincipal {
@@ -267,10 +269,10 @@ fn granted(graph: &[(&str, &[&str])]) -> HashMap<String, Vec<ResourcePermission>
     combine_granted_roles(&graph, &HashMap::new())
 }
 
-// The SP-only candidate filter: no local application AND (≥1 application
-// grant on any resource the run reads OR a risky flag from Identity
-// Protection). Managed identities and disabled SPs are candidates; paired and
-// grantless-unflagged SPs are not.
+// The SP-only candidate filter: no local application AND a reason to score
+// (here, ≥1 application grant on any resource the run reads). Managed
+// identities and disabled SPs are candidates; paired and grantless-unflagged
+// SPs are not.
 #[test]
 fn sp_audit_candidates_filters_paired_and_grantless() {
     let local_app_ids: HashSet<String> = ["paired-app".to_string()].into();
@@ -290,8 +292,10 @@ fn sp_audit_candidates_filters_paired_and_grantless() {
     let got: Vec<String> = sp_audit_candidates(
         &index,
         &local_app_ids,
-        &roles,
-        &HashMap::new(),
+        &SpAdmission {
+            granted_roles: Arc::new(roles),
+            ..Default::default()
+        },
         jiff::Timestamp::now(),
     )
     .into_iter()
@@ -326,7 +330,7 @@ fn sp_holding_only_office365_roles_is_a_candidate_and_is_scored() {
         ),
     ]
     .into();
-    let roles = combine_granted_roles(&HashMap::new(), &office);
+    let roles = Arc::new(combine_granted_roles(&HashMap::new(), &office));
     let index = vec![
         sp("sp-ews", "ews-app", Some("Application")),
         sp("sp-exo-admin", "exo-app", Some("ManagedIdentity")),
@@ -335,8 +339,10 @@ fn sp_holding_only_office365_roles_is_a_candidate_and_is_scored() {
     let candidates = sp_audit_candidates(
         &index,
         &HashSet::new(),
-        &roles,
-        &HashMap::new(),
+        &SpAdmission {
+            granted_roles: roles.clone(),
+            ..Default::default()
+        },
         jiff::Timestamp::now(),
     );
     assert_eq!(
@@ -345,22 +351,10 @@ fn sp_holding_only_office365_roles_is_a_candidate_and_is_scored() {
         "every Office 365 holder is a candidate"
     );
 
-    let server_less_ctx = |granted_roles_by_sp| {
-        let cache = Cache::new();
-        let token = StaticTokenProvider::new("tok");
-        let client = Arc::new(GraphClient::with_base_url(
-            "tenant-test",
-            token.clone(),
-            token,
-            cache.clone(),
-            "http://127.0.0.1:9".to_string(),
-        ));
-        ScoreCtx {
-            granted_roles_by_sp,
-            ..score_ctx(client, cache)
-        }
+    let ctx = ScoreCtx {
+        granted_roles_by_sp: roles,
+        ..server_less_ctx()
     };
-    let ctx = server_less_ctx(Arc::new(roles));
     let now = Timestamp::now();
     let by_id = |id: &str| {
         let sp = candidates.iter().find(|s| s.id == id).unwrap();
@@ -417,6 +411,30 @@ fn ews_holders_are_read_off_the_resource_carrying_map() {
     );
 }
 
+/// One risky-service-principal row in the shape Microsoft documents: `id` and
+/// `appId`, no `servicePrincipalId`.
+fn risky_row(id: &str, app_id: &str, state: &str, level: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "isEnabled": true,
+        "isProcessing": false,
+        "riskLastUpdatedDateTime": "2021-08-14T13:06:51.0451374Z",
+        "riskLevel": level,
+        "riskState": state,
+        "riskDetail": "none",
+        "displayName": "Contoso App",
+        "appId": app_id,
+        "servicePrincipalType": "Application"
+    })
+}
+
+/// The flagged principals of a report holding `rows`.
+fn flagged(rows: Vec<serde_json::Value>) -> Arc<RiskyPrincipals> {
+    Arc::new(RiskyPrincipals::new(
+        serde_json::from_value(serde_json::Value::Array(rows)).unwrap(),
+    ))
+}
+
 #[test]
 fn a_risky_grantless_sp_is_a_candidate_without_any_grant() {
     // Identity Protection flags a managed identity that holds no enumerable
@@ -427,22 +445,125 @@ fn a_risky_grantless_sp_is_a_candidate_without_any_grant() {
         sp("sp-clean-gallery", "gallery-app", Some("Application")),
         sp("sp-risky-mi", "mi-app", Some("ManagedIdentity")),
     ];
-    let risky: HashMap<String, (String, String)> = [(
-        "sp-risky-mi".to_string(),
-        ("confirmedCompromised".to_string(), "high".to_string()),
-    )]
-    .into();
+    let risky = flagged(vec![risky_row(
+        "sp-risky-mi",
+        "mi-app",
+        "confirmedCompromised",
+        "high",
+    )]);
     let got: Vec<String> = sp_audit_candidates(
         &index,
         &HashSet::new(),
-        &HashMap::new(),
-        &risky,
+        &SpAdmission {
+            risky,
+            ..Default::default()
+        },
         jiff::Timestamp::now(),
     )
     .into_iter()
     .map(|s| s.id)
     .collect();
     assert_eq!(got, vec!["sp-risky-mi".to_string()]);
+}
+
+/// A foreign app whose only reach is delegated consent for every user holds no
+/// app role, so the grant matrices never admitted it: `Mail.ReadWrite` across
+/// the tenant was not in the audit at all. It is admitted on a high-risk scope
+/// alone, and its row names that scope, so the operator sees why it is listed.
+#[test]
+fn tenant_wide_high_risk_delegated_consent_admits_an_sp_and_the_row_names_it() {
+    let index = vec![
+        sp("sp-mail", "mail-app", Some("Application")),
+        // The scope every consented app holds, and the least-privilege
+        // Selected model: noise, not a reason to list the app.
+        sp("sp-basic", "basic-app", Some("Application")),
+        sp("sp-selected", "selected-app", Some("Application")),
+        sp("sp-no-consent", "gallery-app", Some("Application")),
+        // Scored by the app-registration phase, never twice.
+        sp("sp-paired", "paired-app", Some("Application")),
+    ];
+    let scopes = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+    let delegated = Arc::new(HashMap::from([
+        (
+            "sp-mail".to_string(),
+            scopes(&["openid", "User.Read", "Mail.ReadWrite"]),
+        ),
+        (
+            "sp-basic".to_string(),
+            scopes(&["openid", "profile", "User.Read"]),
+        ),
+        (
+            "sp-selected".to_string(),
+            scopes(&["User.Read", "Sites.Selected"]),
+        ),
+        ("sp-paired".to_string(), scopes(&["Mail.ReadWrite"])),
+    ]));
+    let now = jiff::Timestamp::now();
+    let candidates = sp_audit_candidates(
+        &index,
+        &HashSet::from(["paired-app".to_string()]),
+        &SpAdmission {
+            delegated_scopes: delegated.clone(),
+            ..Default::default()
+        },
+        now,
+    );
+    let ids: Vec<&str> = candidates.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["sp-mail"]);
+
+    let mut ctx = server_less_ctx();
+    ctx.admin_consent_clients = Arc::new(delegated.keys().cloned().collect());
+    let item = score_sp_only(&candidates[0], &ctx, &delegated, now);
+    assert!(
+        item.issues
+            .iter()
+            .any(|i| i == &format!("{} Mail.ReadWrite", issue::HIGH_RISK_DELEGATED_PERMS)),
+        "the row must name the scope that admitted it: {:?}",
+        item.issues
+    );
+    assert_eq!(item.principal_kind, AuditPrincipalKind::ServicePrincipal);
+}
+
+/// Admission and Rule 13 read one classifier, so no scope can admit a row that
+/// then says nothing. A sample from each half of `is_risky_delegated_scope`:
+/// the ported list, a broad prefix, a write-only prefix and an exact match.
+#[test]
+fn every_admitting_delegated_scope_is_named_on_its_row() {
+    let ctx = server_less_ctx();
+    let now = jiff::Timestamp::now();
+    let index = vec![sp("sp-1", "app-1", Some("Application"))];
+    for scope in [
+        "Directory.AccessAsUser.All",
+        "user_impersonation",
+        "Files.ReadWrite.All",
+        "Sites.FullControl.All",
+        "Policy.ReadWrite.ConditionalAccess",
+        "Calendars.ReadWrite",
+        "User.ReadWrite.All",
+    ] {
+        let delegated = Arc::new(HashMap::from([(
+            "sp-1".to_string(),
+            vec![scope.to_string()],
+        )]));
+        let candidates = sp_audit_candidates(
+            &index,
+            &HashSet::new(),
+            &SpAdmission {
+                delegated_scopes: delegated.clone(),
+                ..Default::default()
+            },
+            now,
+        );
+        assert_eq!(candidates.len(), 1, "{scope} admits the principal");
+        let item = score_sp_only(&candidates[0], &ctx, &delegated, now);
+        assert!(
+            item.issues
+                .iter()
+                .any(|i| i == &format!("{} {scope}", issue::HIGH_RISK_DELEGATED_PERMS)),
+            "{scope}: {:?}",
+            item.issues
+        );
+    }
 }
 
 #[test]
@@ -519,6 +640,7 @@ fn complete(total: usize) -> AuditExportCoverage {
         sign_in_report_available: true,
         completed_at: Some("2026-09-02T09:00:00+00:00".to_string()),
         mailbox_scoping_resolved: true,
+        unmatched_risky_principals: 0,
     }
 }
 
@@ -693,6 +815,33 @@ fn an_unresolved_mailbox_scoping_run_says_so_in_every_export() {
     assert!(!clean.contains(MAILBOX_SCOPING_UNRESOLVED));
 }
 
+/// A flagged principal the run couldn't match has no row in the file, so the
+/// file has to say it exists. The run itself is complete and cacheable.
+#[test]
+fn an_unmatched_risky_principal_is_said_in_every_export() {
+    let items = vec![sample("App A")];
+    let coverage = AuditExportCoverage {
+        unmatched_risky_principals: 2,
+        ..complete(1)
+    };
+    assert!(coverage.is_complete());
+    let line = risky_principals_unmatched(2).unwrap();
+
+    let csv = export_audit_csv(items.clone(), &coverage);
+    assert!(csv.contains(&format!("# {line}")), "{csv}");
+
+    let html = audit_to_html(&items, &coverage);
+    assert!(html.contains(&html_escape(&line)), "{html}");
+
+    let json = audit_to_json(&items, &coverage).expect("serialize");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["unmatched_risky_principals"], serde_json::json!(2));
+    assert_eq!(v["coverage_notes"], serde_json::json!([line]));
+
+    let clean = export_audit_csv(items, &complete(1));
+    assert!(!clean.contains("Identity Protection"), "{clean}");
+}
+
 /// The positive case must stay boring: a complete run's export carries the
 /// counts and the run time, and none of the caveat prose.
 #[test]
@@ -787,7 +936,7 @@ fn score_ctx(client: Arc<GraphClient>, cache: Arc<Cache>) -> ScoreCtx {
         credential_usage_available: false,
         credential_activity_map: Arc::default(),
         risky_available: false,
-        risky_by_sp: Arc::default(),
+        risky: Arc::default(),
         app_policy_available: false,
         app_policy: Arc::default(),
         ca_available: false,
@@ -813,6 +962,21 @@ async fn mock_sp_lookup(server: &wiremock::MockServer, response: wiremock::Respo
         .respond_with(response)
         .mount(server)
         .await;
+}
+
+/// A [`ScoreCtx`] over a client that can reach nothing, for the SP-only phase:
+/// it scores from the run's prefetched maps alone.
+fn server_less_ctx() -> ScoreCtx {
+    let cache = Cache::new();
+    let token = StaticTokenProvider::new("tok");
+    let client = Arc::new(GraphClient::with_base_url(
+        "tenant-test",
+        token.clone(),
+        token,
+        cache.clone(),
+        "http://127.0.0.1:9".to_string(),
+    ));
+    score_ctx(client, cache)
 }
 
 fn graph_over(server: &wiremock::MockServer, token: Arc<dyn BearerProvider>) -> ScoreCtx {
@@ -1049,8 +1213,9 @@ async fn an_unentitled_sign_in_report_is_unavailable_not_a_gap() {
 /// The pre-acquire half: a token endpoint that never gave Entra's verdict —
 /// unreachable (`AuthError::Http` → `network`), still busy after its retries
 /// (`ServiceUnavailable`) or answered by a proxy (`UnexpectedResponder`) — is
-/// the transient gap; a missing consent is the grant button, not a gap; an
-/// unclassified `/token` refusal stays unavailable.
+/// the transient gap for every check that needs its own token; a missing
+/// consent is the grant button, not a gap; an unclassified `/token` refusal
+/// stays unavailable.
 #[test]
 fn a_failed_pre_acquire_is_a_gap_only_when_entra_never_answered() {
     use azapptoolkit_auth::AuthError;
@@ -1070,12 +1235,34 @@ fn a_failed_pre_acquire_is_a_gap_only_when_entra_never_answered() {
         let (available, consent_required, _, gap) = sign_in_pre_acquire_outcome(&ui);
         assert!(!available && !consent_required, "{}", ui.code);
         assert_eq!(gap, Some(AuditCoverageGap::SignInActivity), "{}", ui.code);
+
+        // The compromised-principal check used to read every one of these as
+        // "not available in this tenant", so the run cached itself as complete.
+        let (available, _, gap) = risky_pre_acquire_outcome(&ui);
+        assert!(!available, "{}", ui.code);
+        assert_eq!(
+            gap,
+            Some(AuditCoverageGap::RiskyServicePrincipals),
+            "{}",
+            ui.code
+        );
+
+        let (available, _, gap) = ca_pre_acquire_outcome(&ui);
+        assert!(!available, "{}", ui.code);
+        assert_eq!(
+            gap,
+            Some(AuditCoverageGap::ConditionalAccess),
+            "{}",
+            ui.code
+        );
     }
-    assert!(!run_is_cacheable(
-        false,
-        false,
-        &[AuditCoverageGap::SignInActivity]
-    ));
+    for gap in [
+        AuditCoverageGap::SignInActivity,
+        AuditCoverageGap::RiskyServicePrincipals,
+        AuditCoverageGap::ConditionalAccess,
+    ] {
+        assert!(!run_is_cacheable(false, false, &[gap]), "{gap:?}");
+    }
 
     let (_, consent_required, _, gap) =
         sign_in_pre_acquire_outcome(&UiError::new("consent_required", "AADSTS65001", false));
@@ -1086,6 +1273,15 @@ fn a_failed_pre_acquire_is_a_gap_only_when_entra_never_answered() {
         sign_in_pre_acquire_outcome(&UiError::new("token_exchange", "HTTP 400", true));
     assert!(!consent_required);
     assert_eq!(gap, None);
+
+    // Entra's own refusals say the tenant can't use the check today:
+    // unavailable, never a permanent degraded banner.
+    for code in ["consent_required", "token_exchange", "interaction_required"] {
+        let ui = UiError::new(code, "refused", false);
+        let (available, _, gap) = risky_pre_acquire_outcome(&ui);
+        assert!(!available, "{code}");
+        assert_eq!(gap, None, "{code}");
+    }
 }
 
 #[tokio::test]
@@ -1154,8 +1350,8 @@ async fn a_throttled_risky_report_is_retried_and_leaves_no_gap() {
         &server,
         wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "value": [
-                { "id": "r-1", "servicePrincipalId": "sp-1", "riskState": "atRisk", "riskLevel": "medium" },
-                { "id": "r-2", "servicePrincipalId": "sp-2", "riskState": "dismissed" }
+                risky_row("sp-1", "app-1", "atRisk", "medium"),
+                risky_row("sp-2", "app-2", "dismissed", "none"),
             ]
         })),
     )
@@ -1168,10 +1364,235 @@ async fn a_throttled_risky_report_is_retried_and_leaves_no_gap() {
     assert!(available);
     assert_eq!(gap, None, "a throttle the retries rode out is not a gap");
     assert_eq!(
-        risky.get("sp-1"),
-        Some(&("atRisk".to_string(), "medium".to_string()))
+        risky.flag_for(Some("sp-1"), "app-1"),
+        Some(("atRisk", "medium"))
     );
-    assert!(!risky.contains_key("sp-2"), "only flagged states are kept");
+    assert_eq!(
+        risky.flag_for(Some("sp-2"), "app-2"),
+        None,
+        "only flagged states are kept"
+    );
+}
+
+/// Microsoft's own example response, from the wire to the finding. The model
+/// used to read a `servicePrincipalId` Graph never sends, so every row lost its
+/// key and Rule 22 fired for nobody while the run said the check had run; the
+/// fixtures here invented the same field, so nothing noticed.
+#[tokio::test]
+async fn microsofts_documented_risky_row_becomes_a_finding_on_both_kinds_of_row() {
+    // https://learn.microsoft.com/graph/api/identityprotectionroot-list-riskyserviceprincipals
+    const DOCUMENTED: &str = r##"{
+      "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#riskyServicePrincipal",
+      "value": [
+        {
+          "id": "9089a539-a539-9089-39a5-899039a58990",
+          "isEnabled": true,
+          "isProcessing": false,
+          "riskLastUpdatedDateTime": "2021-08-14T13:06:51.0451374Z",
+          "riskLevel": "high",
+          "riskState": "atRisk",
+          "riskDetail": "none",
+          "displayName": "Contoso App",
+          "appId": "b55552fe-a272-4b56-990b-95038d917878",
+          "servicePrincipalType": "Application"
+        }
+      ]
+    }"##;
+    const SP_ID: &str = "9089a539-a539-9089-39a5-899039a58990";
+    const APP_ID: &str = "b55552fe-a272-4b56-990b-95038d917878";
+    let server = wiremock::MockServer::start().await;
+    mock_risky_report(
+        &server,
+        wiremock::ResponseTemplate::new(200).set_body_raw(DOCUMENTED, "application/json"),
+    )
+    .await;
+    let (available, risky, gap) = risky_service_principals_outcome(
+        risky_client(&server).list_risky_service_principals().await,
+    );
+    assert!(available);
+    assert_eq!(gap, None);
+
+    // No app registration here: the flag alone admits the principal.
+    let now = Timestamp::now();
+    let candidates = sp_audit_candidates(
+        &[
+            sp(SP_ID, APP_ID, Some("Application")),
+            sp("sp-clean", "app-clean", Some("Application")),
+        ],
+        &HashSet::new(),
+        &SpAdmission {
+            risky: risky.clone(),
+            ..Default::default()
+        },
+        now,
+    );
+    let ids: Vec<&str> = candidates.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, [SP_ID]);
+    let mut ctx = server_less_ctx();
+    ctx.risky_available = true;
+    ctx.risky = risky;
+    let sp_row = score_sp_only(&candidates[0], &ctx, &HashMap::new(), now);
+
+    // An app registration, whose principal the run's SP index holds.
+    ctx.run_sps = RunSps::new(Arc::new(vec![sp(SP_ID, APP_ID, Some("Application"))]));
+    let app = Application {
+        app_id: APP_ID.into(),
+        ..bare_app()
+    };
+    let app_row = score_one(&ctx, &app, None).await.expect("scores");
+
+    for row in [sp_row, app_row] {
+        assert_eq!(row.sp_risk_state.as_deref(), Some("atRisk"));
+        assert_eq!(row.sp_risk_level.as_deref(), Some("high"));
+        assert!(
+            row.issues
+                .iter()
+                .any(|i| i.starts_with(issue::RISKY_SERVICE_PRINCIPAL)),
+            "{:?}: {:?}",
+            row.principal_kind,
+            row.issues
+        );
+    }
+}
+
+/// Either key is enough, in any letter case; an omitted one matches nothing,
+/// so a row without an `appId` can't flag a principal without one.
+#[test]
+fn a_risky_row_matches_by_object_id_or_app_id() {
+    let mut no_app = risky_row("SP-ONE", "", "atRisk", "low");
+    no_app["appId"] = serde_json::Value::Null;
+    let mut no_ids = risky_row("", "", "atRisk", "low");
+    no_ids.as_object_mut().unwrap().remove("id");
+    let risky = flagged(vec![
+        no_app,
+        // An `id` that is not the directory object id.
+        risky_row("some-other-id", "APP-TWO", "confirmedCompromised", "hidden"),
+        no_ids,
+    ]);
+    let hit = |id: Option<&str>, app_id: &str| risky.flag_for(id, app_id);
+    assert_eq!(hit(Some("sp-one"), "app-one"), Some(("atRisk", "low")));
+    let two = Some(("confirmedCompromised", "hidden"));
+    assert_eq!(hit(Some("sp-two"), "app-two"), two);
+    // An app registration whose principal the run never found.
+    assert_eq!(hit(None, "app-two"), two);
+    assert_eq!(hit(Some("sp-three"), ""), None);
+    assert_eq!(hit(None, ""), None);
+}
+
+/// Rows that reach one principal, by whichever key, report the worse one.
+#[test]
+fn the_worse_of_two_risky_rows_wins() {
+    let same_key = flagged(vec![
+        risky_row("sp-1", "app-1", "atRisk", "high"),
+        risky_row("sp-1", "app-1", "confirmedCompromised", "low"),
+        risky_row("sp-2", "app-2", "atRisk", "hidden"),
+        risky_row("sp-2", "app-2", "atRisk", "medium"),
+    ]);
+    assert_eq!(
+        same_key.flag_for(Some("sp-1"), "app-1"),
+        Some(("confirmedCompromised", "low"))
+    );
+    assert_eq!(
+        same_key.flag_for(Some("sp-2"), "app-2"),
+        Some(("atRisk", "medium"))
+    );
+    // One row by object id, the other by `appId`, in both orders.
+    let by_id = risky_row("sp-1", "elsewhere", "atRisk", "high");
+    let by_app = risky_row("elsewhere", "app-1", "confirmedCompromised", "high");
+    for rows in [
+        vec![by_id.clone(), by_app.clone()],
+        vec![by_app.clone(), by_id.clone()],
+    ] {
+        assert_eq!(
+            flagged(rows).flag_for(Some("sp-1"), "app-1"),
+            Some(("confirmedCompromised", "high"))
+        );
+    }
+}
+
+/// A flagged principal the run holds no row for is counted, so the run can say
+/// so instead of losing it.
+#[test]
+fn risky_rows_that_match_nothing_are_counted() {
+    let risky = flagged(vec![
+        risky_row("SP-1", "x", "atRisk", "high"),
+        risky_row("x", "APP-2", "atRisk", "high"),
+        // Only the registration is known: the SP index missed its principal.
+        risky_row("y", "app-3", "atRisk", "high"),
+        risky_row("gone", "gone-app", "confirmedCompromised", "high"),
+        risky_row("gone-2", "", "atRisk", "low"),
+        risky_row("cleared", "cleared-app", "dismissed", "none"),
+    ]);
+    let index = [
+        sp("sp-1", "app-1", Some("Application")),
+        sp("sp-2", "app-2", Some("Application")),
+        // Graph omits `appId` for some kinds: no match for an omitted one.
+        sp("sp-3", "", Some("Application")),
+    ];
+    assert_eq!(risky.unmatched(&index, ["app-3"].into_iter()), 2);
+    assert_eq!(risky.unmatched(&[], std::iter::empty()), 5);
+    assert_eq!(flagged(vec![]).unmatched(&index, std::iter::empty()), 0);
+}
+
+/// The other cause: a `riskState` this version doesn't know is neither a flag
+/// nor proof of safety. It counts even when it is all the report holds and its
+/// principal is one the run read, while the four settled states never do.
+#[test]
+fn a_risk_state_this_version_does_not_know_counts_as_unmatched() {
+    let index = [sp("sp-1", "app-1", Some("Application"))];
+    let count = |rows| flagged(rows).unmatched(&index, std::iter::empty());
+    let mut no_state = risky_row("sp-1", "app-1", "atRisk", "high");
+    no_state["riskState"] = serde_json::Value::Null;
+
+    assert_eq!(
+        count(vec![risky_row(
+            "sp-1",
+            "app-1",
+            "unknownFutureValue",
+            "high"
+        )]),
+        1
+    );
+    assert_eq!(count(vec![no_state.clone()]), 1);
+    for settled in ["none", "confirmedSafe", "remediated", "dismissed"] {
+        assert_eq!(
+            count(vec![risky_row("gone", "gone-app", settled, "none")]),
+            0,
+            "{settled}"
+        );
+    }
+    // Beside a matched flag, and added to one that matches nothing.
+    let matched = risky_row("sp-1", "app-1", "atRisk", "high");
+    assert_eq!(count(vec![matched, no_state.clone()]), 1);
+    let gone = risky_row("gone", "gone-app", "atRisk", "high");
+    assert_eq!(count(vec![gone, no_state]), 2);
+    // An unknown state is never shown as a flag.
+    let unknown = flagged(vec![risky_row("sp-1", "app-1", "somethingNew", "high")]);
+    assert_eq!(unknown.flag_for(Some("sp-1"), "app-1"), None);
+}
+
+/// The SP index can fail or stop at its cap. An app registration's `appId` is
+/// known anyway, so its flag survives with no service principal in hand (and
+/// with nothing to disable, no Fix).
+#[tokio::test]
+async fn a_risky_app_is_flagged_even_when_its_service_principal_is_unknown() {
+    let server = wiremock::MockServer::start().await;
+    mock_sp_lookup(
+        &server,
+        wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({"value": []})),
+    )
+    .await;
+    let mut ctx = graph_over(&server, StaticTokenProvider::new("tok"));
+    ctx.risky_available = true;
+    ctx.risky = flagged(vec![risky_row(
+        "sp-1",
+        "app-1",
+        "confirmedCompromised",
+        "high",
+    )]);
+    let item = score_one(&ctx, &bare_app(), None).await.expect("scores");
+    assert_eq!(item.sp_risk_state.as_deref(), Some("confirmedCompromised"));
+    assert!(item.remediations.is_empty(), "{:?}", item.remediations);
 }
 
 /// What the retries cannot clear is still the gap, and an unlicensed tenant's
@@ -1364,9 +1785,8 @@ async fn a_dead_session_during_the_sp_lookup_stops_the_run() {
     assert_eq!(classify_audit_failure(&err), AuditFailure::SessionDead);
 }
 
-/// Rule 22 end-to-end at the command layer: the run's tenant-wide risky map
-/// joins onto the app row by the SP's object id, and a risky AND unused SP
-/// keeps exactly one DisableSignIn fix (the risky pass attaches it first; the
+/// Rule 22 end-to-end at the command layer: the run's tenant-wide risky report
+/// joins onto the app row, and a risky AND unused SP keeps exactly one DisableSignIn fix (the risky pass attaches it first; the
 /// unused post-pass must not stack a second).
 #[tokio::test]
 async fn a_risky_sp_anchors_its_row_at_high_with_one_disable_fix() {
@@ -1380,10 +1800,7 @@ async fn a_risky_sp_anchors_its_row_at_high_with_one_disable_fix() {
     .await;
     let mut ctx = graph_over(&server, StaticTokenProvider::new("tok"));
     ctx.risky_available = true;
-    ctx.risky_by_sp = Arc::new(HashMap::from([(
-        "sp-1".to_string(),
-        ("atRisk".to_string(), "high".to_string()),
-    )]));
+    ctx.risky = flagged(vec![risky_row("sp-1", "app-1", "atRisk", "high")]);
     // Old + never signed in: the unused post-pass runs too, so this pins the
     // dedupe as well as the join.
     let app = Application {
@@ -1413,24 +1830,29 @@ async fn a_risky_sp_anchors_its_row_at_high_with_one_disable_fix() {
 }
 
 /// The `unavailable` half of the Rule 22 contract: when the report could not
-/// be read, `risk_for` answers `None` even for a principal that IS in the
-/// map — the run must not fire a security finding on an unchecked assumption.
+/// be read, `risk_for` answers `None` even for a principal that IS
+/// flagged — the run must not fire a security finding on an unchecked assumption.
 #[tokio::test]
 async fn risk_for_is_silent_while_the_report_is_unavailable() {
     // No request is ever made; the mock server just hosts the client.
     let server = wiremock::MockServer::start().await;
     let mut ctx = graph_over(&server, StaticTokenProvider::new("tok"));
-    ctx.risky_by_sp = Arc::new(HashMap::from([(
-        "sp-1".to_string(),
-        ("confirmedCompromised".to_string(), "high".to_string()),
-    )]));
+    ctx.risky = flagged(vec![risky_row(
+        "sp-1",
+        "app-1",
+        "confirmedCompromised",
+        "high",
+    )]);
     assert!(
-        ctx.risk_for("sp-1").is_none(),
+        ctx.risk_for(Some("sp-1"), "app-1").is_none(),
         "a present entry must not fire while risky_available is false"
     );
     ctx.risky_available = true;
-    assert_eq!(ctx.risk_for("sp-1"), Some(("confirmedCompromised", "high")));
-    assert!(ctx.risk_for("sp-absent").is_none());
+    assert_eq!(
+        ctx.risk_for(Some("sp-1"), "app-1"),
+        Some(("confirmedCompromised", "high"))
+    );
+    assert!(ctx.risk_for(Some("sp-absent"), "app-absent").is_none());
 }
 
 /// F259 end-to-end at the command layer: the run's tenant-wide credential
@@ -2349,16 +2771,11 @@ fn sp_audit_candidates_admits_a_passed_expiry() {
             ..Default::default()
         },
     ];
-    let got: Vec<String> = sp_audit_candidates(
-        &index,
-        &HashSet::new(),
-        &HashMap::new(),
-        &HashMap::new(),
-        now,
-    )
-    .into_iter()
-    .map(|s| s.id)
-    .collect();
+    let got: Vec<String> =
+        sp_audit_candidates(&index, &HashSet::new(), &SpAdmission::default(), now)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
     assert_eq!(got, vec!["sp-past", "sp-typo"]);
 }
 

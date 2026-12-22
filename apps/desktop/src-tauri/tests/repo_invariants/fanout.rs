@@ -571,20 +571,20 @@ const PAGING_HELPERS: &[&str] = &[
     "scan_directory_capped(",
 ];
 
-/// What counts as asking for a page size: `$top` as a query pair or inline in
-/// a URL, the shared constants, or the `Prefer: odata.maxpagesize` header a
-/// collection whose `$top` ceiling is too low uses instead.
+/// What counts as asking for the largest page: the shared `$top` constants, or
+/// the `Prefer: odata.maxpagesize` header a collection whose `$top` ceiling is
+/// too low uses instead. A `$top` with a size of its own does not: a smaller
+/// page is more serial round trips, so it needs a reason in `PAGE_SIZE_EXEMPT`.
 const PAGE_SIZE_EVIDENCE: &[&str] = &[
-    "\"$top\"",
-    "$top=",
     "MAX_PAGE_SIZE",
     "DEFAULT_APP_PAGE_SIZE",
     "odata.maxpagesize",
 ];
 
-/// Paged reads that legitimately send no page size of their own, each with the
-/// reason. Every entry must still match a real call site (a stale exemption
-/// fails the rule), so this cannot quietly grow into an allowlist.
+/// Paged reads that legitimately send no page size, or a smaller one of their
+/// own, each with the reason. Every entry must still match a real call site (a
+/// stale exemption fails the rule), so this cannot quietly grow into an
+/// allowlist.
 const PAGE_SIZE_EXEMPT: &[(&str, &str, &str)] = &[
     (
         "admin_units.rs",
@@ -611,10 +611,23 @@ const PAGE_SIZE_EXEMPT: &[(&str, &str, &str)] = &[
         "list_federated_credentials",
         "Graph caps federated credentials at 20 per app, so one default page holds them all",
     ),
+    (
+        "directory.rs",
+        "list_risky_service_principals",
+        "sends $top=500: Microsoft states no maximum for this list but 500 for its siblings \
+         riskyUsers and riskDetections, and a refused page size would fail the whole check — \
+         pinned by risky_service_principals_parse_and_follow_paging",
+    ),
+    (
+        "sharepoint.rs",
+        "list_all_sites",
+        "sends $top=200 to the site search: not a directory collection, and a size chosen \
+         before this rule looked at sizes",
+    ),
 ];
 
 /// One entry per paging-helper call site in `src`: the enclosing function and
-/// whether that function's own body asks for a page size. Comment lines never
+/// whether that function's own body asks for the largest page. Comment lines never
 /// count either way — `functions_in` drops them, so a doc line that names a
 /// helper is not a call and a comment that names `$top` is not a request.
 fn paged_read_sites(src: &str) -> Vec<(String, bool)> {
@@ -697,7 +710,7 @@ fn every_paged_graph_read_sends_a_page_size() {
     );
     assert!(
         offenders.is_empty(),
-        "paged Graph read(s) with no page size: {offenders:#?}\n\
+        "paged Graph read(s) with no page size, or a smaller one of their own: {offenders:#?}\n\
          Paging is serial, so Graph's default page of 100 multiplies the round trips of the whole \
          read. Send `(\"$top\", MAX_PAGE_SIZE)` (or `$top={{MAX_PAGE_SIZE}}` in the URL, or \
          `Prefer: odata.maxpagesize` where `$top` is capped lower), or add a justified entry to \
@@ -706,8 +719,8 @@ fn every_paged_graph_read_sends_a_page_size() {
     for (file, func, _) in PAGE_SIZE_EXEMPT {
         assert!(
             exemptions_hit.contains(&(file, func)),
-            "stale page-size exemption `{file}::{func}` — it matches no unsized paged read; \
-             remove it"
+            "stale page-size exemption `{file}::{func}` — it matches no paged read without the \
+             shared page size; remove it"
         );
     }
 }
@@ -737,6 +750,18 @@ fn the_page_size_rule_fires_on_a_read_without_top() {
     assert_eq!(
         paged_read_sites(sized_read),
         vec![("list_things".to_string(), true)]
+    );
+
+    // A size of its own is not the shared one: it needs a listed reason.
+    let own_size = r#"
+    pub async fn list_things(&self) -> Result<Vec<Thing>> {
+        let page = self.scoped_get(token, "/things?$top=200").await?;
+        self.collect_pages_from(page, |u| self.scoped_get(token, &u)).await
+    }
+"#;
+    assert_eq!(
+        paged_read_sites(own_size),
+        vec![("list_things".to_string(), false)]
     );
 
     let doc_only = r#"

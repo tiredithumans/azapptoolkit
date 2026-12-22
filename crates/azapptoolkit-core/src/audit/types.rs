@@ -538,11 +538,12 @@ pub enum RemediationKind {
     /// which already re-resolves every input live. A wrapper would add a second
     /// entry point to the same guarded flow and nothing else.
     MigrateApplicationAccessPolicy,
-    /// Disable sign-in for an *unused* app (no sign-in past [`UNUSED_APP_DAYS`])
-    /// by setting `accountEnabled: false` on its service principal. Safe because
-    /// it is reversible — re-enable any time from the enterprise app's Overview.
-    /// Attached by the audit *runner*, not `score_application`: `unused` is a
-    /// runner post-pass flag (the sign-in report is fetched separately).
+    /// Disable sign-in by setting `accountEnabled: false` on the service
+    /// principal, for an *unused* app (no sign-in past [`UNUSED_APP_DAYS`]) or a
+    /// principal Identity Protection flags as risky, managed identities excepted.
+    /// Safe because it is reversible — re-enable any time from the enterprise
+    /// app's Overview. Attached by two runner post-passes, not
+    /// `score_application`: both reports are fetched separately.
     DisableSignIn,
     /// Revoke the grants whose expiry date has passed (Rule 25) and, on an app
     /// registration, remove them from its API permissions. Safe because the
@@ -678,7 +679,8 @@ pub struct AuditItem {
     /// not confuse with [`Self::risk_level`], this app's computed level.
     #[serde(default)]
     pub sp_risk_state: Option<String>,
-    /// The report's `riskLevel` (`low`/`medium`/`high`) for the same flag.
+    /// The report's `riskLevel` (`low`/`medium`/`high`, or `hidden` when
+    /// Microsoft withholds it) for the same flag.
     #[serde(default)]
     pub sp_risk_level: Option<String>,
     /// Rule 24: the held Microsoft Graph application permissions Microsoft
@@ -779,7 +781,8 @@ pub mod issue {
     /// Identity Protection's risky-service-principal report flags this
     /// principal `confirmedCompromised` or `atRisk`. Carries the
     /// [`super::RemediationKind::DisableSignIn`] fix when the SP is still
-    /// enabled (disabling it stops token issuance, reversibly).
+    /// enabled (disabling it stops token issuance, reversibly) and is not a
+    /// managed identity, which can't be disabled like an app.
     pub const RISKY_SERVICE_PRINCIPAL: &str = "Risky service principal";
     /// Sign-in audience reaches beyond this directory (multi-tenant, or
     /// multi-tenant + personal Microsoft accounts).

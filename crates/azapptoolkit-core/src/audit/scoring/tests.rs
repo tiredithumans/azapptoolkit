@@ -2929,6 +2929,44 @@ fn risky_flag_offers_disable_sign_in_only_while_enabled_and_once() {
     assert_eq!(fixes, 1, "{:?}", item.remediations);
 }
 
+/// Microsoft: a managed identity can't be disabled like an app. So the row
+/// offers no Disable sign-in, and has to say what works instead.
+#[test]
+fn a_risky_managed_identity_is_told_to_lose_its_access_not_its_sign_in() {
+    let risky = |kind: &str| {
+        let sp = SpAuditInput {
+            account_enabled: Some(true),
+            service_principal_type: Some(kind.to_string()),
+            ..base_sp()
+        };
+        let mut item = score_service_principal(&sp, &sp_perms(&[]), now());
+        item.sp_risk_state = Some("atRisk".into());
+        apply_service_principal_risk(&mut item);
+        item
+    };
+    let app = risky("Application");
+    assert_eq!(app.remediations.len(), 1);
+    assert_eq!(app.remediations[0].kind, RemediationKind::DisableSignIn);
+
+    let identity = risky("ManagedIdentity");
+    assert_eq!(identity.risk_score, app.risk_score);
+    assert!(
+        identity.remediations.is_empty(),
+        "{:?}",
+        identity.remediations
+    );
+    let advice = identity.recommendations.join(" ");
+    for fact in [
+        "remove its Azure role assignments",
+        // Never of any managed identity: a system-assigned one can't be detached.
+        "A user-assigned identity can also be detached",
+        "up to 24 hours",
+    ] {
+        assert!(advice.contains(fact), "{fact}: {advice}");
+    }
+    assert!(!advice.contains("disable sign-in"), "{advice}");
+}
+
 #[test]
 fn risky_flag_applies_to_sp_only_rows_too() {
     let mut item = score_service_principal(&base_sp(), &sp_perms(&[]), now());

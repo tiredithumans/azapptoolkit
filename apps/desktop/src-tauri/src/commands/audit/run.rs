@@ -29,7 +29,7 @@ use super::prefetch::{
     prefetch_sp_index,
 };
 use super::score::{
-    apply_grant_expiries_with, apply_graph_usage, combine_granted_roles,
+    SpAdmission, apply_grant_expiries_with, apply_graph_usage, combine_granted_roles,
     derive_orgwide_mail_scopes, ews_full_access_holders, resolve_expiry_names, score_one,
     score_sp_only, sp_audit_candidates,
 };
@@ -203,7 +203,7 @@ pub async fn run_audit(
         // ONE tenant-wide Identity Protection risky-service-principal read
         // (needs IdentityRiskyServicePrincipal.Read.All + a Workload Identities
         // premium license). Feeds Rule 22 for BOTH phases: risky grantless SPs
-        // are admitted to the SP-only candidate set by this map, not by grants.
+        // are admitted to the SP-only candidate set by this report, not by grants.
         prefetch_risky_service_principals(&state, &client, &tenant_id),
         // ONE tenant-wide `Get-ApplicationAccessPolicy` read → the legacy-policy
         // verdict per appId. The per-app RBAC probe deliberately skips the AAP
@@ -231,7 +231,7 @@ pub async fn run_audit(
     let (sign_in_available, sign_in_consent_required, sign_in_map, sign_in_gap) = sign_in;
     let (credential_usage_available, credential_activity_map) = credential_usage;
     let (app_policy_available, app_policy) = app_policy;
-    let (risky_available, risky_by_sp, risky_gap) = risky_sps;
+    let (risky_available, risky, risky_gap) = risky_sps;
     let (legacy_policies, legacy_read_failed) = legacy_policies;
     let (ca_available, ca_policies, ca_gap) = conditional_access;
     let (directory_roles, roles_gap) = directory_roles;
@@ -270,9 +270,8 @@ pub async fn run_audit(
 
     // SP-only phase candidates: service principals whose appId has NO local
     // application object (foreign enterprise apps, managed identities, orphaned
-    // SPs) and that hold at least one application-permission grant on Graph,
-    // Exchange Online or SharePoint Online — OR are flagged risky by Identity
-    // Protection, so a risky grantless principal is still scored.
+    // SPs) and that this run's reads give a reason to score — see
+    // `sp_audit_candidates` for each admission path.
     let local_app_ids: HashSet<String> = apps.iter().map(|a| a.app_id.clone()).collect();
     // One clock for every expiry judgement in the run (Rule 25's admission,
     // the SP-only scoring and the post-pass), so a run that crosses UTC
@@ -281,11 +280,28 @@ pub async fn run_audit(
     let sp_candidates = sp_audit_candidates(
         &sp_index,
         &local_app_ids,
-        &granted_roles_by_sp,
-        &risky_by_sp,
+        &SpAdmission {
+            granted_roles: granted_roles_by_sp.clone(),
+            delegated_scopes: delegated_scopes_by_client.clone(),
+            risky: risky.clone(),
+        },
         now,
     );
     let total = apps.len() + sp_candidates.len();
+    // Flagged principals no row can show. On the result rather than only in the
+    // log: the index can be an hour old, so one of them may be an app consented
+    // and flagged since. Not a coverage gap: a principal deleted while flagged
+    // would mark every run of that tenant incomplete. An incomplete index
+    // already is one (`ServicePrincipalIndex`).
+    let unmatched_risky_principals =
+        risky.unmatched(&sp_index, apps.iter().map(|a| a.app_id.as_str()));
+    if unmatched_risky_principals > 0 {
+        tracing::warn!(
+            unmatched_risky_principals,
+            sp_index_complete = !degraded.contains(&AuditCoverageGap::ServicePrincipalIndex),
+            "audit: Identity Protection flags principals this run has no row for"
+        );
+    }
 
     // Exchange circuit breaker: a genuine auth failure (401 / 403) from the
     // admin API recurs for every app in the run, so the first one opens the
@@ -330,7 +346,7 @@ pub async fn run_audit(
         app_policy_available,
         app_policy: app_policy.clone(),
         risky_available,
-        risky_by_sp,
+        risky,
         ca_available,
         ca_policies,
         directory_roles,
@@ -552,6 +568,7 @@ pub async fn run_audit(
                 mailbox_scoping_resolved,
                 app_policy_available,
                 credential_policy_max_days,
+                unmatched_risky_principals,
             )),
         );
     }
@@ -574,6 +591,7 @@ pub async fn run_audit(
         degraded,
         completed_at: Some(completed_at),
         mailbox_scoping_resolved,
+        unmatched_risky_principals,
     })
 }
 

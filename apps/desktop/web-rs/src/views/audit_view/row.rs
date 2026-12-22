@@ -10,8 +10,8 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
 
-use crate::bindings::remediation;
 use crate::bindings::remediation::{RedundantPermissionsOutcome, RevokeExpiredResult};
+use crate::bindings::{enterprise_application, remediation};
 use crate::components::ui::{Button, ButtonAppearance};
 use crate::state::{Session, use_session};
 use crate::util::plural;
@@ -325,6 +325,7 @@ pub(super) fn AuditRowActions(
                     view! {
                         <DisableSignInAction
                             object_id=oid_disable.clone()
+                            principal_kind=kind
                             app_name=app_name_disable.clone()
                             action=action
                             on_done=done(RemediationKind::DisableSignIn)
@@ -359,13 +360,18 @@ pub(super) fn AuditRowActions(
     }
 }
 
-/// The disable-sign-in fix for an unused app: a button gated by a confirm
-/// dialog naming the app. Sets `accountEnabled: false` on the app's service
-/// principal — reversible any time from the enterprise app's Overview toggle,
-/// which is why a plain confirm (no typed keyword) suffices.
+/// The disable-sign-in fix for an unused app or a principal Identity Protection
+/// flags as risky: a button gated by a confirm dialog naming the app. Sets
+/// `accountEnabled: false` on the app's service principal — reversible any time
+/// from the enterprise app's Overview toggle, which is why a plain confirm (no
+/// typed keyword) suffices.
 #[component]
 fn DisableSignInAction(
+    /// The audit row's object id: the application for an app registration, the
+    /// service principal for a row without one.
     object_id: String,
+    /// Which of the two `object_id` names, so which command disables it.
+    principal_kind: AuditPrincipalKind,
     /// The dialog's subject. Its siblings pass `action.detail`, which names the
     /// credentials or permissions they remove; this action changes the *app*, so
     /// the app is what the dialog has to name. `detail` here is a rationale
@@ -395,7 +401,21 @@ fn DisableSignInAction(
                 busy.set(false);
                 return;
             };
-            let res = remediation::remediate_disable_sign_in(&t.tenant_id, &object_id).await;
+            // The remediation starts from the app registration, which a risky
+            // foreign app doesn't have here.
+            let res = match principal_kind {
+                AuditPrincipalKind::Application => {
+                    remediation::remediate_disable_sign_in(&t.tenant_id, &object_id).await
+                }
+                AuditPrincipalKind::ServicePrincipal | AuditPrincipalKind::ManagedIdentity => {
+                    enterprise_application::set_enterprise_app_account_enabled(
+                        &t.tenant_id,
+                        &object_id,
+                        false,
+                    )
+                    .await
+                }
+            };
             // Sign-out mid-Fix: the toast would surface at the next sign-in.
             if !session.is_active_tenant(&t.tenant_id) {
                 busy.set(false);
@@ -430,8 +450,8 @@ fn DisableSignInAction(
             <ConfirmDialog
                 open=Signal::derive(move || open.get())
                 title="Disable sign-in?"
-                body="Blocks token issuance for this unused app by disabling its service principal. This is reversible — re-enable it anytime from the enterprise app's Overview tab. Nothing is deleted. Re-run the audit afterward to refresh scores."
-                // The modal covers the row it was opened from, and every unused
+                body="Blocks token issuance for this app by disabling its service principal. This is reversible — re-enable it anytime from the enterprise app's Overview tab. Nothing is deleted. Re-run the audit afterward to refresh scores."
+                // The modal covers the row it was opened from, and every
                 // app's dialog is otherwise identical.
                 subject=app_name
                 confirm_label="Disable sign-in"

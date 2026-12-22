@@ -1411,6 +1411,7 @@ fn register_fixtures() {
             audit_run.completed_at.clone(),
             audit_run.credential_policy_available,
             audit_run.credential_policy_max_days,
+            audit_run.unmatched_risky_principals,
         )),
     );
     mock_ok("get_cached_audit", &Some(audit_run));

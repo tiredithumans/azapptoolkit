@@ -10,7 +10,9 @@ use tauri::{AppHandle, State};
 
 use crate::commands::export::{csv_field, write_via_dialog};
 use crate::dto::UiError;
-use crate::dto::audit::{AuditCoverageGap, AuditExportCoverage, MAILBOX_SCOPING_UNRESOLVED};
+use crate::dto::audit::{
+    AuditCoverageGap, AuditExportCoverage, MAILBOX_SCOPING_UNRESOLVED, risky_principals_unmatched,
+};
 use crate::state::AppState;
 
 use super::cache::{CachedAuditRun, audit_cache_key};
@@ -81,7 +83,7 @@ pub async fn save_audit_to_file(
 /// stamp is the authority for when the items it holds were produced. Report
 /// availability is reconstructed from the items exactly as `get_cached_audit`
 /// does it.
-fn cached_run_coverage(run: &CachedAuditRun) -> AuditExportCoverage {
+pub(crate) fn cached_run_coverage(run: &CachedAuditRun) -> AuditExportCoverage {
     AuditExportCoverage {
         total_apps: run.items().len(),
         cancelled: false,
@@ -89,8 +91,9 @@ fn cached_run_coverage(run: &CachedAuditRun) -> AuditExportCoverage {
         degraded: Vec::new(),
         sign_in_report_available: run.items().iter().any(|i| i.sign_in_report_available),
         completed_at: Some(run.completed_at.clone()),
-        // The one caveat a cacheable run can still carry.
+        // The two caveats a cacheable run can still carry.
         mailbox_scoping_resolved: run.mailbox_scoping_resolved,
+        unmatched_risky_principals: run.result.unmatched_risky_principals,
     }
 }
 
@@ -147,6 +150,9 @@ fn coverage_sentences(scored: usize, coverage: &AuditExportCoverage) -> Vec<Stri
     if !coverage.mailbox_scoping_resolved {
         out.push(MAILBOX_SCOPING_UNRESOLVED.to_string());
     }
+    out.extend(risky_principals_unmatched(
+        coverage.unmatched_risky_principals,
+    ));
     out
 }
 
@@ -186,6 +192,7 @@ pub(crate) fn audit_to_json(
         degraded: &'a [AuditCoverageGap],
         sign_in_report_available: bool,
         mailbox_scoping_resolved: bool,
+        unmatched_risky_principals: usize,
         /// The caveat sentences, so a consumer that renders the file doesn't
         /// have to re-derive the prose from the flags above.
         coverage_notes: Vec<String>,
@@ -202,6 +209,7 @@ pub(crate) fn audit_to_json(
         degraded: &coverage.degraded,
         sign_in_report_available: coverage.sign_in_report_available,
         mailbox_scoping_resolved: coverage.mailbox_scoping_resolved,
+        unmatched_risky_principals: coverage.unmatched_risky_principals,
         coverage_notes: coverage_sentences(items.len(), coverage),
         items,
     };
@@ -302,7 +310,7 @@ pub(crate) fn export_audit_csv(items: Vec<AuditItem>, coverage: &AuditExportCove
     // downstream tooling parses. Written raw rather than through `csv_field`
     // because nothing here is directory data: the counts are integers, the
     // timestamp is our own RFC3339 stamp, and the sentences and gap
-    // descriptions are `&'static str`s from this binary.
+    // descriptions are this binary's own text.
     let _ = writeln!(
         out,
         "# azapptoolkit security audit — {scored} of {total} principal(s) scored",

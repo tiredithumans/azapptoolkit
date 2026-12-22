@@ -1152,9 +1152,19 @@ pub fn disable_sign_in_remediation() -> RemediationAction {
 /// item to High; with any other finding it crosses to Critical — deliberate:
 /// a vendor-confirmed compromise is the one signal that can mean live abuse.
 /// When the SP is still enabled it carries the [`RemediationKind::DisableSignIn`]
-/// one-click fix (reuses the unused-app handler; the report's own advice is
-/// "disable while investigating"). A dedupe guard keeps the unused post-pass
-/// from stacking a second identical Fix on the same row.
+/// one-click fix: an app registration's row goes through the unused-app handler,
+/// a row without a registration disables its own service principal. A dedupe
+/// guard keeps the unused post-pass from stacking a second identical Fix on the
+/// same row.
+///
+/// A managed identity gets other advice and no Fix: Microsoft says it can't be
+/// disabled like an app; its Azure role assignments go, a user-assigned one can
+/// also be detached from its resource, and cached tokens take up to 24 hours to
+/// expire (Secure app identities, control 03.77:
+/// <https://learn.microsoft.com/security/saf/scenarios/minimize-damage/ai-enabled-attacks-secure-app-identities>).
+/// Detaching is said for user-assigned ones only: a system-assigned identity
+/// belongs to its one resource. The Findings pane gives the same facts in this
+/// group's own text, since it never shows recommendations.
 pub fn apply_service_principal_risk(item: &mut AuditItem) {
     let Some(state) = item.sp_risk_state.as_deref() else {
         return;
@@ -1171,12 +1181,21 @@ pub fn apply_service_principal_risk(item: &mut AuditItem) {
         state,
         level
     ));
+    let managed_identity = item.principal_kind == AuditPrincipalKind::ManagedIdentity;
     item.recommendations.push(
-        "Open this principal in Identity Protection and investigate now — disable sign-in if \
-         it is not a known integration or the compromise looks real"
-            .to_string(),
+        if managed_identity {
+            "Open this principal in Identity Protection and investigate now. A managed identity \
+             can't be disabled like an app: if the compromise looks real, remove its Azure role \
+             assignments. A user-assigned identity can also be detached from its resource. Tokens \
+             already issued to it can keep working for up to 24 hours"
+        } else {
+            "Open this principal in Identity Protection and investigate now — disable sign-in if \
+             it is not a known integration or the compromise looks real"
+        }
+        .to_string(),
     );
-    if item.service_principal_enabled == Some(true)
+    if !managed_identity
+        && item.service_principal_enabled == Some(true)
         && !item
             .remediations
             .iter()

@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::bindings::TenantArg;
 pub use azapptoolkit_dto::audit::{
     AuditCoverageGap, AuditExportCoverage, AuditProgress, AuditRunResult, CachedAuditSummary,
-    MAILBOX_SCOPING_UNRESOLVED,
+    MAILBOX_SCOPING_UNRESOLVED, risky_principals_unmatched,
 };
 
 /// Runs a full security audit. Exchange mailbox-scoping is resolved as part of

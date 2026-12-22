@@ -472,7 +472,13 @@ pub fn HomeDashboard() -> impl IntoView {
                                             finding_row(n, title, tone, key, session)
                                         })
                                         .collect();
-                                    let clean = findings.is_empty();
+                                    // Flagged principals the counts can't show:
+                                    // said here too, and the card never calls
+                                    // the tenant healthy over them.
+                                    let unmatched = audit::risky_principals_unmatched(
+                                        r.unmatched_risky_principals,
+                                    );
+                                    let clean = findings.is_empty() && unmatched.is_none();
                                     view! {
                                         // Severity row up top — large, box geometry,
                                         // still clickable drills.
@@ -541,6 +547,8 @@ pub fn HomeDashboard() -> impl IntoView {
                                                     }
                                                 })
                                         }
+                                        {unmatched
+                                            .map(|line| view! { <Callout tone="warn">{line}</Callout> })}
                                         // Ranked "Top findings" list below.
                                         {clean
                                             .then(|| {
