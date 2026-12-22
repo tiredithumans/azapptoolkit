@@ -6,17 +6,18 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-21
+
 ### Added
 
-- The security audit now flags apps holding an admin role such as Global Administrator, and scores them for it.
+- The security audit now flags and scores admin roles an app holds, tenant-wide or limited to an admin unit.
 - The security audit now flags and scores secrets and certificates hidden on a service principal.
-- The security audit now flags and scores admin roles an app holds over an admin unit, such as Helpdesk Administrator.
 
 ### Changed
 
 - The security audit now lists other tenants' apps whose only broad access is delegated consent for every user.
 - Closing an open app that shows a new client secret or private key now asks first, since it can't be shown again.
-- Signing out while a new client secret or private key is on screen, or still being created, now asks first.
+- Signing out now asks first while a new secret or private key is showing, or an open item has unsaved edits.
 - Open application in the New application wizard now asks first while a new client secret is on screen.
 - The security audit now ranks an app Critical for Domain-InternalFederation.ReadWrite.All, which used to add nothing.
 
@@ -36,8 +37,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - When Graph permissions can't be read, the audit's warning now says listed enterprise apps may be missing theirs.
 - The security audit and Home now say when Identity Protection flags principals the audit couldn't match.
 - For risky managed identities, whose sign-in can't be disabled, the security audit now says what to do instead.
-- A refresh no longer closes a new client secret or private key on the Credentials tab before you copy it.
-- Changing page no longer closes the New application wizard while it shows a new client secret.
+- A refresh or a page change no longer closes a new client secret before you copy it.
 - If a new secret or certificate finishes after its view was closed, a message now says which one to remove.
 - Rotate into Key Vault now reports an old secret it could not remove even if you closed that app's details.
 - The security audit no longer misses a service principal that was added in the last hour.
@@ -52,12 +52,10 @@ After 0.34.1, each change is one line written for the person using the app.
 - Removing SharePoint item access keeps the item listed, and says so, while the app still has other access there.
 - The Conditional Access tab now says when a policy's filter may leave the app out, not just that it applies.
 - Limiting mailbox or SharePoint access now ends the old permission's expiry date, and tells you which date it had.
-- Signing out while an open item has unsaved edits now asks first, as closing that item does.
 
 ### Security
 
-- Restore disables an app that was disabled in the backup before giving it secrets, credentials or consent.
-- If a restored app can't be disabled, it gets no secrets or consent, and the restore report names it.
+- Restore first disables an app the backup had disabled; if it can't, that app gets no secrets or consent.
 
 ## [0.38.0] - 2026-12-16
 
