@@ -17,6 +17,7 @@ use serde::Deserialize;
 use super::credentials::is_expired;
 use super::permissions::PTS_DIRECT_SP_CREDENTIAL;
 use super::types::{AuditItem, AuditPrincipalKind, RiskLevel, issue};
+use crate::guid::is_guid;
 
 /// The AI agent principals, which the service principal list returns too.
 /// Microsoft says properties that don't apply to one "return `null` or default
@@ -119,9 +120,13 @@ impl SpCredential {
     }
 }
 
+/// The two kinds of [`DirectSpCredential`], in the words the finding uses.
+const SECRET: &str = "secret";
+const CERTIFICATE: &str = "certificate";
+
 /// An active credential that signs in as the service principal. Always named
-/// with its key id: a planted one can copy a real one's display name, and both
-/// removal cmdlets take the id.
+/// with its key id: a planted one can copy a real one's display name, and
+/// removing either kind takes the id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectSpCredential {
     kind: &'static str,
@@ -229,7 +234,7 @@ fn direct_sign_in_credentials(row: &SpCredentialRow, now: Timestamp) -> Vec<Dire
         }
     }
     let mut out = Vec::new();
-    for (kind, candidates) in [("secret", &secrets), ("certificate", &certificates)] {
+    for (kind, candidates) in [(SECRET, &secrets), (CERTIFICATE, &certificates)] {
         for c in candidates.iter().copied() {
             let in_signing_set = excused.iter().any(|e| std::ptr::eq(*e, c));
             if !in_signing_set && !is_expired(c.end_date_time, now) {
@@ -261,9 +266,15 @@ pub fn direct_sp_credentials(
 /// The advice must not cost a certificate somebody meant to keep. Graph returns
 /// `key` only when `keyCredentials` is selected on a single object
 /// ([keyCredential](https://learn.microsoft.com/graph/api/resources/keycredential)),
-/// so writing back what any other read returned would wipe the ones to keep.
-/// And two certificates that claim one SAML signing set are both listed, so one
-/// of them can be the set's own.
+/// so the command reads them that way: writing back what any other read returned
+/// would wipe the ones to keep. A failed read leaves nothing to write back, hence
+/// "stop". And two certificates that claim one SAML signing set are both listed,
+/// so one of them can be the set's own.
+///
+/// It says to check afterwards because the module can drop an empty list, which
+/// is what is left when the only certificate goes: version 2.26.1 did
+/// (microsoftgraph/msgraph-sdk-powershell#3240), and the cmdlet's page doesn't
+/// say.
 pub fn apply_direct_sp_credentials(item: &mut AuditItem, credentials: &[DirectSpCredential]) {
     if credentials.is_empty() {
         return;
@@ -282,19 +293,49 @@ pub fn apply_direct_sp_credentials(item: &mut AuditItem, credentials: &[DirectSp
     } else {
         ""
     };
-    item.recommendations.push(format!(
+    let mut advice = format!(
         "Check what signs in with the credentials on the service principal; the Entra admin \
          center doesn't list them.{move_first} If the app uses SAML single sign-on, one of them \
-         may be its signing certificate: check single sign-on before removing anything. Remove a \
-         credential by its key ID with Microsoft Graph PowerShell: \
-         Remove-MgServicePrincipalPassword for a secret, Remove-MgServicePrincipalKey for a \
-         certificate. The second needs the private key of a certificate already on the service \
-         principal. Without one, read the certificates with Get-MgServicePrincipal \
-         -ServicePrincipalId <object ID> -Property KeyCredentials, then write back the ones to \
-         keep, both the Sign and the Verify entry of each, with Update-MgServicePrincipal \
-         -KeyCredentials. Read them exactly that way: any other read returns them without their \
-         keys, and writing those back destroys them"
-    ));
+         may be its signing certificate: check single sign-on before removing anything. Remove \
+         them with Microsoft Graph PowerShell, where <object ID> is the object ID of the \
+         enterprise application, not of the app registration"
+    );
+    // Nothing follows a command directly: a full stop there would be copied too.
+    if let Some(id) = key_id_for_command(credentials, SECRET) {
+        advice.push_str(". For a secret, run Remove-MgServicePrincipalPassword ");
+        advice.extend([
+            "-ServicePrincipalId <object ID> -KeyId ",
+            id,
+            " once nothing uses it",
+        ]);
+    }
+    if let Some(id) = key_id_for_command(credentials, CERTIFICATE) {
+        advice.push_str(
+            ". For a certificate, first run $keep = @((Get-MgServicePrincipal \
+             -ServicePrincipalId <object ID> -Property KeyCredentials).KeyCredentials \
+             | Where-Object KeyId -ne '",
+        );
+        advice.push_str(id);
+        advice.push_str(
+            "') to read the ones to keep. Stop if it shows an error: the next command could then \
+             remove every certificate. Then run Update-MgServicePrincipal -ServicePrincipalId \
+             <object ID> -KeyCredentials $keep and read the certificates again to check that it is \
+             gone. If it isn't, update the Microsoft Graph PowerShell module and run both again",
+        );
+    }
+    item.recommendations.push(advice);
+}
+
+/// The key id for the command that removes a `kind`, or `None` when the
+/// principal has none of them. It comes from the directory and goes into a shell
+/// line somebody pastes, so only a GUID is filled in, and only when there is one
+/// credential it can mean.
+fn key_id_for_command<'a>(credentials: &'a [DirectSpCredential], kind: &str) -> Option<&'a str> {
+    let mut of_kind = credentials.iter().filter(|c| c.kind == kind);
+    let first = of_kind.next()?;
+    let only = of_kind.next().is_none();
+    let id = first.key_id.as_deref().filter(|id| only && is_guid(id));
+    Some(id.unwrap_or("<key ID>"))
 }
 
 #[cfg(test)]
@@ -720,36 +761,91 @@ mod tests {
         ]
     }
 
+    /// The advice for a service principal holding `credentials`, on both kinds
+    /// of row.
+    fn advice_for(credentials: &[DirectSpCredential]) -> [String; 2] {
+        clean_rows().map(|(mut item, _)| {
+            apply_direct_sp_credentials(&mut item, credentials);
+            item.recommendations.pop().expect("advice")
+        })
+    }
+
     /// Following the advice must not wipe a certificate to keep. Graph sends
     /// `key` only for `$select=keyCredentials` on one object
     /// (`keyCredential`: "otherwise, it's always `null`"), and `Update-Mg…`
-    /// replaces the whole list, so it has to say how to read them, to keep both
-    /// halves of each, and that one entry may be the app's SAML certificate.
+    /// replaces the whole list, so the commands are given word for word, with
+    /// what can go wrong said before and after them.
     #[test]
     fn the_removal_advice_protects_the_certificates_to_keep() {
-        let credentials = direct_sign_in_credentials(
-            &row(json!({ "id": "sp-1", "passwordCredentials": [documented_password()] })),
-            now(),
-        );
-        for (mut item, _) in clean_rows() {
-            apply_direct_sp_credentials(&mut item, &credentials);
-            let advice = item.recommendations.last().expect("advice");
-            let at = |text: &str| {
-                advice
-                    .find(text)
-                    .unwrap_or_else(|| panic!("{text:?} is missing: {advice}"))
+        const ID: &str = "e35a7d11-fef0-49ad-9f3e-aacbe0a42c42";
+        let mut set = documented_signing_set();
+        set["passwordCredentials"] = json!([]);
+        let credentials = direct_sign_in_credentials(&row(set), now());
+        for advice in advice_for(&credentials) {
+            let steps = [
+                "check single sign-on before removing anything".to_string(),
+                "<object ID> is the object ID of the enterprise application, not of the app \
+                 registration"
+                    .to_string(),
+                format!(
+                    "run $keep = @((Get-MgServicePrincipal -ServicePrincipalId <object ID> \
+                     -Property KeyCredentials).KeyCredentials | Where-Object KeyId -ne '{ID}') to"
+                ),
+                "Stop if it shows an error".to_string(),
+                "run Update-MgServicePrincipal -ServicePrincipalId <object ID> -KeyCredentials \
+                 $keep and"
+                    .to_string(),
+                "read the certificates again to check that it is gone".to_string(),
+            ];
+            let at: Vec<usize> = steps
+                .iter()
+                .map(|step| {
+                    advice
+                        .find(step.as_str())
+                        .unwrap_or_else(|| panic!("{step:?} is missing: {advice}"))
+                })
+                .collect();
+            assert!(at.is_sorted(), "{at:?}: {advice}");
+            assert!(!advice.contains("Remove-Mg"), "no secret here: {advice}");
+        }
+    }
+
+    /// A key id is directory data on its way into somebody's shell: only a GUID
+    /// is filled in, and only when it can mean just one credential.
+    #[test]
+    fn a_command_gets_a_key_id_only_when_it_is_the_one_and_a_guid() {
+        const ID: &str = "11111111-2222-3333-4444-555555555555";
+        let held = |kind, ids: &[Option<&str>]| -> Vec<DirectSpCredential> {
+            let one = |id: &Option<&str>| SpCredential {
+                key_id: id.map(String::from),
+                ..Default::default()
             };
-            let sso = at("check single sign-on before removing anything");
-            let first_removal = at("Remove-MgServicePrincipalPassword");
-            assert!(sso < first_removal, "the warning comes first: {advice}");
-            assert!(at("by its key ID") < first_removal);
-            let read = at(
-                "Get-MgServicePrincipal -ServicePrincipalId <object ID> -Property KeyCredentials",
-            );
-            let write = at("Update-MgServicePrincipal -KeyCredentials");
-            assert!(read < write, "{advice}");
-            at("both the Sign and the Verify entry of each");
-            at("any other read returns them without their keys");
+            ids.iter()
+                .map(|id| DirectSpCredential::new(kind, &one(id)))
+                .collect()
+        };
+        for (kind, before, after) in [
+            (SECRET, "-ServicePrincipalId <object ID> -KeyId ", " once"),
+            (CERTIFICATE, "Where-Object KeyId -ne '", "') to"),
+        ] {
+            for (ids, written) in [
+                (&[Some(ID)][..], ID),
+                (&[Some(ID), Some(ID)], "<key ID>"),
+                (&[Some("'); Remove-Item x; ('")], "<key ID>"),
+                (&[None], "<key ID>"),
+            ] {
+                for advice in advice_for(&held(kind, ids)) {
+                    let command = format!("{before}{written}{after}");
+                    assert!(advice.contains(&command), "{command:?}: {advice}");
+                    assert!(!advice.contains("Remove-Item"), "{advice}");
+                }
+            }
+        }
+        // One of each: neither id may end up in the other's command.
+        let mixed = [held(SECRET, &[Some(ID)]), held(CERTIFICATE, &[None])].concat();
+        for advice in advice_for(&mixed) {
+            assert!(advice.contains(&format!("-KeyId {ID} once")), "{advice}");
+            assert!(advice.contains("KeyId -ne '<key ID>'"), "{advice}");
         }
     }
 
@@ -773,9 +869,12 @@ mod tests {
             assert!(line.starts_with(issue::DIRECT_SP_CREDENTIALS), "{line}");
             assert_eq!(line.matches("Password friendly name").count(), 2);
             let advice = item.recommendations.last().unwrap();
-            assert!(advice.contains("Remove-MgServicePrincipalPassword"));
-            assert!(advice.contains("Remove-MgServicePrincipalKey"));
-            assert_eq!(advice.contains("app registration"), paired, "{advice}");
+            let warned = advice.find("check single sign-on before removing");
+            let removal = advice.find("Remove-MgServicePrincipalPassword");
+            assert!(warned.is_some() && warned < removal, "{advice}");
+            assert!(!advice.contains("KeyCredentials"), "no certificate here");
+            let moves = advice.contains("add a credential to the app registration");
+            assert_eq!(moves, paired, "{advice}");
             // Advice only: no Fix may appear for it.
             assert_eq!(item.remediations.len(), fixes);
             assert!(

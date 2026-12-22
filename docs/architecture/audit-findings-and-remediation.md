@@ -730,12 +730,18 @@ puts one.
 - **Advice only, and it must not cost a certificate somebody meant to keep.**
   `Remove-MgServicePrincipalPassword` needs just the key id. `Remove-MgServicePrincipalKey` needs a
   proof signed with the private key of a certificate already on the service principal, which an
-  admin cleaning up rarely has, so the advice also names `Update-MgServicePrincipal
-  -KeyCredentials`, which replaces the whole list. Graph returns `key` only when `keyCredentials` is
+  admin cleaning up rarely has, so for a certificate the advice gives two commands instead: read all
+  but that one into `$keep`, then `Update-MgServicePrincipal -KeyCredentials $keep`, which replaces
+  the whole list. Graph returns `key` only when `keyCredentials` is
   selected on one object ([keyCredential](https://learn.microsoft.com/en-us/graph/api/resources/keycredential):
   "otherwise, it's always `null`"), so writing back a plain `Get-MgServicePrincipal` would wipe the
-  live certificates (the same trap as `live_key_credentials`). The advice therefore says to read
-  with `-Property KeyCredentials` and to keep both the `Sign` and the `Verify` entry of each.
+  live certificates (the same trap as `live_key_credentials`); the command therefore reads with
+  `-Property KeyCredentials`. If that read fails there is nothing in `$keep`, so the advice says to
+  stop. It also says to check afterwards: the cmdlet's page doesn't say an empty list is sent, and
+  version 2.26.1 of the module
+  [dropped empty lists](https://github.com/microsoftgraph/msgraph-sdk-powershell/issues/3240). A
+  command gets the real key id only when it can mean one credential and is a GUID, because it is
+  directory data on its way into a shell.
 - **A contested set lists the app's real SAML certificate too**, so the advice and the group's text
   say one entry may be it and to check single sign-on first. Every credential is printed with its
   key id: a planted one can copy a real one's name and dates, and both cmdlets take the id.
