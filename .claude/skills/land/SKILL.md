@@ -50,9 +50,16 @@ ambiguous, or if a gate fails.
 ## 4. Wait on CI, then merge + cleanup
 
 - Branch protection on `main` is **strict** with required checks — the merge waits on remote CI.
-  Watch with `gh pr checks <num> --watch --required`, starting about a minute after the PR is
-  opened: before the checks exist it exits 1 with "no checks reported". For long runs, use a background poll loop
-  on `gh pr view <num> --json statusCheckRollup` (sleep ~45s between polls).
+  Wait in the background, starting about a minute after the PR is opened (before the checks exist
+  `gh pr checks` exits 1 with "no checks reported"):
+
+  ```bash
+  until gh pr checks <num> --required --json name --jq '.[].name' | grep -x 'Frontend (Leptos/WASM)'; do sleep 20; done
+  gh pr checks <num> --watch --required
+  ```
+
+  Both lines, always: `Frontend (Leptos/WASM)` is created only when the three jobs it sums up have
+  ended. Until then `--watch` does not know it is missing and reports that everything passed.
 - `Rust workspace (macos-latest)` is **not** required, because GitHub often has no machine for it.
   Don't wait for it, but look at it once before merging. Still waiting, running, or `cancelled`
   with the annotation "not acquired by Runner": merge. `retry-macos.yml` asks for a machine again,

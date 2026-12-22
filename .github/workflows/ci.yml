@@ -258,7 +258,9 @@ jobs:
         run: just web-itest-size
 
   web:
-    # The name branch protection requires. Don't rename it.
+    # The name branch protection requires. Don't rename it. GitHub creates this check
+    # only when every job in `needs` has ended, so until then `gh pr checks --watch`
+    # misses it (.claude/skills/land §4).
     name: Frontend (Leptos/WASM)
     # `always()`, because a job whose `needs` failed is otherwise SKIPPED, and a
     # skipped job reports its required check as satisfied. Not `!cancelled()`: that

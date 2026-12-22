@@ -72,9 +72,8 @@ lines — no dep churn. Don't `cargo build`/`check` just to refresh a lock (need
 
 - 7 required checks: Rust workspace (ubuntu/windows), Frontend (Leptos/WASM), actionlint,
   cargo-audit, cargo-deny, secrets + hooks. The macOS leg is not required to merge, but it is to
-  tag (step 5). Watch with `gh pr checks <num> --watch --required`, or a
-  background poll loop on `gh pr view <num> --json statusCheckRollup` (sleep ~45s between
-  polls) so a ~7-minute CI run doesn't burn a tool timeout.
+  tag (step 5). Wait with the two commands in the `land` skill's step 4, in the background, so
+  the CI run doesn't burn a tool timeout.
 - Strict protection: if another merge lands first, this PR goes "behind" →
   `gh pr update-branch <num>` and re-wait (a fresh CI cycle).
 - `gh pr merge <num> --merge --delete-branch`; never merge with `--admin`.
