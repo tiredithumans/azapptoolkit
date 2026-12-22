@@ -94,17 +94,19 @@ release with ONE aggregated `latest.json` + `SHA256SUMS`.
 
 ## 6. Verify the draft
 
-`gh release view vX.Y.Z --json isDraft,isPrerelease,assets` — expect:
+Wait until the whole `release.yml` run is green, `update-test` included: the draft can be there
+before that job has shown that the new version can still update itself. Then:
 
-- Windows: `*-setup.exe` (NSIS) + its `.sig`, plus the `.msi`
-- macOS: `*.dmg` + `*.app.tar.gz` + its `.sig` (Apple Silicon only, unsigned — Gatekeeper
-  bypass is documented in the README)
-- Linux: `*.AppImage` + its `.sig`, plus the `.deb`
-- `latest.json` — sanity-check it: `version` correct, all three platform `url`s point at
-  their updater payloads, every `signature` non-empty
-- `SHA256SUMS`
+```bash
+just verify-draft vX.Y.Z    # prints ok or FAIL for each check
+```
+
+Any `FAIL` means the draft is not published.
 
 ## 7. Pre-publish checklist (human gates — surface, never skip silently)
+
+The maintenance run's own dependency-only draft goes without these: `just deps-only` has shown that
+no screen changed.
 
 - Surface the open walkthrough backlog: `gh issue list --label walkthrough` → the issue
   titled **"Live walkthrough backlog"**. Put its contents in front of the human alongside
@@ -114,6 +116,9 @@ release with ONE aggregated `latest.json` + `SHA256SUMS`.
   skipping it must be their explicit call, never a silent omission.
 
 ## 8. Publish — ONLY on explicit human instruction
+
+The one exception is the maintenance run's own dependency-only draft, under the "Publish" rule in
+`.claude/skills/maintain` §4.
 
 ```bash
 gh release edit vX.Y.Z --draft=false --latest
@@ -146,7 +151,7 @@ release: v0.15.0 (minor)
 
 ✅ changelog rolled · `just bump` green (3 manifests + both lockfiles + identity tests)
 ✅ just verify green · PR #NNN merged · tagged v0.15.0 on <merge-sha> · release.yml running
-✅ draft verified: 3 platform payloads + 3 .sig + latest.json + SHA256SUMS
+✅ draft verified (just verify-draft)
 
 ⏸ awaiting human: walkthrough backlog + `just dev` eyeball, then publish with
    gh release edit v0.15.0 --draft=false --latest

@@ -150,7 +150,7 @@ Deep-dive: frontend-workspace.md
 
 Deep-dive: release-updater-demo.md
 
-- **Release is a 3-OS matrix → one aggregated `latest.json`**, a draft a human publishes; CHANGELOG headers are `## [X.Y.Z] - YYYY-MM-DD` exactly (two parsers read them).
+- **Release is a 3-OS matrix → one aggregated `latest.json`**, a draft until published; CHANGELOG headers are `## [X.Y.Z] - YYYY-MM-DD` exactly (two parsers read them).
 - **Auto-update is interactive:** launch check → toast → `UpdateSplash`; never reintroduce a silent `download_and_install`.
 - **The Pages demo mocks the backend:** any infallible `invoke()` must be in `demo::register_fixtures` or the page panics (`demo_fixture_coverage.rs`).
 - **Crypto/encoding pins on purpose:** no `rsa` (`rcgen` on `aws_lc_rs`); `sha2` + `p12-keystore` 0.2.x held — re-derive a hold from the graph, don't restate it; see `dependabot.yml`.

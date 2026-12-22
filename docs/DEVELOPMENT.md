@@ -472,7 +472,8 @@ same recipes you run locally, so CI and local builds can't drift:
 RustSec) → a 3-OS build matrix (Windows NSIS + MSI, macOS Apple Silicon `.dmg` + `.app.tar.gz`,
 Linux AppImage + `.deb`, each with signed updater artifacts) → one **draft** release with a single
 aggregated `latest.json`, a `SHA256SUMS` over every other file, and an attestation for each file.
-`just verify-draft vX.Y.Z` checks it. Publishing is the deliberate human step. Details:
+`just verify-draft vX.Y.Z` checks it. Publishing is the deliberate human step, except for a
+dependency-only patch that the maintenance run cut (`.claude/skills/maintain` §4). Details:
 [docs/architecture/release-updater-demo.md](architecture/release-updater-demo.md).
 
 ### Dependabot auto-merge
