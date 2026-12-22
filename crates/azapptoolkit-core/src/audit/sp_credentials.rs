@@ -17,7 +17,6 @@ use serde::Deserialize;
 use super::credentials::is_expired;
 use super::permissions::PTS_DIRECT_SP_CREDENTIAL;
 use super::types::{AuditItem, AuditPrincipalKind, RiskLevel, issue};
-use crate::models::null_to_default;
 
 /// One `/servicePrincipals` row of the audit's credential read. Property names
 /// are those of `servicePrincipal`, `keyCredential` and `passwordCredential` in
@@ -28,10 +27,22 @@ pub struct SpCredentialRow {
     pub id: String,
     #[serde(default)]
     pub service_principal_type: Option<String>,
-    #[serde(default, deserialize_with = "null_to_default")]
-    pub password_credentials: Vec<SpCredential>,
-    #[serde(default, deserialize_with = "null_to_default")]
-    pub key_credentials: Vec<SpCredential>,
+    /// `None` = Graph didn't send it, which is unknown and never "none": both
+    /// collections are `Nullable="false"`, so a principal without credentials
+    /// answers `[]`.
+    #[serde(default)]
+    pub password_credentials: Option<Vec<SpCredential>>,
+    /// As above.
+    #[serde(default)]
+    pub key_credentials: Option<Vec<SpCredential>>,
+}
+
+impl SpCredentialRow {
+    /// Whether both collections came back, so that finding nothing on this row
+    /// means it holds nothing.
+    pub fn is_complete(&self) -> bool {
+        self.password_credentials.is_some() && self.key_credentials.is_some()
+    }
 }
 
 /// One entry of either collection. `usage` exists on keys only.
@@ -150,12 +161,13 @@ fn direct_sign_in_credentials(row: &SpCredentialRow, now: Timestamp) -> Vec<Dire
     let (signing, others): (Vec<_>, Vec<_>) = row
         .key_credentials
         .iter()
+        .flatten()
         .partition(|k| k.has_usage("Sign"));
     let certificates: Vec<&SpCredential> = others
         .into_iter()
         .filter(|k| !k.has_usage("Encrypt"))
         .collect();
-    let secrets: Vec<&SpCredential> = row.password_credentials.iter().collect();
+    let secrets: Vec<&SpCredential> = row.password_credentials.iter().flatten().collect();
 
     let mut excused: Vec<&SpCredential> = Vec::new();
     for s in signing.iter().filter(|s| !is_expired(s.end_date_time, now)) {
@@ -494,6 +506,24 @@ mod tests {
         let clean = row(json!({ "id": "sp-2", "passwordCredentials": [] }));
         let map = direct_sp_credentials(&[sp(json!("Application")), clean], now());
         assert_eq!(map.keys().collect::<Vec<_>>(), ["sp-1"]);
+    }
+
+    /// `[]` is a principal without credentials. A collection Graph left out, or
+    /// sent as null, was not read.
+    #[test]
+    fn only_a_row_with_both_collections_is_complete() {
+        let complete = |body: Value| row(body).is_complete();
+        assert!(complete(json!({
+            "id": "sp-1", "passwordCredentials": [], "keyCredentials": []
+        })));
+        for body in [
+            json!({ "id": "sp-1" }),
+            json!({ "id": "sp-1", "passwordCredentials": [] }),
+            json!({ "id": "sp-1", "keyCredentials": [] }),
+            json!({ "id": "sp-1", "passwordCredentials": [], "keyCredentials": null }),
+        ] {
+            assert!(!complete(body.clone()), "{body}");
+        }
     }
 
     /// No part of the secret, its hint or the certificate body may be kept: a

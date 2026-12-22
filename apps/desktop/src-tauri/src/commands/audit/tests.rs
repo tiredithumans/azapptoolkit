@@ -3251,7 +3251,8 @@ async fn a_credential_on_the_service_principal_is_found_on_both_row_kinds() {
 }
 
 /// Any failure of the credential read is a gap, a refusal included, and so is
-/// a scan that hit its cap (which keeps the rows it read).
+/// a scan that hit its cap (which keeps the rows it read), or a principal that
+/// came back without one of its two collections: unread is not "none".
 #[tokio::test]
 async fn an_incomplete_credential_read_is_a_gap() {
     use wiremock::matchers::{method, path};
@@ -3264,10 +3265,27 @@ async fn an_incomplete_credential_read_is_a_gap() {
         (
             wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "value": (0..10_001)
-                    .map(|i| serde_json::json!({ "id": format!("sp-{i}") }))
+                    .map(|i| serde_json::json!({
+                        "id": format!("sp-{i}"), "passwordCredentials": [], "keyCredentials": []
+                    }))
                     .collect::<Vec<_>>()
             })),
             10_000,
+        ),
+        (
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "value": [
+                    { "id": "sp-read", "passwordCredentials": [], "keyCredentials": [] },
+                    { "id": "sp-unread" }
+                ]
+            })),
+            2,
+        ),
+        (
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "value": [{ "id": "sp-half-read", "passwordCredentials": [] }]
+            })),
+            1,
         ),
     ] {
         let server = wiremock::MockServer::start().await;

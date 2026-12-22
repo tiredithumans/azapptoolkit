@@ -690,7 +690,9 @@ puts one.
   and serves at most 100 rows a page, so `SP_INDEX_MAX` rows cost about 100 requests, while the
   index's 16 parallel slices with their serial fallback could pass the limit.
 - **Any failure, a refusal included, is `AuditCoverageGap::ServicePrincipalCredentials`**, and so is
-  a scan that stopped at the cap (its rows still count).
+  a scan that stopped at the cap (its rows still count), or a row without one of its two
+  collections. Both are `Nullable="false"` in the v1.0 metadata, so a principal without credentials
+  answers `[]`; a missing or null one was not read and is never "none".
 - **The row types hold no key material:** `key`, `hint` and `secretText` have no field to land in.
 - **Not findings** (`audit::sp_credentials`): a managed identity's credentials (Azure rotates them),
   expired ones (the shared whole-day rule), `Encrypt` keys

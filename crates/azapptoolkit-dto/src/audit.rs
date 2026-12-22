@@ -444,7 +444,8 @@ pub enum AuditCoverageGap {
     /// [`AuditRunResult::directory_roles_unavailable`].
     DirectoryRoles,
     /// The tenant-wide read of the credentials added directly to service
-    /// principals failed, or stopped at its row cap. Rule 28 then judged only
+    /// principals failed, stopped at its row cap, or returned a principal
+    /// without its credential collections. Rule 28 then judged only
     /// the rows it got: a second way to sign in may be hidden, and a service
     /// principal holding nothing else is not listed. Any failure is this gap,
     /// a refusal included: the sign-in scope always covers the read.
@@ -523,8 +524,8 @@ impl AuditCoverageGap {
             }
             AuditCoverageGap::ServicePrincipalCredentials => {
                 "Not every service principal could be checked for credentials added directly to \
-                 it (the read failed, or the tenant has more service principals than one run \
-                 reads), so a hidden secret or certificate may be missing here."
+                 it (the read failed or left some out, or the tenant has more service principals \
+                 than one run reads), so a hidden secret or certificate may be missing here."
             }
             AuditCoverageGap::Other => {
                 "Part of this run's tenant-wide analysis could not be completed."

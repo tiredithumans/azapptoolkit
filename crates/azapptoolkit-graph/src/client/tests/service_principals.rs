@@ -932,7 +932,7 @@ async fn service_principal_credential_scan_pages_serially_and_says_when_partial(
         .and(path("/servicePrincipals"))
         .and(query_param("page", "2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "value": [{ "id": "sp-2", "keyCredentials": null }]
+            "value": [{ "id": "sp-2" }]
         })))
         .expect(1)
         .mount(&server)
@@ -944,10 +944,10 @@ async fn service_principal_credential_scan_pages_serially_and_says_when_partial(
     assert!(!truncated);
     let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["sp-1", "sp-2"]);
-    assert_eq!(
-        rows[0].password_credentials[0].display_name.as_deref(),
-        Some("planted")
-    );
+    let planted = rows[0].password_credentials.as_ref().expect("sent");
+    assert_eq!(planted[0].display_name.as_deref(), Some("planted"));
+    assert!(rows[0].is_complete());
+    assert!(!rows[1].is_complete(), "sent without its credentials");
     server.verify().await;
 
     // Past the row cap the scan stops, keeps what it read and says so.
