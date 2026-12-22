@@ -745,7 +745,10 @@ pub fn audit_run_result() -> AuditRunResult {
     let mut foreign_sp = audit_item(
         "Fourth Coffee Connector",
         RiskLevel::High,
-        &[format!("{} Mail.Read", issue::ORG_WIDE_MAILBOX)],
+        &[
+            format!("{} Mail.Read", issue::ORG_WIDE_MAILBOX),
+            format!("{} User Administrator", issue::PRIVILEGED_DIRECTORY_ROLES),
+        ],
     );
     foreign_sp.principal_kind = AuditPrincipalKind::ServicePrincipal;
     foreign_sp.remediations = vec![RemediationAction {
@@ -787,10 +790,13 @@ pub fn audit_run_result() -> AuditRunResult {
     let second_over = audit_item(
         "Wingtip Toys Connector",
         RiskLevel::Medium,
-        &[format!(
-            "{} Directory.ReadWrite.All",
-            issue::HIGH_RISK_APP_PERMS
-        )],
+        &[
+            format!("{} Directory.ReadWrite.All", issue::HIGH_RISK_APP_PERMS),
+            format!(
+                "{} secret \"wingtip-sync\" with key ID 7c1f5f0e-3b52-4a0e-9d52-2f1b8f0c6a41 (no expiry)",
+                issue::DIRECT_SP_CREDENTIALS
+            ),
+        ],
     );
     // Scoped (well-configured) counterparts to the org-wide findings above —
     // demonstrate mailbox access confined via Exchange RBAC and SharePoint
@@ -884,6 +890,7 @@ pub fn audit_run_result() -> AuditRunResult {
         // Fully covered, like the rest of the demo run.
         mailbox_scoping_resolved: true,
         unmatched_risky_principals: 0,
+        directory_roles_unavailable: false,
     }
 }
 

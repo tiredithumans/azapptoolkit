@@ -22,6 +22,7 @@ const TENANT_WIDE_READS: &[&str] = &[
     "get_application_access_policies(",
     "list_managed_identities_all(",
     "sp_index_cached(",
+    "sp_index_reread(",
     "app_name_index_cached(",
     "indexes_cached(",
     "list_all_sites(",

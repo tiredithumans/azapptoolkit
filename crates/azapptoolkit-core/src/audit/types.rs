@@ -284,7 +284,7 @@ impl ResourcePermission {
     }
 }
 
-/// One directory role a principal holds (Rule 26): its template id, and the
+/// One directory role a principal holds (Rules 26 and 27): its template id, and the
 /// admin unit it is limited to — `(id, name)`, or `None` for tenant scope.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HeldDirectoryRole {
@@ -338,8 +338,8 @@ pub struct AppPermissions {
     #[serde(default)]
     pub undeclared_grants: Vec<ResourcePermission>,
     /// The principal's direct, active Microsoft Entra directory roles, from
-    /// the run's one tenant-wide read (Rule 26). `None` = unreadable: no
-    /// admin-unit limit is ever inferred from it.
+    /// the run's one tenant-wide read (Rules 26 and 27). `None` = unreadable: no
+    /// admin-unit limit is ever inferred from it, and it is never "no roles".
     #[serde(default)]
     pub directory_roles: Option<Vec<HeldDirectoryRole>>,
 }
@@ -809,6 +809,14 @@ pub mod issue {
     /// scope, the tenant-wide permission gone, no covering tenant-scope role.
     /// Scored at the reduced scoped weight.
     pub const SCOPED_DIRECTORY_WRITE: &str = "Directory writes limited to admin units:";
+    /// Rule 27 (net-new): privileged Microsoft Entra roles held across the
+    /// whole tenant (`audit::PRIVILEGED_DIRECTORY_ROLES`). No remediation:
+    /// removing a role is admin-judged.
+    pub const PRIVILEGED_DIRECTORY_ROLES: &str = "Tenant-wide admin roles:";
+    /// Rule 28 (net-new): active credentials added to the service principal
+    /// itself (`audit::direct_sp_credentials`). No remediation: whether
+    /// something still signs in with one is the admin's call.
+    pub const DIRECT_SP_CREDENTIALS: &str = "Credentials added directly to the service principal:";
 }
 
 #[cfg(test)]

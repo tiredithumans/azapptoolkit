@@ -11,7 +11,7 @@ use leptos::prelude::*;
 use wasm_bindgen_test::*;
 
 use azapptoolkit_dto::applications::AppRegistrationCounts;
-use azapptoolkit_dto::audit::CachedAuditSummary;
+use azapptoolkit_dto::audit::{CachedAuditSummary, DIRECTORY_ROLES_UNREAD};
 use azapptoolkit_dto::credentials::CredentialHealthCounts;
 use azapptoolkit_dto::enterprise_application::EnterpriseAppCounts;
 use azapptoolkit_dto::managed_identity::ManagedIdentityCounts;
@@ -144,6 +144,71 @@ async fn posture_card_never_calls_a_tenant_healthy_over_an_unmatched_risky_princ
     let _m = ts::mount_view(|| view! { <HomeDashboard /> });
     ts::wait_for(|| ts::body_contains(HEALTHY)).await;
     assert!(!ts::body_contains("Identity Protection flags"));
+}
+
+/// A run with no findings that never looked for admin roles must say so, not
+/// "the tenant looks healthy". The mirror: once they were read, it may.
+#[wasm_bindgen_test]
+async fn posture_card_never_calls_a_tenant_healthy_without_the_role_read() {
+    for unread in [true, false] {
+        ts::reset();
+        mock_inventory();
+        let summary = CachedAuditSummary {
+            directory_roles_unavailable: unread,
+            ..CachedAuditSummary::from_items(&[], None, false, None, 0)
+        };
+        ts::mock_ok("get_cached_audit_summary", &Some(summary));
+        let _m = ts::mount_view(|| view! { <HomeDashboard /> });
+        ts::wait_for(|| ts::body_contains("Open security audit")).await;
+        assert_eq!(ts::body_contains(DIRECTORY_ROLES_UNREAD), unread);
+        assert_eq!(ts::body_contains("the tenant looks healthy"), !unread);
+    }
+}
+
+/// One scored finding is enough: the severity counts sit right above the
+/// healthy line, so "High 1" must never read beside it. Each of these is the
+/// tenant's only finding, and the card names it.
+#[wasm_bindgen_test]
+async fn posture_card_names_a_lone_finding_and_never_calls_it_healthy() {
+    use azapptoolkit_core::audit::{RiskLevel, issue};
+    let summary = |level, line: &str| {
+        let items = [fixtures::audit_item("Lone App", level, &[line.to_string()])];
+        CachedAuditSummary::from_items(&items, None, false, None, 0)
+    };
+    for (level, line, title) in [
+        (
+            RiskLevel::High,
+            issue::RISKY_SERVICE_PRINCIPAL,
+            Some("Risky service principal"),
+        ),
+        (
+            RiskLevel::Critical,
+            issue::PRIVILEGED_DIRECTORY_ROLES,
+            Some("Tenant-wide admin roles"),
+        ),
+        (
+            RiskLevel::Medium,
+            issue::DIRECT_SP_CREDENTIALS,
+            Some("Credentials on the service principal"),
+        ),
+        // Scored by a rule the card doesn't list.
+        (RiskLevel::Medium, "A finding with no bucket", None),
+    ] {
+        ts::reset();
+        mock_inventory();
+        ts::mock_ok("get_cached_audit_summary", &Some(summary(level, line)));
+        let _m = ts::mount_view(|| view! { <HomeDashboard /> });
+        ts::wait_for(|| ts::body_contains("Open security audit")).await;
+        assert!(!ts::body_contains("the tenant looks healthy"), "{line}");
+        let listed: Vec<String> = ts::query_all(".posture-finding")
+            .iter()
+            .filter_map(|el| el.text_content())
+            .collect();
+        assert_eq!(listed.len(), usize::from(title.is_some()), "{listed:?}");
+        if let Some(title) = title {
+            assert!(listed[0].contains(title), "{listed:?}");
+        }
+    }
 }
 
 #[wasm_bindgen_test]

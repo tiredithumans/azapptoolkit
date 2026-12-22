@@ -63,6 +63,11 @@ pub(super) const PTS_DISABLED_BY_MICROSOFT: u32 = 15;
 /// single permission and pushes any other finding to Critical. Ranking change
 /// over the legacy port — CHANGELOG-gated.
 pub(super) const PTS_RISKY_SERVICE_PRINCIPAL: u32 = 20;
+/// Rule 28: a service principal with an active credential of its own, however
+/// many. Weighted as a high-risk permission: it is a second way to sign in that
+/// the Entra admin center doesn't list. Ranking change over the legacy port —
+/// CHANGELOG-gated.
+pub(super) const PTS_DIRECT_SP_CREDENTIAL: u32 = 10;
 pub(super) const PTS_ALL_CREDS_EXPIRED: u32 = 8;
 pub(super) const PTS_MIXED_EXPIRED: u32 = 4;
 pub(super) const PTS_ALL_EXPIRING_SOON: u32 = 3;

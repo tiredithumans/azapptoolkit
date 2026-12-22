@@ -462,12 +462,12 @@ impl AuditController {
         };
         let (empty, uncached_items, coverage) = self.result.with(|r| match r.as_ref() {
             Some(r) => {
-                // `is_complete` is the same conjunction as the backend's cache
-                // guard, so "incomplete" here means "not in the cache".
+                // `is_cached` is the backend's own cache guard: only a run it
+                // didn't keep has to travel with its items.
                 let coverage = r.coverage();
                 (
                     r.items.is_empty(),
-                    (!coverage.is_complete()).then(|| r.items.clone()),
+                    (!coverage.is_cached()).then(|| r.items.clone()),
                     coverage,
                 )
             }
