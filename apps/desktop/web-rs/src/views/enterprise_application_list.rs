@@ -440,9 +440,9 @@ fn view_row(
     // application it opens.
     // The Disabled / Foreign badges are separate elements the row button's
     // label replaces, so the label has to carry them itself.
-    // The wide-window columns: the kind of service principal and its age.
+    // The wide-window columns: the kind of service principal, named only when it
+    // is not the ordinary "Application" nearly every row is, and its age.
     let type_text = match sp.service_principal_type.as_deref() {
-        Some("Application") => "Application",
         Some("Legacy") => "Legacy",
         Some("SocialIdp") => "Social IdP",
         Some("ManagedIdentity") => "Managed identity",

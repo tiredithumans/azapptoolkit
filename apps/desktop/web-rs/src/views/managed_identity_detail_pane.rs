@@ -6,7 +6,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use leptos::html;
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 
 use azapptoolkit_core::audit::MailPermissionScope;
 use azapptoolkit_core::scoping::SP_SITES_SELECTED;
@@ -23,6 +25,7 @@ use crate::components::exchange_rbac_roles::{
 };
 use crate::components::exchange_scoping_section::ExchangeScopingSection;
 use crate::components::held_permissions_panel::HeldPermissionsPanel;
+use crate::components::open_items_workspace::focus_is_lost;
 use crate::components::orgwide_scope_callout::OrgwideScopeCallout;
 use crate::components::permission_picker::PickerSelection;
 use crate::components::requires_role::RequiresRole;
@@ -30,8 +33,8 @@ use crate::components::scope_badge::is_exchange_scopable_on;
 use crate::components::scope_unavailable_banner::{SCOPE_COLUMN, ScopeUnavailableBanner};
 use crate::components::scope_wizard::{ScopeTarget, ScopeWizard};
 use crate::components::ui::{
-    Badge, BadgeTone, Button, ButtonAppearance, Callout, CopyableId, DataTable, DetailLoadError,
-    Field, FormError, Input, Select, SkeletonList, Spinner, TabBar, TabBarItem,
+    Badge, BadgeTone, Button, ButtonAppearance, Callout, DataTable, DetailLoadError, Field,
+    FormError, Input, ReadId, Select, SkeletonList, Spinner, TabBar, TabBarItem,
 };
 use crate::components::verify_identity_button::{VERIFY_IDENTITY_MESSAGE, VerifyIdentityButton};
 use crate::state::use_session;
@@ -39,6 +42,15 @@ use crate::util::keep_alive;
 use crate::views::dialogs::grant_expiry_dialog::{GrantExpiryDialog, use_held_expiries};
 use crate::views::dialogs::meeting_policy_dialog::MeetingPolicyDialog;
 use crate::views::managed_identities::chip_kind_for;
+
+/// Focuses the first `selector` match inside `root`.
+fn focus_first(root: &web_sys::HtmlDivElement, selector: &str) {
+    if let Ok(Some(el)) = root.query_selector(selector)
+        && let Some(el) = el.dyn_ref::<web_sys::HtmlElement>()
+    {
+        let _ = el.focus();
+    }
+}
 
 #[component]
 pub fn ManagedIdentityDetailPane(
@@ -169,14 +181,8 @@ pub fn ManagedIdentityDetailPane(
         {keep_alive(active_tab, visited, "overview", move || view! {
         <div class="mi-tab">
             <dl class="read-grid">
-                <div class="read-grid__item">
-                    <dt>"Object ID"</dt>
-                    <dd><CopyableId value=mi_id.clone() label="object id" full=true /></dd>
-                </div>
-                <div class="read-grid__item">
-                    <dt>"App ID"</dt>
-                    <dd><CopyableId value=mi_app_id.clone() label="app id" full=true /></dd>
-                </div>
+                <ReadId label="Object ID" value=mi_id.clone() />
+                <ReadId label="App ID" value=mi_app_id.clone() />
                 <div class="read-grid__item">
                     <dt>"Status"</dt>
                     <dd>{mi_enabled}</dd>
@@ -196,7 +202,7 @@ pub fn ManagedIdentityDetailPane(
         let rbac_roles = use_exchange_role_assignments(meeting_app_id, reload);
         view! {
         <div class="mi-tab">
-        <div>
+        <div class="detail-stack">
             <header class="row-between">
                 <h4>"Current permissions"</h4>
                 <Button
@@ -416,11 +422,44 @@ pub fn ManagedIdentityDetailPane(
         </div>
         </div>
         }})}
-        {keep_alive(active_tab, visited, "azure", move || view! {
+        {keep_alive(active_tab, visited, "azure", move || {
+        let assign_open = RwSignal::new(false);
+        // The button leaves while the form is open. When it comes back, so does
+        // the focus the closing form was holding.
+        let assign_button = NodeRef::<html::Div>::new();
+        let was_open = StoredValue::new(false);
+        Effect::new(move |_| {
+            if assign_open.get() {
+                was_open.set_value(true);
+            }
+        });
+        Effect::new(move |_| {
+            if let Some(el) = assign_button.get()
+                && was_open.get_value()
+                && focus_is_lost()
+            {
+                focus_first(&el, "button");
+            }
+        });
+        view! {
         <div class="mi-tab">
-        <div>
-            <h4>"Azure RBAC roles"</h4>
+        <div class="detail-stack">
+            <header class="row-between">
+                <h4>"Azure RBAC roles"</h4>
+                <Show when=move || !assign_open.get()>
+                    <div class="actions-row" node_ref=assign_button>
+                        <Button
+                            appearance=Signal::derive(|| ButtonAppearance::Primary)
+                            on_click=Box::new(move |_| assign_open.set(true))
+                            disabled=Signal::derive(move || principal_id.get().is_none())
+                        >
+                            "+ Assign Azure role"
+                        </Button>
+                    </div>
+                </Show>
+            </header>
             <AssignAzureRolePanel
+                open=assign_open
                 tenant_id=Signal::derive(move || {
                     tenant.get().map(|t| t.tenant_id)
                 })
@@ -575,7 +614,7 @@ pub fn ManagedIdentityDetailPane(
             </Suspense>
         </div>
         </div>
-        })}
+        }})}
     }
 }
 
@@ -618,12 +657,13 @@ const CUSTOM_ROLE_OPTION: &str = "custom";
 /// default; on success it calls `on_assigned` so the parent re-reads the roles.
 #[component]
 fn AssignAzureRolePanel(
+    /// Opened by the section's "Assign Azure role" button; the form closes it.
+    open: RwSignal<bool>,
     #[prop(into)] tenant_id: Signal<Option<String>>,
     #[prop(into)] principal_id: Signal<Option<String>>,
     #[prop(into)] on_assigned: Callback<()>,
 ) -> impl IntoView {
     let session = use_session();
-    let open = RwSignal::new(false);
     let role = RwSignal::new(COMMON_AZURE_ROLES[0].1.to_string());
     let custom_role = RwSignal::new(String::new());
     let scope = RwSignal::new(String::new());
@@ -688,26 +728,21 @@ fn AssignAzureRolePanel(
         });
     };
 
+    // The button that opened the form is gone: start in its first field.
+    let form = NodeRef::<html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(el) = form.get() {
+            focus_first(&el, "select");
+        }
+    });
+
     view! {
         <div class="assign-azure-role">
-            <Show
-                when=move || open.get()
-                fallback=move || {
-                    view! {
-                        <Button
-                            appearance=Signal::derive(|| ButtonAppearance::Secondary)
-                            on_click=Box::new(move |_| open.set(true))
-                            disabled=Signal::derive(move || principal_id.get().is_none())
-                        >
-                            "+ Assign Azure role"
-                        </Button>
-                    }
-                }
-            >
+            <Show when=move || open.get()>
                 {
                     let submit = submit;
                     view! {
-                        <div class="form-grid">
+                        <div class="form-grid" node_ref=form>
                             <RequiresRole capability_key="azure_role_assign" />
                             <Field label="Role">
                                 <Select value=role label="Role">

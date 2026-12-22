@@ -27,12 +27,12 @@
   --accent: #0f6cbd;
   --accent-hover: #115ea3;
   --accent-soft: rgba(15, 108, 189, 0.12);
-  --accent-ent: #8a3ffc;
+  /* Text colours on their own tints: 4.5:1 or better there, over --canvas and
+     on a selected row (#8a3ffc and #0f803c were 4.2 at best). */
+  --accent-ent: #7a2be8;
   --accent-ent-soft: rgba(138, 63, 252, 0.12);
-  --accent-mi: #0f803c;
+  --accent-mi: #0b6e33;
   --accent-mi-soft: rgba(15, 128, 60, 0.12);
-  --accent-mi-user: #007a99;
-  --accent-mi-user-soft: rgba(0, 122, 153, 0.12);
   --danger: #b10e1c;
   --danger-soft: rgba(177, 14, 28, 0.12);
   /* This is used as a TEXT colour (badge labels, callout copy), not just a
@@ -169,17 +169,15 @@
     --accent-ent-soft: rgba(180, 139, 255, 0.18);
     --accent-mi: #4cd17e;
     --accent-mi-soft: rgba(76, 209, 126, 0.18);
-    --accent-mi-user: #4ec9d6;
-    --accent-mi-user-soft: rgba(78, 201, 214, 0.18);
     /* Status colors must lighten too: the light-mode reds/greens land at
      * ~2-3:1 against the dark surfaces, below WCAG AA for text. */
     /* 4.66:1 on its --danger-soft tint over --surface-raised (a badge in a
        modal or card); #ff6b70 was 3.94 there. */
     --danger: #ff8589;
     --danger-soft: rgba(255, 107, 112, 0.18);
-    --warning: #f0ab46;
+    --warning: #f6bb66;
     --warning-soft: rgba(240, 171, 70, 0.18);
-    --ok: #4cd17e;
+    --ok: #66dc92;
     --ok-soft: rgba(76, 209, 126, 0.18);
     /* The filled danger/accent surfaces lightened above, so their foreground
      * has to darken to stay legible (near-black clears AA on both). */
@@ -214,17 +212,15 @@
   --accent-ent-soft: rgba(180, 139, 255, 0.18);
   --accent-mi: #4cd17e;
   --accent-mi-soft: rgba(76, 209, 126, 0.18);
-  --accent-mi-user: #4ec9d6;
-  --accent-mi-user-soft: rgba(78, 201, 214, 0.18);
   /* Status colors must lighten too: the light-mode reds/greens land at
    * ~2-3:1 against the dark surfaces, below WCAG AA for text. */
   /* 4.66:1 on its --danger-soft tint over --surface-raised (a badge in a
      modal or card); #ff6b70 was 3.94 there. */
   --danger: #ff8589;
   --danger-soft: rgba(255, 107, 112, 0.18);
-  --warning: #f0ab46;
+  --warning: #f6bb66;
   --warning-soft: rgba(240, 171, 70, 0.18);
-  --ok: #4cd17e;
+  --ok: #66dc92;
   --ok-soft: rgba(76, 209, 126, 0.18);
   /* The filled danger/accent surfaces lightened above, so their foreground
    * has to darken to stay legible (near-black clears AA on both). */
@@ -715,6 +711,10 @@ h3 {
 .row-between > .ui-button {
   flex-shrink: 0;
 }
+/* On the title's line, not below something. */
+.row-between > .actions-row {
+  margin-top: 0;
+}
 
 /* The toolkit-managed Exchange scope group panel and its member list (one row
    per mailbox, with a Remove button right-aligned via `.row-between`). */
@@ -786,8 +786,59 @@ h3 {
   margin-block: -1px;
 }
 /* Same for an id with its copy button (32px) alone in a cell. */
-.data-table td > .copyable-id {
+.data-table td > .copyable-id,
+.permissions-cell__secondary > .copyable-id,
+.read-grid .copyable-id {
   margin-block: -6px;
+}
+/* The trailing action column of a `DataTable`: against the right edge, one
+   under the other, on every page. */
+.data-table--actions td:last-child {
+  text-align: right;
+}
+.data-table--actions td:last-child > :is(.actions-row, .cell-actions) {
+  justify-content: flex-end;
+}
+/* Nine columns of certificate in the smallest window. */
+@media (max-width: 999px) {
+  .credentials-tab .data-table :is(th, td) {
+    padding-inline: var(--space-1);
+  }
+}
+/* The collapsed assign form renders nothing: no gap for it either. */
+.assign-azure-role:empty {
+  display: none;
+}
+/* A date breaks at its hyphens ("2028-02-" / "05"). */
+.data-table td.nowrap {
+  white-space: nowrap;
+}
+/* A detail tab's rhythm: sections 24px apart, the parts of one section 8px.
+   The gap is the only spacing, so a heading's or paragraph's own margin goes. */
+.detail-sections,
+.detail-stack {
+  display: grid;
+  /* minmax(0, …): a wide table must not stretch its section, which pushed the
+     buttons beside the heading out of a narrow pane instead of wrapping them. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+}
+.detail-stack {
+  gap: var(--space-2);
+}
+/* Two panes side by side are ~470px each: the buttons drop below the heading,
+   then wrap, rather than run off the edge. */
+.detail-stack > .row-between {
+  flex-wrap: wrap;
+}
+.detail-stack > .row-between > .actions-row {
+  flex-shrink: 1;
+  margin-inline-start: auto;
+}
+.detail-stack > :is(h3, h4, p),
+.detail-stack > header :is(h4, p),
+.detail-stack > .actions-row {
+  margin: 0;
 }
 
 .section-header {
@@ -822,7 +873,7 @@ h3 {
    `.ui-field__label` is for a form. */
 .read-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: var(--space-3) var(--space-5);
   margin: 0;
 }
@@ -841,6 +892,10 @@ h3 {
 .read-grid dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+/* A whole GUID and its copy button fit the narrowest (300px) column. */
+.read-grid .copyable-id > .mono {
+  font-size: var(--text-xs);
 }
 /* A value with its control beside it (a state badge and the toggle for it). */
 .read-grid__value-row {
@@ -1785,9 +1840,15 @@ h3 {
   background: var(--accent-soft);
   box-shadow: inset 3px 0 0 var(--accent);
 }
+/* The select-all box; its label is the target. */
 .app-list__check {
   flex-shrink: 0;
   cursor: pointer;
+}
+/* The 24px target around a 13px box: pulled in, so the box keeps its place. */
+.app-list__row > .row-check {
+  flex-shrink: 0;
+  margin-inline: -2px;
 }
 .app-list__row-btn {
   flex: 1 1 auto;
@@ -1852,6 +1913,11 @@ h3 {
   color: var(--text-muted);
   white-space: nowrap;
 }
+/* A live credential about to lapse under an "Active" badge. */
+.app-list__row-expiry--warn {
+  color: var(--warning);
+  font-weight: var(--weight-medium);
+}
 /* Extra row columns for a window with room to spare (credential counts,
    created date, sign-in audience; type and created on the enterprise list).
    Hidden by default — at the 900px minimum a row has room for its name and
@@ -1867,6 +1933,10 @@ h3 {
   white-space: nowrap;
   font-size: var(--text-xs);
   color: var(--text-muted);
+}
+/* Short, and nothing else in its row competes for the width. */
+.app-list__row-col--always {
+  display: block;
 }
 @media (min-width: 1100px) {
   .app-list__row-col {
@@ -1907,20 +1977,22 @@ h3 {
 }
 .app-list__sort {
   background: none;
-  border: none;
+  border: 1px solid var(--border);
+  min-height: 24px;
   padding: 2px var(--space-2);
   font: inherit;
   font-size: var(--text-xs);
-  color: var(--text-muted);
-  border-radius: var(--radius-sm);
+  color: var(--text);
+  border-radius: var(--radius-pill);
   cursor: pointer;
 }
 .app-list__sort:hover {
   background: var(--bg-subtle);
-  color: var(--text);
 }
 .app-list__sort--active {
-  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-hover);
   font-weight: 600;
 }
 .app-list__sort:focus-visible {
@@ -2089,7 +2161,7 @@ h3 {
 .mi-tab {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-5);
   margin-top: var(--space-3);
 }
 /* Collapsible scoping sections under the permissions table (Exchange /
@@ -2680,15 +2752,13 @@ h3 {
 }
 
 /* ---------- Tabs (Owners / Permissions / Credentials) ---------- */
-.owners-tab,
 .permissions-tab,
-.credentials-tab,
 .overview-tab,
 .activity-tab,
 .authentication-tab,
-.conditional-access-tab,
 .audit-view {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
 }
 /* The grid gap is the rhythm here; the header's own bottom margin would add
@@ -2706,23 +2776,6 @@ h3 {
 .audit-view__search {
   flex: 1 1 260px;
   min-width: 0;
-}
-/* The enterprise pane's own tab roots. These classes existed in the markup but
-   had NO rule at all, so those tabs had no vertical rhythm of their own — the
-   spacing between "Assigned users & groups", "Grant access" and "Group
-   memberships" was whatever the UA's <h4> margins collapsed to, while every
-   sibling tab above is a grid with a token gap. */
-.ent-access,
-.ent-owners {
-  display: grid;
-  gap: var(--space-4);
-}
-/* Zero the UA <h4> margin once the grid gap owns the rhythm — keeping both
-   doubles the space above every section. (`.sso-tab h4` keeps its own margin
-   because that root is a flex column with a smaller gap.) */
-.ent-access h4,
-.ent-owners h4 {
-  margin: 0;
 }
 /* Per-app sign-in summary above the change log (Activity tab). */
 .signin-summary {
@@ -3130,11 +3183,6 @@ h3 {
   border-color: var(--accent-mi);
   color: var(--accent-mi);
 }
-.type-chip--mi-user {
-  background: var(--accent-mi-user-soft);
-  border-color: var(--accent-mi-user);
-  color: var(--accent-mi-user);
-}
 .type-chip--perm-app {
   background: var(--accent-ent-soft);
   border-color: var(--accent-ent);
@@ -3350,6 +3398,9 @@ h3 {
 .permissions-tab .data-table td.permission-cell {
   vertical-align: top;
 }
+.permissions-tab .cell-actions--end {
+  flex-wrap: nowrap;
+}
 /* "Test access…", under a scope badge that can't state its own reach. Its own
    line so it never competes with the badge for the cell's width; `link-btn`
    keeps it subordinate to the row's real actions (Scope…, Downgrade…, Revoke),
@@ -3460,10 +3511,7 @@ h3 {
 .admin-unit-panel,
 .scope-wizard__disclosures,
 .directory-roles {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin: var(--space-2) 0;
+  margin-top: var(--space-4);
 }
 .admin-unit-panel__name,
 .admin-unit-panel__value,
@@ -5150,6 +5198,8 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
 /* Proactive "Requires: <role>" advisory label (RequiresRole component). */
 .requires-role {
   display: inline-flex;
+  /* A pill, not a bar, when it sits in a form's grid. */
+  justify-self: start;
   align-items: center;
   gap: 6px;
   font-size: var(--text-xs);

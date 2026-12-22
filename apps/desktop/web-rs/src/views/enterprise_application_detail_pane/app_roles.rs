@@ -227,7 +227,7 @@ pub(super) fn AppRolesContent(
     });
 
     view! {
-        <section>
+        <section class="detail-stack">
             <header class="row-between">
                 <div>
                     <h4>"App roles"</h4>

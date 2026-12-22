@@ -147,7 +147,7 @@ pub fn OpenItemsWorkspace() -> impl IntoView {
 
 /// True when nothing meaningful holds focus — `<body>`, or nothing at all.
 /// Hiding the element that had focus leaves exactly this state.
-fn focus_is_lost() -> bool {
+pub(crate) fn focus_is_lost() -> bool {
     document()
         .active_element()
         .map(|el| el.tag_name().eq_ignore_ascii_case("body"))

@@ -104,6 +104,9 @@ pub struct ApplicationListRowDto {
     pub key_credential_count: usize,
     /// Soonest end date across secrets + certs (the export's expiry column).
     pub soonest_credential_expiry: Option<Timestamp>,
+    /// Soonest end date still ahead: an app whose oldest credential already
+    /// lapsed would otherwise hide the one about to.
+    pub next_credential_expiry: Option<Timestamp>,
     pub credential_status: ListCredentialStatus,
     pub paired_service_principal_id: Option<String>,
 }
@@ -118,12 +121,14 @@ impl ApplicationListRowDto {
     ) -> Self {
         let credential_status =
             ListCredentialStatus::classify(&app.password_credentials, &app.key_credentials, now);
-        let soonest_credential_expiry = app
-            .password_credentials
-            .iter()
-            .filter_map(|c| c.end_date_time)
-            .chain(app.key_credentials.iter().filter_map(|c| c.end_date_time))
-            .min();
+        let ends = || {
+            app.password_credentials
+                .iter()
+                .filter_map(|c| c.end_date_time)
+                .chain(app.key_credentials.iter().filter_map(|c| c.end_date_time))
+        };
+        let soonest_credential_expiry = ends().min();
+        let next_credential_expiry = ends().filter(|end| *end > now).min();
         Self {
             id: app.id,
             app_id: app.app_id,
@@ -134,6 +139,7 @@ impl ApplicationListRowDto {
             password_credential_count: app.password_credentials.len(),
             key_credential_count: app.key_credentials.len(),
             soonest_credential_expiry,
+            next_credential_expiry,
             credential_status,
             paired_service_principal_id,
         }
@@ -470,6 +476,7 @@ mod tests {
             password_credential_count: secrets,
             key_credential_count: certs,
             soonest_credential_expiry: None,
+            next_credential_expiry: None,
             credential_status: ListCredentialStatus::None,
             paired_service_principal_id: None,
         }
@@ -571,6 +578,7 @@ mod tests {
             row.soonest_credential_expiry,
             Some(now + SignedDuration::from_hours(7 * 24))
         );
+        assert_eq!(row.next_credential_expiry, row.soonest_credential_expiry);
         assert_eq!(row.credential_status, ListCredentialStatus::Active);
         assert_eq!(row.paired_service_principal_id.as_deref(), Some("sp-1"));
 
@@ -581,6 +589,28 @@ mod tests {
         assert!(json.get("password_credential_count").is_some());
         let back: ApplicationListRowDto = serde_json::from_value(json).unwrap();
         assert_eq!(back, row);
+    }
+
+    /// A lapsed credential is the soonest end date, but not the next one.
+    #[test]
+    fn the_next_expiry_skips_what_already_lapsed() {
+        let now = str::parse::<Timestamp>("2026-01-01T00:00:00Z").unwrap();
+        let day = |d: i64| now + SignedDuration::from_hours(d * 24);
+        let secret = |d| PasswordCredential {
+            end_date_time: Some(day(d)),
+            ..Default::default()
+        };
+        let row = |secrets| {
+            let app = Application {
+                password_credentials: secrets,
+                ..Default::default()
+            };
+            ApplicationListRowDto::from_application(app, None, now)
+        };
+        let mixed = row(vec![secret(400), secret(-240), secret(11)]);
+        assert_eq!(mixed.soonest_credential_expiry, Some(day(-240)));
+        assert_eq!(mixed.next_credential_expiry, Some(day(11)));
+        assert_eq!(row(vec![secret(-3)]).next_credential_expiry, None);
     }
 
     /// `code` is additive: a failure serialized before it existed still

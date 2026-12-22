@@ -34,6 +34,7 @@ pub mod open_items_dock;
 pub mod open_items_workspace;
 pub mod orgwide_scope_callout;
 pub mod owner_picker;
+pub mod owners_table;
 pub mod permission_picker;
 pub mod permission_principal;
 pub mod release_notes;

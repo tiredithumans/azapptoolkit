@@ -79,6 +79,24 @@ async fn mount_mi_permissions_with(
     m
 }
 
+/// The button and the form replace each other, so whichever leaves takes the
+/// keyboard focus with it unless the other picks it up.
+#[wasm_bindgen_test]
+async fn the_assign_azure_role_form_keeps_the_keyboard_focus() {
+    let m = mount_mi_permissions().await;
+    m.session.last_mi_tab.set("azure".to_string());
+    ts::click_button_labelled("Azure RBAC");
+    ts::wait_for(|| ts::button_labelled_enabled("+ Assign Azure role")).await;
+
+    ts::focus("header.row-between .actions-row button");
+    ts::click_button_labelled("+ Assign Azure role");
+    ts::wait_for(|| ts::focused_matches(".assign-azure-role select")).await;
+
+    ts::focus(".assign-azure-role .actions-row button:last-child");
+    ts::click_button_labelled_in(".assign-azure-role", "Cancel");
+    ts::wait_for(|| ts::focused_matches("header.row-between .actions-row button")).await;
+}
+
 #[wasm_bindgen_test]
 async fn granting_a_permission_orgwide_through_the_wizard() {
     let _m = mount_mi_permissions().await;

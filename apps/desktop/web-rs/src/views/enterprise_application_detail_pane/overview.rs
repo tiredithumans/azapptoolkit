@@ -147,14 +147,8 @@ pub(super) fn OverviewContent(signal: Signal<Arc<EnterpriseApplicationDetail>>) 
         // Overview ("Object ID" / "App ID") — the two panes are one object seen
         // from two sides, and used to name and set these differently.
         <dl class="read-grid">
-            <div class="read-grid__item">
-                <dt>"Object ID"</dt>
-                <dd class="mono">{sp.id.clone()}</dd>
-            </div>
-            <div class="read-grid__item">
-                <dt>"App ID"</dt>
-                <dd class="mono">{sp.app_id.clone()}</dd>
-            </div>
+            <ReadId label="Object ID" value=sp.id.clone() />
+            <ReadId label="App ID" value=sp.app_id.clone() />
             <div class="read-grid__item">
                 <dt>"Type"</dt>
                 <dd>{sp_type}</dd>

@@ -8,25 +8,13 @@ use leptos::prelude::*;
 
 use crate::bindings::applications::{self, ApplicationDetail};
 use crate::components::directory_search::DirectorySearch;
+use crate::components::owners_table::OwnersTable;
 use crate::components::tenant_defaults_hint::OwnerDefaultsHint;
-use crate::components::ui::{Button, ButtonAppearance, DataTable, FormError, Spinner};
+use crate::components::ui::{Button, ButtonAppearance, FormError, Spinner};
 use crate::state::use_session;
 use crate::util::count_noun;
 use crate::views::dialogs::add_owner::{DefaultOwnersOutcome, add_default_owners};
 use crate::views::dialogs::confirm_dialog::ConfirmDialog;
-
-fn owner_kind(o: &DirectoryObject) -> &'static str {
-    let t = o.odata_type.as_deref().unwrap_or("");
-    if t.contains("user") {
-        "User"
-    } else if t.contains("servicePrincipal") {
-        "Service Principal"
-    } else if t.contains("group") {
-        "Group"
-    } else {
-        "—"
-    }
-}
 
 #[component]
 pub fn OwnersTab(
@@ -315,8 +303,8 @@ pub fn OwnersTab(
     };
 
     view! {
-        <div class="owners-tab">
-            <section>
+        <div class="detail-sections">
+            <section class="detail-stack">
                 <div class="section-header">
                     <h3>
                         "Current owners (" {move || detail.with(|d| d.owners.len())} ")"
@@ -332,73 +320,17 @@ pub fn OwnersTab(
                 </div>
                 {move || {
                     view! {
-                        <DataTable
-                            headers=vec!["Name", "UPN / ID", "Kind", ""]
-                            rows=detail.with(|d| d.owners.clone())
+                        <OwnersTable
+                            owners=detail.with(|d| d.owners.clone())
                             empty_message="No owners. Anyone with Application Administrator rights can manage it."
-                            row=move |o: DirectoryObject| {
-                                let upn = o
-                                    .user_principal_name
-                                    .clone()
-                                    .unwrap_or_else(|| o.id.clone());
-                                let display = o.display_name.clone().unwrap_or_else(|| "—".into());
-                                let kind = owner_kind(&o);
-                                let id_disabled = o.id.clone();
-                                let id_click = o.id.clone();
-                                let id_label = o.id.clone();
-                                // What the row shows, in the order it shows it: the
-                                // display name, else the UPN the second column falls
-                                // back to. Never the bare "—" placeholder.
-                                let remove_label = o
-                                    .display_name
-                                    .clone()
-                                    .or_else(|| o.user_principal_name.clone())
-                                    .unwrap_or_default();
-                                let remove_aria = if remove_label.is_empty() {
-                                    format!("Remove owner {}", o.id)
-                                } else {
-                                    format!("Remove owner {remove_label}")
-                                };
-                                view! {
-                                    <tr>
-                                        <td>{display}</td>
-                                        <td class="mono">{upn}</td>
-                                        <td>{kind}</td>
-                                        <td class="cell-mid">
-                                            <Button
-                                                class="button--danger"
-                                                appearance=Signal::derive(|| ButtonAppearance::Subtle)
-                                                attr:aria-label=remove_aria
-                                                disabled=Signal::derive(move || {
-                                                    removing.with(|r| r.as_deref() == Some(id_disabled.as_str()))
-                                                })
-                                                on_click=Box::new(move |_| {
-                                                    pending_remove
-                                                        .set(Some((id_click.clone(), remove_label.clone())))
-                                                })
-                                            >
-                                                {move || {
-                                                    if removing.with(|r| r.as_deref() == Some(id_label.as_str())) {
-                                                        view! {
-                                                            <Spinner />
-                                                        }
-                                                            .into_any()
-                                                    } else {
-                                                        view! { "Remove" }.into_any()
-                                                    }
-                                                }}
-                                            </Button>
-                                        </td>
-                                    </tr>
-                                }
-                                    .into_any()
-                            }
+                            removing=removing
+                            on_remove=Callback::new(move |row| pending_remove.set(Some(row)))
                         />
                     }
                 }}
             </section>
             <Show when=move || replacing.get() fallback=|| view! { <></> }>
-                <section class="replace-owners">
+                <section class="replace-owners detail-stack">
                     <h3>"Target owner set (" {move || staged.with(|s| s.len())} ")"</h3>
                     <span class="ui-text">
                         "Apply sets the owners to exactly this list — any current owner not listed is removed."
@@ -481,7 +413,7 @@ pub fn OwnersTab(
                     </div>
                 </section>
             </Show>
-            <section>
+            <section class="detail-stack">
                 <h3>
                     {move || if replacing.get() { "Add to target set" } else { "Add an owner" }}
                 </h3>

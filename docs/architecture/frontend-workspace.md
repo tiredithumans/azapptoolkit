@@ -226,10 +226,10 @@ surfaces reuse it rather than re-implementing the markup.
   a cell to "fix" one column. A pill, `.scope-chips` or `CopyableId` directly in a cell takes a
   negative `margin-block` (`styles.css`, beside `.cell-mid`) so it occupies one text line and rows
   with and without it are the same height. `class="cell-mid"` still marks control columns.
-- **Detail-tab roots** must appear in the tab-grid selector in `styles.css` (`display: grid;
-  gap: var(--space-4)`), or the tab's rhythm silently falls back to UA `<h4>`/`<p>` margin
-  collapse. `.ent-access`/`.ent-owners` had no rule at all for exactly this reason. If a root also
-  contains `<h4>`s, zero their UA margin or the grid gap and the margin stack.
+- **Detail-tab spacing** — a tab's root is `.detail-sections` (24px between sections) and each
+  section `.detail-stack` (8px between its parts); both zero the UA `<h4>`/`<p>` margins, so the gap
+  is the only spacing, and both let a wide table overflow the pane without stretching the section.
+  Never leave a tab root without a rule: its rhythm silently falls back to UA margin collapse.
 - **Destructive actions** — `button--danger`, on every control that destroys or revokes. Labeled
   buttons get border + red text + faint fill; icon-only ones (`.ui-icon-btn`, chip `×`) get the
   red glyph alone with the tint deferred to `:hover`, so a per-row trash repeated down a long list
@@ -241,7 +241,12 @@ surfaces reuse it rather than re-implementing the markup.
   (`Remove Application ID URI api://…`): `IconButton` via `aria_label`, a `ui::Button` via
   `attr:aria-label` (it also survives the label being swapped for a spinner), as the dock's Close
   chips do. An action column's header is `""` in `DataTable`, which renders a `.visually-hidden`
-  "Actions"; a hand-built table writes the same span into its empty `<th>`.
+  "Actions" and right-aligns that column (`.data-table--actions`); a hand-built table writes the same
+  span into its empty `<th>`.
+- **Ids** — `CopyableId` everywhere an id is worth copying: shortened in a table cell, whole in an
+  Overview (`ReadId`). Owners render through `OwnersTable` in both detail panes.
+- **Managed identities have one chip** — one icon and colour whatever the subtype, because the dock
+  and search only know the kind; the list and the pane header say system- or user-assigned in words.
 
 ## Accessible names by default
 

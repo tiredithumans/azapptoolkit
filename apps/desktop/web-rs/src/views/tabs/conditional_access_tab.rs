@@ -35,12 +35,14 @@ pub fn ConditionalAccessTab(#[prop(into)] detail: Signal<Arc<ApplicationDetail>>
     let app_name = Signal::derive(move || detail.with(|d| d.application.display_name.clone()));
     let reload = RwSignal::new(0_u32);
     view! {
-        <NetworkLockSection
-            app_id=app_id
-            app_name=app_name
-            on_changed=Callback::new(move |()| reload.update(|n| *n += 1))
-        />
-        <ConditionalAccessPanel app_id=app_id reload=reload />
+        <div class="detail-sections">
+            <NetworkLockSection
+                app_id=app_id
+                app_name=app_name
+                on_changed=Callback::new(move |()| reload.update(|n| *n += 1))
+            />
+            <ConditionalAccessPanel app_id=app_id reload=reload />
+        </div>
     }
 }
 
@@ -68,7 +70,7 @@ pub fn ConditionalAccessPanel(
     });
 
     view! {
-        <div class="conditional-access-tab">
+        <div class="detail-stack">
             <header class="row-between">
                 <div class="row">
                     <strong>"Conditional Access"</strong>
@@ -338,7 +340,7 @@ pub fn NetworkLockSection(
     };
 
     view! {
-        <section class="conditional-access-tab">
+        <section class="detail-stack">
             <header class="row-between">
                 <div class="row">
                     <strong>"Network lock"</strong>

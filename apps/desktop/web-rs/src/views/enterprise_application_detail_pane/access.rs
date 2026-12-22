@@ -153,7 +153,8 @@ pub fn AccessContent(signal: Signal<Arc<EnterpriseApplicationDetail>>) -> impl I
     let role_options = signal.with_untracked(|d| d.service_principal.app_roles.clone());
 
     view! {
-        <div class="ent-access">
+        <div class="detail-sections">
+        <section class="detail-stack">
             <h4>"Assigned users & groups"</h4>
             <SearchInput value=filter placeholder="Filter by name, type, or role…" />
             <Suspense fallback=move || {
@@ -274,6 +275,8 @@ pub fn AccessContent(signal: Signal<Arc<EnterpriseApplicationDetail>>) -> impl I
                 }}
             </Suspense>
 
+            </section>
+            <section class="detail-stack">
             <h4>"Grant access"</h4>
             <Field label="Role">
                 <select
@@ -352,6 +355,7 @@ pub fn AccessContent(signal: Signal<Arc<EnterpriseApplicationDetail>>) -> impl I
             />
 
             {move || error.get().map(|e| view! { <FormError>{e}</FormError> })}
+            </section>
             <GroupMembershipSection sp_id=sp_id />
             <ConfirmDialog
                 open=Signal::derive(move || pending_remove.with(|p| p.is_some()))
@@ -538,6 +542,7 @@ fn GroupMembershipSection(#[prop(into)] sp_id: Signal<String>) -> impl IntoView 
     };
 
     view! {
+        <section class="detail-stack">
         <header class="row-between">
             <div class="row">
                 <strong>"Group memberships"</strong>
@@ -699,6 +704,7 @@ fn GroupMembershipSection(#[prop(into)] sp_id: Signal<String>) -> impl IntoView 
             })
             on_close=Callback::new(move |()| pending_remove.set(None))
         />
+        </section>
     }
 }
 

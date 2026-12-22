@@ -31,8 +31,8 @@ use crate::components::sharepoint_sites_section::SharePointSitesSection;
 use crate::components::toast::{ToastAction, ToastKind};
 use crate::components::type_chip::{AppKind, TypeChip};
 use crate::components::ui::{
-    Badge, BadgeTone, Button, ButtonAppearance, Callout, EmptyState, FormError, IconButton,
-    Spinner, TabBar, TabBarItem,
+    Badge, BadgeTone, Button, ButtonAppearance, Callout, CopyableId, EmptyState, FormError,
+    IconButton, Spinner, TabBar, TabBarItem,
 };
 use crate::hooks::use_command::use_command;
 use crate::hooks::use_grid_keynav::use_grid_keynav;
@@ -1115,10 +1115,8 @@ where
     let perm_secondary = p
         .permission_display_name
         .clone()
-        .filter(|d| Some(d) != p.permission_value.as_ref())
-        .unwrap_or_else(|| p.permission_id.clone());
-    let perm_guid_attr = p.permission_id.clone();
-    let perm_guid_body = p.permission_id.clone();
+        .filter(|d| Some(d) != p.permission_value.as_ref());
+    let perm_guid = p.permission_id.clone();
     let chip_kind = chip_kind_for_permission(p.permission_kind);
 
     // The row's own human label, handed to the confirm dialog as its subject so
@@ -1245,7 +1243,7 @@ where
             let on_click = move |_| downgrade(downgrade_resource_app_id.clone(), value.clone());
             Some(view! {
                 <IconButton
-                    icon=IconName::ChevronDown
+                    icon=IconName::ShieldMinus
                     aria_label="Downgrade to a narrower permission".to_string()
                     title="Downgrade…".to_string()
                     on_click=Callback::new(on_click)
@@ -1305,12 +1303,17 @@ where
         <tr>
             <td class="permission-cell">
                 <div class="permissions-cell__primary">{resource_display}</div>
-                <div class="permissions-cell__secondary mono">{resource_guid}</div>
+                <div class="permissions-cell__secondary">
+                    <CopyableId value=resource_guid label="resource app ID" />
+                </div>
             </td>
-            <td class="permission-cell" title=perm_guid_attr>
+            <td class="permission-cell">
                 <div class="permissions-cell__primary">{perm_primary}</div>
-                <div class="permissions-cell__secondary">{perm_secondary}</div>
-                <div class="permissions-cell__secondary mono">{perm_guid_body}</div>
+                {perm_secondary
+                    .map(|text| view! { <div class="permissions-cell__secondary">{text}</div> })}
+                <div class="permissions-cell__secondary">
+                    <CopyableId value=perm_guid label="permission ID" />
+                </div>
             </td>
             <td class="cell-mid">
                 <TypeChip kind=chip_kind />
