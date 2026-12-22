@@ -43,6 +43,13 @@ fn verdict_badge(verdict: AccessVerdict) -> (BadgeTone, &'static str) {
     }
 }
 
+/// Which required input "Test access" found empty: the message sits under it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    Identity,
+    Resource,
+}
+
 #[component]
 pub fn PermissionTesterView() -> impl IntoView {
     let session = use_session();
@@ -65,7 +72,11 @@ pub fn PermissionTesterView() -> impl IntoView {
 
     let busy = RwSignal::new(false);
     let error: RwSignal<Option<String>> = RwSignal::new(None);
-    let result: RwSignal<Option<PermissionTestResult>> = RwSignal::new(None);
+    let missing: RwSignal<Option<Missing>> = RwSignal::new(None);
+    // The verdict with the name of the identity it was asked about: the box
+    // above can be edited after a test, and a verdict that named only the
+    // resource then read as the next identity's.
+    let result: RwSignal<Option<(String, PermissionTestResult)>> = RwSignal::new(None);
     // The SharePoint site-permission endpoints need the admin-consent-only
     // Sites.FullControl.All scope; a `consent_required` flips this on.
     let needs_consent = RwSignal::new(false);
@@ -132,6 +143,28 @@ pub fn PermissionTesterView() -> impl IntoView {
             result.set(None);
             error.set(None);
         }
+    });
+
+    // A verdict answers for exactly the inputs it was run with, so changing any
+    // of them takes it off the screen. (`do_test` drops an answer that lands
+    // after such a change.)
+    let inputs = move || {
+        (
+            app_id.get(),
+            resource_tab.get(),
+            mailbox.get(),
+            site_url.get(),
+        )
+    };
+    Effect::new(move |prev: Option<(String, String, String, String)>| {
+        let now = inputs();
+        if prev.is_some_and(|prev| prev != now) {
+            result.set(None);
+            item_perms.set(None);
+            error.set(None);
+            missing.set(None);
+        }
+        now
     });
 
     // Server-side identity search (debounced) — reuses the global search so the
@@ -238,7 +271,7 @@ pub fn PermissionTesterView() -> impl IntoView {
         }
         let aid = app_id.get();
         if aid.trim().is_empty() {
-            error.set(Some("Choose an application to test.".into()));
+            missing.set(Some(Missing::Identity));
             return;
         }
         let tab = resource_tab.get();
@@ -248,16 +281,17 @@ pub fn PermissionTesterView() -> impl IntoView {
             site_url.get().trim().to_string()
         };
         if resource.is_empty() {
-            error.set(Some(if tab == "exchange" {
-                "Enter a mailbox address.".into()
-            } else {
-                "Enter a SharePoint site, library, folder or file URL.".into()
-            }));
+            missing.set(Some(Missing::Resource));
             return;
         }
         busy.set(true);
         error.set(None);
+        missing.set(None);
         result.set(None);
+        let name = Some(app_query.get().trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| aid.clone());
+        let asked = inputs();
         // The table is always the *new* resource's, fetched as part of this
         // same probe — stale rows from the previous URL must not survive it.
         item_perms.set(None);
@@ -273,10 +307,21 @@ pub fn PermissionTesterView() -> impl IntoView {
             } else {
                 permission_tester::test_site_access(&t.tenant_id, &aid, &resource).await
             };
+            // An answer to inputs that have changed since is nobody's answer.
+            let current = move || {
+                app_id.try_get_untracked().as_ref() == Some(&asked.0)
+                    && resource_tab.try_get_untracked().as_ref() == Some(&asked.1)
+                    && mailbox.try_get_untracked().as_ref() == Some(&asked.2)
+                    && site_url.try_get_untracked().as_ref() == Some(&asked.3)
+            };
+            if !current() {
+                busy.try_set(false);
+                return;
+            }
             match r {
                 Ok(res) => {
                     needs_consent.set(false);
-                    result.set(Some(res));
+                    result.set(Some((name, res)));
                     // SharePoint only: the verdict answers "can this app reach
                     // here?"; the entries answer "what is granted ON this
                     // resource?" — one probe renders both (F094). A failed
@@ -287,6 +332,10 @@ pub fn PermissionTesterView() -> impl IntoView {
                         let listed =
                             sharepoint::list_selected_item_permissions(&t.tenant_id, &resource)
                                 .await;
+                        if !current() {
+                            busy.try_set(false);
+                            return;
+                        }
                         match listed {
                             Ok(perms) => item_perms.set(Some((resource, perms))),
                             Err(e) => {
@@ -387,10 +436,11 @@ pub fn PermissionTesterView() -> impl IntoView {
 
     view! {
         <main class="permission-tester">
-            <SectionHeader title="Permission Tester".to_string() />
-            <span class="ui-text">
-                "Check whether an app registration, enterprise app, or managed identity can actually reach a specific Exchange mailbox or SharePoint resource — a site collection, library, folder or file. This runs the live authorization check — it reflects effective access (organization-wide grant, scoped grant, or none), not just what the identity declares."
-            </span>
+            <SectionHeader
+                title="Permission Tester".to_string()
+                description="Check whether an app or managed identity can really open a mailbox, or a SharePoint site, library, folder or file. This tests live access, not just the permissions it asks for."
+                    .to_string()
+            />
 
             <Field label="Identity">
                 <div class="tester-picker">
@@ -500,6 +550,12 @@ pub fn PermissionTesterView() -> impl IntoView {
                             .into_any()
                     }}
                 </div>
+                {move || {
+                    (missing.get() == Some(Missing::Identity))
+                        .then(|| {
+                            view! { <FormError>"Choose an app or managed identity."</FormError> }
+                        })
+                }}
             </Field>
             {move || {
                 let id = app_id.get();
@@ -527,6 +583,12 @@ pub fn PermissionTesterView() -> impl IntoView {
                     view! {
                         <Field label="Mailbox">
                             <Input value=mailbox placeholder="user@contoso.com" />
+                            {move || {
+                                (missing.get() == Some(Missing::Resource))
+                                    .then(|| {
+                                        view! { <FormError>"Enter a mailbox address."</FormError> }
+                                    })
+                            }}
                         </Field>
                     }
                         .into_any()
@@ -537,9 +599,19 @@ pub fn PermissionTesterView() -> impl IntoView {
                                 value=site_url
                                 placeholder="https://contoso.sharepoint.com/sites/Finance/Shared Documents/Invoices"
                             />
+                            {move || {
+                                (missing.get() == Some(Missing::Resource))
+                                    .then(|| {
+                                        view! {
+                                            <FormError>
+                                                "Enter a SharePoint site, library, folder or file URL."
+                                            </FormError>
+                                        }
+                                    })
+                            }}
                         </Field>
                         <span class="ui-text hint hint--field">
-                            "Any level a Selected scope can address. A permission inherited from the library or site collection counts as access, and a grant that the app can't use — a permission entry with no matching Selected scope in its token — is reported as no access."
+                            "Access inherited from the library or site counts. An entry the app can't use, because it doesn't hold the matching Selected permission, is reported as no access."
                         </span>
                     }
                         .into_any()
@@ -588,7 +660,7 @@ pub fn PermissionTesterView() -> impl IntoView {
             {move || {
                 result
                     .get()
-                    .map(|r| {
+                    .map(|(name, r)| {
                         let (badge_tone, label) = verdict_badge(r.verdict);
                         let roles = if r.roles.is_empty() {
                             None
@@ -598,9 +670,10 @@ pub fn PermissionTesterView() -> impl IntoView {
                         view! {
                             <div class="permission-tester__result">
                                 <div class="row-between">
+                                    <strong>{name}</strong>
                                     <Badge label=label tone=badge_tone />
-                                    <span class="muted">{r.resource_label.clone()}</span>
                                 </div>
+                                <span class="muted">{r.resource_label.clone()}</span>
                                 {r.detail.clone().map(|d| view! { <span class="ui-text">{d}</span> })}
                                 {roles
                                     .map(|roles| {

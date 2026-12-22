@@ -273,9 +273,9 @@ pub(super) fn KeyVaultPanel() -> impl IntoView {
 
     view! {
         <span class="ui-text">
-            "Scans every reachable Key Vault's Azure RBAC role assignments — those made on the vault and those inherited from its resource group, subscription or management group (marked Inherited); search by principal to see the vaults an app or managed identity can reach, or by vault to see who can touch it."
+            "Lists who holds an Azure role on each Key Vault you can reach. Roles that come from its resource group, subscription or management group are marked Inherited. Filter by app or identity to see its vaults, or by vault to see who can open it."
         </span>
-        <div class="actions-row">
+        <div class="lookup-row">
             {move || {
                 if scanning.get() {
                     view! {

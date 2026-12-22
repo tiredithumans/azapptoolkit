@@ -219,3 +219,10 @@ provable claim; the verdict above still renders — it is complete on its own). 
 re-runs the probe so the fresh verdict + fresh table prove it landed; no optimistic row removal.
 The section is pinned by the `tests/gui/permission_tester.rs` probes (table + full revoke round
 trip, empty-list wording, failed-read shape).
+
+## A tester verdict belongs to its inputs
+
+The Permission Tester's result names the identity and the resource it was run with. Changing the
+identity, the resource or the tab takes the verdict (and the SharePoint entries under it) down, and an
+answer that lands after such a change is dropped: a verdict left standing under a new identity reads
+as that identity's.

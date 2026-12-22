@@ -113,3 +113,31 @@ async fn a_partial_create_is_a_problem_and_declared_permissions_say_unconsented(
         "User.Read.All"
     );
 }
+
+/// The page names what its bar will act on, and lets one app out of it: the
+/// checked rows are on another page.
+#[wasm_bindgen_test]
+async fn the_selected_apps_are_named_and_removable() {
+    ts::reset();
+    let m = ts::mount_view(|| view! { <BulkActionsView /> });
+    let ui = m.session.tenant_ui;
+    ui.app_names.set(std::sync::Arc::new(
+        [("id-1", "Payroll"), ("id-2", "Expenses")]
+            .map(|(id, name)| (id.to_string(), name.to_string()))
+            .into(),
+    ));
+    ui.selected_app_ids
+        .set(["id-1", "id-2"].map(String::from).into());
+
+    ts::wait_for(|| ts::query_all(".bulk-selected li").len() == 2).await;
+    assert!(ts::text(".bulk-selected").contains("Payroll"));
+    ts::click("button[aria-label='Remove Payroll from the selection']");
+    ts::wait_for(|| ts::query_all(".bulk-selected li").len() == 1).await;
+    assert!(ts::body_contains("1 selected"));
+    assert!(ts::body_contains("Expenses"));
+    // The keyboard is on the next app's button, not back at the page's top.
+    ts::wait_for(|| {
+        ts::query("button[aria-label='Remove Expenses from the selection']:focus").is_some()
+    })
+    .await;
+}

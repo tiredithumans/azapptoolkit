@@ -14,7 +14,7 @@ use crate::bindings::permission_tester::{
 };
 use crate::components::export_menu::ExportMenu;
 use crate::components::ui::{
-    Badge, Button, ButtonAppearance, Callout, Input, ProgressBar, ShowMore,
+    Badge, Button, ButtonAppearance, Callout, Field, FormError, Input, ProgressBar, ShowMore,
 };
 use crate::constants::*;
 use crate::hooks::use_grid_keynav::use_grid_keynav;
@@ -24,6 +24,16 @@ use crate::state::{Session, use_session};
 use crate::util::plural;
 
 use super::{verdict_badge, verdict_tooltip};
+
+/// The Detail cell: what the check said, and the Exchange roles behind it.
+fn detail_text(row: &MailboxReacherRow) -> String {
+    let via = (!row.roles.is_empty()).then(|| format!("via {}", row.roles.join(", ")));
+    [row.detail.clone().filter(|d| !d.is_empty()), via]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" — ")
+}
 
 /// The panel's headline sentence for one probe result.
 ///
@@ -173,15 +183,20 @@ pub(super) fn MailboxesPanel() -> impl IntoView {
         show_no_access.set(false);
     });
 
+    // "Check mailbox" with nothing typed: said under the field, gone on typing.
+    let missing = RwSignal::new(false);
+    Effect::new(move |_| {
+        mailbox.track();
+        missing.set(false);
+    });
+
     let do_probe = move || {
         if probing.get() {
             return;
         }
         let mb = mailbox.get().trim().to_string();
         if mb.is_empty() {
-            error.set(Some(
-                "Enter a mailbox address (e.g. shared@contoso.com).".into(),
-            ));
+            missing.set(true);
             return;
         }
         probing.set(true);
@@ -242,13 +257,14 @@ pub(super) fn MailboxesPanel() -> impl IntoView {
 
     view! {
         <span class="ui-text">
-            "Lists every application holding a mail-scopable Graph permission and tests each against one mailbox via Exchange's authoritative authorization check — \"who can read this mailbox?\"."
+            "Tests every app that could have mail access against one mailbox, using Exchange's own access check."
         </span>
-        <div class="actions-row">
-            <label class="page__search">
-                <span class="visually-hidden">"Mailbox address"</span>
-                <Input value=mailbox placeholder="Mailbox address (e.g. shared@contoso.com)…" />
-            </label>
+        <div class="lookup-row lookup-row--labelled">
+            <div class="page__search">
+                <Field label="Mailbox address">
+                    <Input value=mailbox placeholder="shared@contoso.com" />
+                </Field>
+            </div>
             {move || {
                 if probing.get() {
                     view! {
@@ -280,6 +296,9 @@ pub(super) fn MailboxesPanel() -> impl IntoView {
                 options=vec![("csv", "Export as CSV…"), ("json", "Export as JSON…")]
             />
         </div>
+        {move || {
+            missing.get().then(|| view! { <FormError>"Enter a mailbox address."</FormError> })
+        }}
         {move || {
             progress
                 .get()
@@ -324,7 +343,7 @@ pub(super) fn MailboxesPanel() -> impl IntoView {
                 {if r.rows.is_empty() {
                     view! {
                         <span class="ui-text">
-                            "No application in this tenant holds a mail-scopable Graph application permission or an Exchange RBAC-for-Applications registration — nothing can read mailboxes app-only via Graph."
+                            "No app in this tenant holds a Graph application permission for mail or is registered with Exchange RBAC for Applications, so none can read a mailbox on its own through Graph."
                         </span>
                     }
                         .into_any()
@@ -337,6 +356,9 @@ pub(super) fn MailboxesPanel() -> impl IntoView {
                     // not a second filter, so the file and the table agree.
                     let visible = visible_rows.get();
                     let visible_total = visible.len();
+                    // Most rows have nothing to add, and a column of blanks
+                    // squeezed the ones that say something.
+                    let has_detail = visible.iter().any(|r| !detail_text(r).is_empty());
                     let limit = render_limit.get();
                     let rows: Vec<MailboxReacherRow> =
                         visible.into_iter().take(limit).collect();
@@ -362,7 +384,7 @@ pub(super) fn MailboxesPanel() -> impl IntoView {
                                             <th>"Application"</th>
                                             <th>"Holds"</th>
                                             <th>"Verdict"</th>
-                                            <th>"Detail"</th>
+                                            {has_detail.then(|| view! { <th>"Detail"</th> })}
                                         </tr>
                                     </thead>
                                     <tbody node_ref=tbody_ref on:keydown=on_grid_key.clone()>
@@ -375,11 +397,7 @@ pub(super) fn MailboxesPanel() -> impl IntoView {
                                                     .display_name
                                                     .clone()
                                                     .unwrap_or_else(|| row.app_id.clone());
-                                                let roles = if row.roles.is_empty() {
-                                                    String::new()
-                                                } else {
-                                                    format!(" — via {}", row.roles.join(", "))
-                                                };
+                                                let detail = detail_text(&row);
                                                 let kind = row.principal_kind;
                                                 let object_id = row.object_id.clone();
                                                 let has_target = !object_id.is_empty();
@@ -405,7 +423,7 @@ pub(super) fn MailboxesPanel() -> impl IntoView {
                                                         <td class="cell-mid">
                                                             <Badge label=badge_label tone=badge_tone title=badge_title />
                                                         </td>
-                                                        <td>{format!("{}{roles}", row.detail.unwrap_or_default())}</td>
+                                                        {has_detail.then(|| view! { <td>{detail}</td> })}
                                                     </tr>
                                                 }
                                             })

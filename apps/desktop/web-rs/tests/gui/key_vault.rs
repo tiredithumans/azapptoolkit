@@ -11,7 +11,7 @@ use azapptoolkit_web_rs::test_support::{self as ts, fixtures};
 use azapptoolkit_web_rs::views::key_vault_view::KeyVaultView;
 
 const VAULT_INPUT: &str = "input[placeholder=\"myvault\"]";
-const LIST_BTN: &str = ".row button";
+const LIST_BTN: &str = ".vault-picker__row button";
 
 #[wasm_bindgen_test]
 async fn lists_secrets_for_named_vault() {
@@ -219,4 +219,56 @@ async fn hide_puts_a_revealed_secret_away() {
     ts::tick().await;
     assert!(!ts::body_contains("s3cr3t-value"));
     assert!(ts::query("[title=\"s3cr3t-value\"]").is_none());
+}
+
+/// Clicking a discovered vault lists it: choosing and then pressing "List
+/// secrets" was two steps for one decision.
+#[wasm_bindgen_test]
+async fn clicking_a_vault_lists_its_secrets() {
+    ts::reset();
+    ts::mock_ok("list_available_key_vaults", &["kv-prod", "kv-dev"]);
+    ts::mock_ok("kv_list_secrets", &fixtures::kv_secrets(&["db-password"]));
+    let _m = ts::mount_view(|| view! { <KeyVaultView /> });
+    ts::wait_for(|| ts::query_all(".vault-picker__option").len() == 2).await;
+
+    // Nothing typed: said here, not asked of the backend.
+    ts::click_button_labelled("List secrets");
+    ts::wait_for(|| ts::query(".form-error").is_some()).await;
+    assert_eq!(ts::call_count("kv_list_secrets"), 0);
+
+    ts::click_button_labelled("kv-dev");
+    ts::wait_for(|| ts::body_contains("db-password")).await;
+    let call = ts::last_call("kv_list_secrets").unwrap();
+    assert_eq!(call.arg_str("vaultName").as_deref(), Some("kv-dev"));
+    assert!(ts::query(".form-error").is_none());
+}
+
+/// The value opens under its own row, not below a table that may be long.
+#[wasm_bindgen_test]
+async fn a_revealed_secret_sits_under_its_row() {
+    ts::reset();
+    ts::mock_ok(
+        "kv_list_secrets",
+        &fixtures::kv_secrets(&["db-password", "api-key"]),
+    );
+    ts::mock_ok(
+        "kv_get_secret",
+        &serde_json::json!({ "name": "db-password", "value": "s3cr3t-value" }),
+    );
+    let m = ts::mount_view(|| view! { <KeyVaultView /> });
+    m.session
+        .set_view(azapptoolkit_web_rs::state::ActiveView::KeyVault);
+    ts::tick().await;
+    ts::set_input_value(VAULT_INPUT, "myvault");
+    ts::click_button_labelled("List secrets");
+    ts::wait_for(|| ts::body_contains("api-key")).await;
+
+    ts::click_button_labelled("Reveal");
+    ts::wait_for(|| ts::body_contains("s3cr3t-value")).await;
+    let rows = ts::query_all("tbody tr");
+    assert_eq!(rows.len(), 3);
+    let text = |i: usize| rows[i].text_content().unwrap_or_default();
+    assert!(text(0).contains("db-password"));
+    assert!(text(1).contains("s3cr3t-value"));
+    assert!(text(2).contains("api-key"));
 }

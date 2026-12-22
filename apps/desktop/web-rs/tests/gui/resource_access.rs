@@ -156,7 +156,7 @@ async fn a_mailbox_probe_answered_after_a_tenant_switch_lands_nothing() {
     let m = ts::mount_view(|| view! { <ResourceAccessView /> });
     m.session.resource_access_tab.set("mailboxes".to_string());
     ts::set_input_value(
-        "input[placeholder^=\"Mailbox address\"]",
+        "input[placeholder=\"shared@contoso.com\"]",
         "shared@contoso.com",
     );
     ts::click_button_labelled("Check mailbox");
@@ -172,4 +172,55 @@ async fn a_mailbox_probe_answered_after_a_tenant_switch_lands_nothing() {
         "the previous tenant's mailbox verdicts landed after the switch"
     );
     assert_eq!(ts::call_count("find_mailbox_reachers"), 1);
+}
+
+/// "Check mailbox" with nothing typed says so and asks the backend nothing; and
+/// the Detail column is there only when a row has something to put in it.
+#[wasm_bindgen_test]
+async fn the_mailbox_tab_drops_an_empty_detail_column() {
+    let headers = || {
+        ts::query_all("th")
+            .iter()
+            .filter_map(|h| h.text_content())
+            .collect::<Vec<_>>()
+    };
+    let probe = |roles: &[&str]| MailboxReachersResult {
+        tenant_id: "test-tenant".into(),
+        mailbox: "shared@contoso.com".into(),
+        total_candidates: 1,
+        rows: vec![fixtures::mailbox_reacher_row(
+            "app-1",
+            "obj-1",
+            "Payroll API",
+            &["Mail.Read"],
+            AccessVerdict::OrgWide,
+            roles,
+        )],
+        exchange_available: true,
+        exchange_sp_store_read: true,
+        cancelled: false,
+    };
+    ts::reset();
+    ts::mock_ok("find_mailbox_reachers", &probe(&[]));
+    let m = ts::mount_view(|| view! { <ResourceAccessView /> });
+    m.session.resource_access_tab.set("mailboxes".to_string());
+    ts::tick().await;
+
+    ts::click_button_labelled("Check mailbox");
+    ts::wait_for(|| ts::body_contains("Enter a mailbox address.")).await;
+    assert_eq!(ts::call_count("find_mailbox_reachers"), 0);
+
+    ts::set_input_value(
+        "input[placeholder=\"shared@contoso.com\"]",
+        "shared@contoso.com",
+    );
+    ts::click_button_labelled("Check mailbox");
+    ts::wait_for(|| ts::body_contains("Payroll API")).await;
+    assert!(!ts::body_contains("Enter a mailbox address."));
+    assert!(!headers().iter().any(|h| h == "Detail"), "{:?}", headers());
+
+    ts::mock_ok("find_mailbox_reachers", &probe(&["Application Mail.Read"]));
+    ts::click_button_labelled("Check mailbox");
+    ts::wait_for(|| ts::body_contains("via Application Mail.Read")).await;
+    assert!(headers().iter().any(|h| h == "Detail"));
 }

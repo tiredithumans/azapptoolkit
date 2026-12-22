@@ -2793,15 +2793,78 @@ h3 {
 }
 .tool-page {
   display: grid;
-  gap: var(--space-3);
+  /* minmax(0, …): a wide table scrolls or wraps, it does not widen the page. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
   max-width: var(--page-max);
+}
+/* The page's own gap follows the introduction, not that plus a margin. */
+:is(.tool-page, .permission-tester) > .ui-section-header {
+  margin-bottom: 0;
+}
+.guides > .ui-section-header {
+  margin-bottom: var(--space-4);
+}
+/* A lookup's controls on one line: the text box takes the room, so its hint is
+   readable; it wraps before it gets narrow. */
+.lookup-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.lookup-row--labelled {
+  align-items: flex-end;
+}
+.page__search {
+  flex: 0 1 420px;
+  min-width: 260px;
+}
+.key-vault__pick {
+  max-width: 540px;
+}
+/* A message about the name sits under the box, not below the vault list. */
+.key-vault__pick .vault-picker {
+  order: 1;
+}
+/* The secret under its row: one block with it, and left-aligned although its
+   only cell is also the table's last. */
+.data-table--actions .data-table__detail > td:last-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.bulk-create__json .ui-textarea__textarea {
+  height: 220px;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.bulk-selected {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-height: var(--list-max-h-sm);
+  overflow-y: auto;
+}
+.bulk-selected > li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.bulk-selected > li:not(.muted) {
+  padding-left: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
 }
 /* Intro prose keeps a readable line length inside the wider page caps (a
    1440px line is ~200 characters). `display: block` because `.ui-text` is an
    inline <span>, which ignores max-width. */
 .settings-view > .hint,
 .readiness > .hint,
-.permission-tester > .ui-text,
 .dr-view__lead,
 .dr-view__notes {
   display: block;
@@ -2827,6 +2890,13 @@ h3 {
 }
 .vault-picker {
   margin-top: var(--space-1);
+}
+.vault-picker__row {
+  display: flex;
+  gap: var(--space-2);
+}
+.vault-picker__row > .ui-button {
+  flex-shrink: 0;
 }
 .vault-picker__count {
   margin-bottom: var(--space-1);
@@ -2954,6 +3024,7 @@ h3 {
 /* ---------- Bulk actions ---------- */
 .bulk-tab {
   display: grid;
+  align-content: start;
   gap: var(--space-3);
   min-height: 120px;
 }
@@ -4831,11 +4902,17 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
      `* { box-sizing: border-box }`, so without this the row renders wider
      than the box it was meant to fill by exactly its horizontal padding. */
   box-sizing: border-box;
-  padding: 6px 10px;
-  border-radius: var(--radius-md);
+  /* The same box as the `.ui-input` below it on the form. */
+  min-height: 32px;
+  padding: 5px var(--space-3);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
+  border-bottom-color: var(--control-border);
   background: var(--surface);
   color: var(--text);
+  font-family: inherit;
+  font-size: var(--text-base);
+  line-height: 20px;
 }
 /* Application typeahead picker. */
 .tester-picker {
@@ -4874,6 +4951,20 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
 .tester-picker__item:hover,
 .tester-picker__item--active {
   background: var(--bg-subtle);
+}
+/* The tint is see-through: on the highlighted row it lost contrast. */
+.tester-picker__item .type-chip {
+  background-color: var(--surface);
+  background-image: linear-gradient(var(--chip-tint), var(--chip-tint));
+}
+.tester-picker__item .type-chip--app {
+  --chip-tint: var(--accent-soft);
+}
+.tester-picker__item .type-chip--ent {
+  --chip-tint: var(--accent-ent-soft);
+}
+.tester-picker__item .type-chip--mi {
+  --chip-tint: var(--accent-mi-soft);
 }
 .tester-picker__name {
   display: flex;
