@@ -200,7 +200,7 @@ async fn groups_rank_by_worst_severity_then_count() {
         "the worst-severity dot carries its tier as an accessible name"
     );
     // Every header is a disclosure with a real `"true"`/`"false"` state, and
-    // its ▾/▸ glyph is hidden from the accessible name.
+    // its chevron is hidden from the accessible name.
     let headers = ts::query_all(".finding-group__header");
     assert!(!headers.is_empty());
     for h in &headers {
@@ -662,11 +662,7 @@ async fn unconfinable_reach_lands_in_advisory_groups() {
     );
     assert!(d.iter().any(|x| x.contains("Sites.Read.All")), "{d:?}");
     assert!(
-        !ts::query_all("button").iter().any(|b| b
-            .text_content()
-            .unwrap_or_default()
-            .trim()
-            .starts_with("Fix all")),
+        ts::query(".finding-fix-all").is_none(),
         "an advisory group offers no bulk Fix"
     );
 
@@ -885,12 +881,12 @@ async fn fix_all_selects_only_application_rows() {
         .tenant_ui
         .audit_expanded_group
         .set(Some("orgwide_mailbox".to_string()));
-    ts::wait_for(|| ts::body_contains("Fix all 1")).await;
+    ts::wait_for(|| ts::body_contains("Fix 1 of 2")).await;
     // A run that resolved mailbox scoping carries no scoping caveat.
     assert!(!ts::body_contains("Mailbox scoping could not be resolved"));
     // The group holds 2 principals (app + SP) but only the app registration is
     // bulk-eligible — Fix all must seed exactly it.
-    ts::click_button_labelled("Fix all 1");
+    ts::click_button_labelled("Fix 1 of 2");
     ts::wait_for(|| {
         !m.session
             .tenant_ui
@@ -916,8 +912,8 @@ async fn group_bar_pairs_each_fix_with_its_own_rule() {
         .tenant_ui
         .audit_expanded_group
         .set(Some("redundant_perms".to_string()));
-    ts::wait_for(|| ts::body_contains("Fix all 1")).await;
-    ts::click_button_labelled("Fix all 1");
+    ts::wait_for(|| ts::body_contains("Fix 1")).await;
+    ts::click_button_labelled("Fix 1");
     ts::wait_for(|| ts::body_contains("Remove redundant permissions")).await;
 
     // …but the over-privileged (advisory) group must NOT — the old
@@ -1042,8 +1038,8 @@ async fn bulk_disable_sign_in_flow_runs_on_the_unused_group() {
         .tenant_ui
         .audit_expanded_group
         .set(Some("unused".to_string()));
-    ts::wait_for(|| ts::body_contains("Fix all 1")).await;
-    ts::click_button_labelled("Fix all 1");
+    ts::wait_for(|| ts::body_contains("Fix 1")).await;
+    ts::click_button_labelled("Fix 1");
     ts::wait_for(|| ts::has_button_labelled("Disable sign-in")).await;
     ts::click_button_labelled("Disable sign-in");
     // Reversible ⇒ plain confirm panel (no typed keyword).
@@ -1086,8 +1082,8 @@ async fn bulk_delete_fires_only_after_the_exact_keyword() {
         .tenant_ui
         .audit_expanded_group
         .set(Some("unused".to_string()));
-    ts::wait_for(|| ts::body_contains("Fix all 1")).await;
-    ts::click_button_labelled("Fix all 1");
+    ts::wait_for(|| ts::body_contains("Fix 1")).await;
+    ts::click_button_labelled("Fix 1");
     // Scoped: the armed panel's confirm button shares the label.
     ts::wait_for(|| ts::button_labelled_in(".bulk-action-bar__actions", "Delete").is_some()).await;
     ts::click_button_labelled_in(".bulk-action-bar__actions", "Delete");
@@ -1755,7 +1751,7 @@ async fn orgwide_directory_write_group_offers_the_scope_fix() {
     );
     app.remediations = vec![RemediationAction {
         kind: RemediationKind::ScopeDirectoryWrite,
-        label: "Limit 1 directory write permission to an admin unit".into(),
+        label: "Limit 1 directory write permission".into(),
         detail:
             "Assigns the matching admin role at an admin unit, then removes: User.ReadWrite.All"
                 .into(),
@@ -1790,9 +1786,8 @@ async fn orgwide_directory_write_group_offers_the_scope_fix() {
         .tenant_ui
         .audit_expanded_group
         .set(Some("orgwide_directory_write".to_string()));
-    ts::wait_for(|| ts::has_button_labelled("Limit 1 directory write permission to an admin unit"))
-        .await;
-    ts::click_button_labelled("Limit 1 directory write permission to an admin unit");
+    ts::wait_for(|| ts::has_button_labelled("Limit 1 directory write permission")).await;
+    ts::click_button_labelled("Limit 1 directory write permission");
     ts::wait_for(|| ts::query(".modal .admin-unit-panel label").is_some()).await;
     let radio: web_sys::HtmlInputElement = ts::query(".modal .admin-unit-panel label input")
         .unwrap()
@@ -1816,10 +1811,7 @@ async fn orgwide_directory_write_group_offers_the_scope_fix() {
         args["requireHeld"], true,
         "the Fix limits only a write the app holds"
     );
-    ts::wait_for(|| {
-        !ts::has_button_labelled("Limit 1 directory write permission to an admin unit")
-    })
-    .await;
+    ts::wait_for(|| !ts::has_button_labelled("Limit 1 directory write permission")).await;
 }
 
 /// A write limited on an app that can give itself the write back: the Fix's
@@ -1828,7 +1820,7 @@ async fn orgwide_directory_write_group_offers_the_scope_fix() {
 async fn the_directory_write_fix_says_when_the_app_can_lift_the_limit() {
     use azapptoolkit_core::audit::{RemediationAction, RemediationKind};
     use azapptoolkit_dto::admin_units::{AdminUnitDto, DirectoryWriteScopeResult};
-    const FIX: &str = "Limit 1 directory write permission to an admin unit";
+    const FIX: &str = "Limit 1 directory write permission";
     ts::reset();
     let mut run = cached_run();
     let mut app = fixtures::audit_item(
@@ -1912,7 +1904,7 @@ async fn a_multi_permission_directory_fix_keeps_the_rest() {
     );
     app.remediations = vec![RemediationAction {
         kind: RemediationKind::ScopeDirectoryWrite,
-        label: "Limit 2 directory write permissions to an admin unit".into(),
+        label: "Limit 2 directory write permissions".into(),
         detail: "Assigns the matching admin role at an admin unit, then removes: User.ReadWrite.All, Group.ReadWrite.All".into(),
         targets: vec!["User.ReadWrite.All".into(), "Group.ReadWrite.All".into()],
     }];
@@ -1962,7 +1954,7 @@ async fn a_multi_permission_directory_fix_keeps_the_rest() {
         ts::click_button_labelled("Limit writes");
     };
     expand();
-    let two = "Limit 2 directory write permissions to an admin unit";
+    let two = "Limit 2 directory write permissions";
     ts::wait_for(|| ts::has_button_labelled(two)).await;
     ts::click_button_labelled(two);
     pick_and_limit().await;
@@ -1978,7 +1970,7 @@ async fn a_multi_permission_directory_fix_keeps_the_rest() {
     m.session.tenant_ui.audit_expanded_group.set(None);
     ts::tick().await;
     expand();
-    let one = "Limit 1 directory write permission to an admin unit";
+    let one = "Limit 1 directory write permission";
     ts::wait_for(|| ts::has_button_labelled(one)).await;
     ts::click_button_labelled(one);
     pick_and_limit().await;
@@ -2009,7 +2001,7 @@ async fn reopening_the_directory_write_fix_starts_fresh() {
     );
     app.remediations = vec![RemediationAction {
         kind: RemediationKind::ScopeDirectoryWrite,
-        label: "Limit 1 directory write permission to an admin unit".into(),
+        label: "Limit 1 directory write permission".into(),
         detail: String::new(),
         targets: vec!["User.ReadWrite.All".into()],
     }];
@@ -2043,7 +2035,7 @@ async fn reopening_the_directory_write_fix_starts_fresh() {
         .tenant_ui
         .audit_expanded_group
         .set(Some("orgwide_directory_write".to_string()));
-    let fix = "Limit 1 directory write permission to an admin unit";
+    let fix = "Limit 1 directory write permission";
     ts::wait_for(|| ts::has_button_labelled(fix)).await;
     ts::click_button_labelled(fix);
     ts::wait_for(|| ts::query(".modal .admin-unit-panel__name input").is_some()).await;

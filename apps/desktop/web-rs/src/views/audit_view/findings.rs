@@ -17,7 +17,8 @@ use leptos::prelude::*;
 
 use crate::bindings::audit::MAILBOX_SCOPING_UNRESOLVED;
 use crate::components::bulk_action_bar::BulkActionBar;
-use crate::components::select_all_bar::SelectAllBar;
+use crate::components::icon::{Icon, IconName};
+use crate::components::select_all_bar::{RowCheck, SelectAllBar};
 use crate::components::ui::{Badge, Button, ButtonAppearance, Callout, ShowMore};
 use crate::constants::*;
 use crate::hooks::use_grid_keynav::use_grid_keynav;
@@ -181,7 +182,7 @@ pub(crate) fn FindingsPane() -> impl IntoView {
                                 on:click=move |_| healthy_open.update(|o| *o = !*o)
                             >
                                 <span class="finding-group__chevron" aria-hidden="true">
-                                    {move || if healthy_open.get() { "▾" } else { "▸" }}
+                                    {move || chevron(healthy_open.get())}
                                 </span>
                                 "Healthy configuration"
                             </button>
@@ -212,7 +213,7 @@ pub(crate) fn FindingsPane() -> impl IntoView {
 }
 
 /// One finding group: a header row (severity-labelled tone dot, title, count,
-/// chevron, optional "Fix all N") plus the expandable panel (blurb, bulk bar,
+/// chevron, optional "Fix N of M") plus the expandable panel (blurb, bulk bar,
 /// select-all, rows). `actionable` gates the checkbox column, Fix-all, and the
 /// bulk bar — Healthy groups render read-only rows. The row's Detail column is
 /// the group's own matched issue line(s), so the column set is a property of
@@ -299,7 +300,7 @@ fn finding_group_view(
     // The dot is the collapsed header's only severity signal, so the tier has to
     // survive being unable to see colour: `role="img"` + `aria-label` folds it
     // into the header button's accessible name (which was otherwise just
-    // "{title} {count} principals"; the ▾/▸ chevron is `aria-hidden`, the
+    // "{title} {count} principals"; the chevron is `aria-hidden`, the
     // open state is `aria-expanded`), and `title` gives the same word to a
     // sighted operator who can't separate two reds. It deliberately does NOT go
     // in `.finding-group__title` — a GUI test reads that element's text as the
@@ -358,7 +359,7 @@ fn finding_group_view(
                         {count_noun(count, "principal", "principals")}
                     </span>
                     <span class="finding-group__chevron" aria-hidden="true">
-                        {move || if is_open() { "▾" } else { "▸" }}
+                        {move || chevron(is_open())}
                     </span>
                 </button>
                 // Only on the expanded group — collapsed headers stay calm, and
@@ -379,7 +380,7 @@ fn finding_group_view(
                                     })
                                     attr:title="Selects every eligible principal in this group; choose the fix in the bar below"
                                 >
-                                    {move || format!("Fix all {}", eligible_ids.with(|v| v.len()))}
+                                    {move || fix_label(eligible_ids.with(|v| v.len()), count)}
                                 </Button>
                             </Show>
                         }
@@ -499,13 +500,10 @@ fn finding_group_view(
                                                         <td class="data-table__check">
                                                             {if is_app_reg {
                                                                 view! {
-                                                                    <input
-                                                                        type="checkbox"
-                                                                        aria-label=check_label
-                                                                        prop:checked=move || session.is_audit_selected(&oid)
-                                                                        on:change=move |_| {
-                                                                            session.toggle_audit_selected(oid_change.clone())
-                                                                        }
+                                                                    <RowCheck
+                                                                        label=check_label
+                                                                        checked=Signal::derive(move || session.is_audit_selected(&oid))
+                                                                        on_toggle=move |()| session.toggle_audit_selected(oid_change.clone())
                                                                     />
                                                                 }
                                                                     .into_any()
@@ -589,6 +587,28 @@ fn finding_group_view(
         </section>
     }
     .into_any()
+}
+
+/// The disclosure arrow, shared by the group headers and the healthy section.
+fn chevron(open: bool) -> impl IntoView {
+    let name = if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    };
+    view! { <Icon name=name size=16 /> }
+}
+
+/// The bulk button's label. Rows with no local app registration can't join a
+/// bulk fix, so it says when it covers only part of the group.
+fn fix_label(eligible: usize, total: usize) -> String {
+    if eligible < total {
+        format!("Fix {eligible} of {total}")
+    } else if total == 1 {
+        "Fix 1".to_string()
+    } else {
+        format!("Fix all {total}")
+    }
 }
 
 /// Why unused-app detection is off, under the actionable groups. Only a

@@ -702,7 +702,7 @@ pub fn audit_run_result() -> AuditRunResult {
     );
     mailbox.remediations = vec![RemediationAction {
         kind: RemediationKind::ScopeMailboxAccess,
-        label: "Scope 1 mailbox permission to specific mailboxes".to_string(),
+        label: "Scope 1 mailbox permission".to_string(),
         detail: "Confines via Exchange RBAC: Mail.ReadWrite".to_string(),
         targets: vec!["Mail.ReadWrite".to_string()],
     }];
@@ -713,7 +713,7 @@ pub fn audit_run_result() -> AuditRunResult {
     );
     sharepoint.remediations = vec![RemediationAction {
         kind: RemediationKind::ScopeSharePointAccess,
-        label: "Restrict 1 SharePoint permission to selected sites".to_string(),
+        label: "Restrict 1 SharePoint permission".to_string(),
         detail: "Converts to Sites.Selected: Sites.FullControl.All".to_string(),
         targets: vec!["Sites.FullControl.All".to_string()],
     }];
@@ -757,7 +757,7 @@ pub fn audit_run_result() -> AuditRunResult {
     foreign_sp.principal_kind = AuditPrincipalKind::ServicePrincipal;
     foreign_sp.remediations = vec![RemediationAction {
         kind: RemediationKind::ScopeMailboxAccess,
-        label: "Scope 1 mailbox permission to specific mailboxes".to_string(),
+        label: "Scope 1 mailbox permission".to_string(),
         detail: "Confines via Exchange RBAC: Mail.Read".to_string(),
         targets: vec!["Mail.Read".to_string()],
     }];

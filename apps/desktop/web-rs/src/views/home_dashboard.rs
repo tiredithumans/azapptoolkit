@@ -7,20 +7,21 @@
 //! (again on every reload bump, since Home stays mounted) was the launch's
 //! heaviest frontend work.
 
+use azapptoolkit_core::audit::RiskLevel;
 use leptos::prelude::*;
 
-use crate::bindings::audit::DIRECTORY_ROLES_UNREAD;
+use crate::bindings::audit::{CachedAuditSummary, DIRECTORY_ROLES_UNREAD};
 use crate::bindings::consent::TenantConsentPostureDto;
 use crate::bindings::{
     applications, audit, consent, credentials, enterprise_application, managed_identity,
 };
 use crate::components::icon::{Icon, IconName};
 use crate::components::ui::{
-    BadgeTone, Button, ButtonAppearance, Callout, DetailLoadError, SectionHeader, SkeletonCard,
+    Button, ButtonAppearance, Callout, DetailLoadError, SectionHeader, SkeletonCard,
 };
 use crate::state::{ActiveView, SecurityTab, Session, use_session};
-use crate::util::{TimeAgo, time_ago};
-use crate::views::audit_view::ranked_actionable_findings;
+use crate::util::{TimeAgo, count_noun, time_ago};
+use crate::views::audit_view::{ranked_actionable_findings, tone};
 
 #[component]
 pub fn HomeDashboard() -> impl IntoView {
@@ -158,13 +159,13 @@ pub fn HomeDashboard() -> impl IntoView {
                                             {metric_link(
                                                 with_secrets,
                                                 "With secrets",
-                                                "warning",
+                                                "muted",
                                                 move || session.open_apps_with_facet("secrets"),
                                             )}
                                             {metric_link(
                                                 with_certs,
                                                 "With certs",
-                                                "warning",
+                                                "muted",
                                                 move || session.open_apps_with_facet("certs"),
                                             )}
                                         </div>
@@ -469,10 +470,13 @@ pub fn HomeDashboard() -> impl IntoView {
                                             card_lists(key).then(|| r.finding_tally(key)).flatten()
                                         })
                                         .into_iter()
-                                        .map(|(key, title, tone, n)| {
-                                            finding_row(n, title, tone, key, session)
+                                        .map(|(key, title, worst, n)| {
+                                            finding_row(n, title, worst, key, session)
                                         })
                                         .collect();
+                                    // The card lists the widest-reaching findings
+                                    // only, so it says how many kinds it left out.
+                                    let unlisted = unlisted_findings(&r);
                                     // Flagged principals the counts can't show:
                                     // said here too, and the card never calls
                                     // the tenant healthy over them.
@@ -572,6 +576,21 @@ pub fn HomeDashboard() -> impl IntoView {
                                                 }
                                             })}
                                         <div class="posture-findings">{findings}</div>
+                                        {(unlisted > 0)
+                                            .then(|| {
+                                                view! {
+                                                    <p class="muted">
+                                                        {format!(
+                                                            "Plus {} in the security audit.",
+                                                            count_noun(
+                                                                unlisted,
+                                                                "other kind of finding",
+                                                                "other kinds of finding",
+                                                            ),
+                                                        )}
+                                                    </p>
+                                                }
+                                            })}
                                         <div class="dash-card__actions">
                                             <Button
                                                 appearance=Signal::derive(|| {
@@ -668,6 +687,16 @@ fn card_lists(key: &str) -> bool {
     )
 }
 
+/// How many kinds of actionable finding the run holds that the card doesn't
+/// list.
+fn unlisted_findings(r: &CachedAuditSummary) -> usize {
+    ranked_actionable_findings(|key| {
+        let worst = r.worst.get(key)?;
+        (!card_lists(key)).then_some((1, *worst))
+    })
+    .len()
+}
+
 /// The consent-posture note (F274) for one posture read. Mirrors the grants
 /// view's header Callout but sized for the card. Whole-DTO contract: an absent
 /// `default_user_role_consent_policies` is UNKNOWN — neither "consent is
@@ -713,10 +742,11 @@ fn consent_posture_note(p: &TenantConsentPostureDto) -> impl IntoView {
 fn finding_row(
     n: usize,
     title: &'static str,
-    tone: BadgeTone,
+    worst: RiskLevel,
     key: &'static str,
     session: Session,
 ) -> impl IntoView {
+    let tone = tone(worst);
     view! {
         <button
             type="button"
@@ -729,7 +759,7 @@ fn finding_row(
             <span
                 class=format!("finding-group__tone finding-group__tone--{tone}")
                 role="img"
-                aria-label=format!("{tone} severity")
+                aria-label=format!("Worst: {}", worst.as_str())
             ></span>
             <span class="posture-finding__title">{title}</span>
             <span class=format!(
@@ -777,7 +807,7 @@ fn metric_link(
 
 #[cfg(test)]
 mod tests {
-    use azapptoolkit_core::audit::{POSTURE_FINDING_KEYS, RiskLevel};
+    use azapptoolkit_core::audit::{POSTURE_FINDING_KEYS, RiskLevel, UNCOUNTED_FINDING_KEYS};
 
     use super::{card_lists, ranked_actionable_findings};
 
@@ -806,6 +836,14 @@ mod tests {
             // A listed finding without a count would never show.
             assert!(
                 !card_lists(key) || POSTURE_FINDING_KEYS.contains(key),
+                "{key}"
+            );
+        }
+        for (key, ..) in &all {
+            // Neither counted nor known as uncounted, it would turn up in the
+            // audit without Home ever mentioning it.
+            assert!(
+                POSTURE_FINDING_KEYS.contains(key) || UNCOUNTED_FINDING_KEYS.contains(key),
                 "{key}"
             );
         }

@@ -364,7 +364,7 @@ pub(super) fn group_findings(items: &[AuditItem]) -> Vec<FindingGroup> {
 /// workbench's finding-group tone dot.
 pub(crate) fn ranked_actionable_findings(
     tally: impl Fn(&str) -> Option<(usize, RiskLevel)>,
-) -> Vec<(&'static str, &'static str, BadgeTone, usize)> {
+) -> Vec<(&'static str, &'static str, RiskLevel, usize)> {
     let mut ranked: Vec<(&'static GroupSpec, usize, RiskLevel)> = GROUP_CATALOG
         .iter()
         .filter(|spec| matches!(spec.section, GroupSection::Actionable))
@@ -377,14 +377,14 @@ pub(crate) fn ranked_actionable_findings(
     ranked.sort_by_key(|&(spec, count, worst)| rank_key(spec.section, worst, count));
     ranked
         .into_iter()
-        .map(|(spec, count, worst)| (spec.key, spec.title, tone(worst), count))
+        .map(|(spec, count, worst)| (spec.key, spec.title, worst, count))
         .collect()
 }
 
 /// The one `RiskLevel` → tone mapping; `finding_group_view`, `risk_tone` and
 /// (via [`ranked_actionable_findings`]) the Home card all derive from it. Its
 /// `Display` is the `--{tone}` suffix the finding-group dots share.
-pub(super) fn tone(level: RiskLevel) -> BadgeTone {
+pub(crate) fn tone(level: RiskLevel) -> BadgeTone {
     match level {
         RiskLevel::Critical => BadgeTone::Critical,
         RiskLevel::High => BadgeTone::Danger,
@@ -678,19 +678,19 @@ mod tests {
             ),
         ];
         let summary = CachedAuditSummary::from_items(&items, None, false, None, 0);
-        let from_summary: Vec<(&str, BadgeTone, usize)> =
+        let from_summary: Vec<(&str, RiskLevel, usize)> =
             ranked_actionable_findings(|k| summary.finding_tally(k))
                 .into_iter()
-                .map(|(key, _, tone, n)| (key, tone, n))
+                .map(|(key, _, worst, n)| (key, worst, n))
                 .collect();
-        let from_items: Vec<(&str, BadgeTone, usize)> = group_findings(&items)
+        let from_items: Vec<(&str, RiskLevel, usize)> = group_findings(&items)
             .into_iter()
             .filter(|g| matches!(g.spec.section, GroupSection::Actionable))
             .filter(|g| !g.item_indices.is_empty())
             // The summary counts the posture buckets only (not redundant /
             // external exposure), so compare over the keys it answers for.
             .filter(|g| summary.finding_tally(g.spec.key).is_some())
-            .map(|g| (g.spec.key, tone(g.worst), g.item_indices.len()))
+            .map(|g| (g.spec.key, g.worst, g.item_indices.len()))
             .collect();
         assert!(
             from_summary.len() >= 5,

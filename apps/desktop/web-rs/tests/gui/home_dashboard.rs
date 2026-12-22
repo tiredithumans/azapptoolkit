@@ -211,6 +211,40 @@ async fn posture_card_names_a_lone_finding_and_never_calls_it_healthy() {
     }
 }
 
+/// The card lists the widest-reaching findings only, so it counts the kinds it
+/// leaves to the audit: one from outside the posture buckets, one from inside.
+#[wasm_bindgen_test]
+async fn posture_card_says_how_many_kinds_of_finding_it_leaves_out() {
+    use azapptoolkit_core::audit::{RiskLevel, issue};
+    for (lines, note) in [
+        (
+            vec![issue::UNIT_LIMITED_ADMIN_ROLES, issue::REDUNDANT_APP_PERMS],
+            Some("Plus 2 other kinds of finding in the security audit."),
+        ),
+        (
+            vec![issue::UNIT_LIMITED_ADMIN_ROLES],
+            Some("Plus 1 other kind of finding in the security audit."),
+        ),
+        (vec![issue::PRIVILEGED_DIRECTORY_ROLES], None),
+    ] {
+        ts::reset();
+        mock_inventory();
+        let lines: Vec<String> = lines.into_iter().map(str::to_string).collect();
+        let items = [fixtures::audit_item("App", RiskLevel::Medium, &lines)];
+        let summary = CachedAuditSummary::from_items(&items, None, false, None, 0);
+        ts::mock_ok("get_cached_audit_summary", &Some(summary));
+        let _m = ts::mount_view(|| view! { <HomeDashboard /> });
+        ts::wait_for(|| ts::body_contains("Open security audit")).await;
+        match note {
+            Some(note) => assert!(ts::body_contains(note), "{}", ts::body_text()),
+            None => {
+                assert!(!ts::body_contains("in the security audit."));
+                assert!(ts::query(".posture-finding [aria-label='Worst: Medium']").is_some());
+            }
+        }
+    }
+}
+
 #[wasm_bindgen_test]
 async fn no_cached_run_trips_pending_audit_run_in_one_click() {
     ts::reset();

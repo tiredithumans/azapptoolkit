@@ -386,8 +386,45 @@ pub fn created_in_range(
     after.is_none_or(|a| day >= a) && before.is_none_or(|b| day <= b)
 }
 
+/// The expiry boards' banner: what has expired, what is about to, and only the
+/// halves that are not zero. `None` when both are.
+pub fn expiry_sentence(
+    expired: usize,
+    soon: usize,
+    (one, many): (&str, &str),
+    when: &str,
+) -> Option<String> {
+    let verb = if soon == 1 { "expires" } else { "expire" };
+    match (expired, soon) {
+        (0, 0) => None,
+        (0, _) => Some(format!("{} {verb} {when}.", count_noun(soon, one, many))),
+        (_, 0) => Some(format!(
+            "{} already expired.",
+            count_noun(expired, one, many)
+        )),
+        _ => Some(format!(
+            "{} already expired; {soon} {verb} {when}.",
+            count_noun(expired, one, many)
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// A zero half is left out, not announced.
+    #[test]
+    fn expiry_sentence_names_only_what_is_there() {
+        let say = |expired, soon| super::expiry_sentence(expired, soon, ("cert", "certs"), "soon");
+        assert_eq!(say(0, 0), None);
+        assert_eq!(say(0, 1).as_deref(), Some("1 cert expires soon."));
+        assert_eq!(say(0, 2).as_deref(), Some("2 certs expire soon."));
+        assert_eq!(say(1, 0).as_deref(), Some("1 cert already expired."));
+        assert_eq!(
+            say(2, 1).as_deref(),
+            Some("2 certs already expired; 1 expires soon.")
+        );
+    }
+
     use jiff::SignedDuration;
     /// The accelerator is written the way the platform writes it, and the
     /// platform is read from `navigator.platform`'s own values.
