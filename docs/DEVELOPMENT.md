@@ -481,6 +481,8 @@ A macOS-only break can therefore reach `main`; `just verify` on a Mac is what ca
 RustSec) → a 3-OS build matrix (Windows NSIS + MSI, macOS Apple Silicon `.dmg` + `.app.tar.gz`,
 Linux AppImage + `.deb`, each with signed updater artifacts) → one **draft** release with a single
 aggregated `latest.json`, a `SHA256SUMS` over every other file, and an attestation for each file.
+`retry-macos.yml` asks again for a Mac here too, while the tag is still on that commit and no newer
+release run exists.
 `just verify-draft vX.Y.Z` checks it. Publishing is the deliberate human step, except for a
 dependency-only patch that the maintenance run cut (`.claude/skills/maintain` §4). Details:
 [docs/architecture/release-updater-demo.md](architecture/release-updater-demo.md).

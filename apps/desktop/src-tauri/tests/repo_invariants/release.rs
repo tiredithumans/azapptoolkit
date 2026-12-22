@@ -1475,6 +1475,28 @@ fn a_newer_run_cancels_only_a_pull_requests_run() {
     );
 }
 
+/// `workflow_run` finds a workflow by its `name:`, and a name nothing has is no
+/// error: a rename would end the retries without a word.
+#[test]
+fn the_retry_workflow_watches_every_workflow_that_needs_a_mac() {
+    let name = |yaml: &'static str| {
+        yaml.lines()
+            .find_map(|l| l.strip_prefix("name: "))
+            .expect("a workflow lost its `name:`")
+    };
+    let ci = name(include_str!("../../../../../.github/workflows/ci.yml"));
+    let release = name(include_str!("../../../../../.github/workflows/release.yml"));
+    let watched = include_str!("../../../../../.github/workflows/retry-macos.yml")
+        .lines()
+        .map(yaml_entry)
+        .find(|l| l.starts_with("workflows:"))
+        .expect("retry-macos.yml lost its `workflows:`");
+    assert!(
+        watched.starts_with(&format!("workflows: [{ci}, {release}]")),
+        "retry-macos.yml must watch `{ci}` and `{release}`, not `{watched}`"
+    );
+}
+
 /// `retry-macos.yml` runs on `workflow_run`: main's copy of the file, with a
 /// token that can write, also when the run it answers came from a fork. It is
 /// safe only while it runs none of that run's code and never splices one of its

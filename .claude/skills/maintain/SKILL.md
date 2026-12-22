@@ -164,7 +164,8 @@ gh api repos/{owner}/{repo}/check-runs/<job id>/annotations --jq '.[].message'
 ```
 
 When every job on that list says "not acquired by Runner", nothing failed.
-`retry-macos.yml` re-runs such a `ci.yml` job by itself, up to five times.
+`retry-macos.yml` re-runs such a `ci.yml` or `release.yml` job by itself, up to
+five times.
 `gh run view <id> --json attempt,status` shows a new attempt within a few
 minutes; when it does not, `gh run rerun <id> --failed`. For a PR's run only
 while no newer run of that PR is queued or running, because the re-run would
@@ -176,8 +177,8 @@ cancel it; on `main` a re-run cancels nothing.
   required check, so a lost, waiting or running one holds back no merge, except
   a breaking bump's (§3). One that failed for another reason is red like any
   other check.
-- The release build (`release.yml`, which that workflow does not watch): re-run
-  and wait, up to three tries ten minutes apart.
+- The release build (`release.yml`): wait for that workflow's re-runs. It asks
+  no more once the tag moved or a newer release run exists.
 
 ### Repairing a red `main`
 

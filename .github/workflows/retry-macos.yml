@@ -3,7 +3,8 @@ name: Retry lost macOS jobs
 # GitHub regularly has no macOS machine free. It then cancels the job after 15
 # minutes with the annotation "The job was not acquired by Runner", and nothing
 # asks again: 27 of 211 macOS jobs in six weeks, five times in a row on #488.
-# This re-runs such a job, up to five times.
+# This re-runs such a job, up to five times. The release build waits for a Mac
+# twice, to build and to test the update: v0.40.0 lost one at each.
 #
 # Only that annotation counts. A job that failed, timed out or was superseded is
 # never re-run here, so this cannot hide a flaky or a broken test.
@@ -14,7 +15,7 @@ name: Retry lost macOS jobs
 # `the_retry_workflow_runs_no_code_from_the_run_it_retries`).
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Release (installers)] # by `name:`, pinned by a test
     types: [completed]
 
 permissions:
@@ -38,6 +39,8 @@ jobs:
           EVENT: ${{ github.event.workflow_run.event }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          WORKFLOW_FILE: ${{ github.event.workflow_run.path }}
           HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
         run: |
           # Every job that did not pass must be a lost one.
@@ -66,13 +69,31 @@ jobs:
             fi
           fi
 
+          runs="repos/$REPO/actions/workflows/$WORKFLOW_ID/runs"
+          if [[ "$WORKFLOW_FILE" == .github/workflows/release.yml* ]]; then
+            # A re-cut deletes the tag or moves it. The old run would then draft
+            # the old commit.
+            if [ "$EVENT" = push ]; then
+              tagged=$(gh api "repos/$REPO/commits/$BRANCH" --jq .sha) || tagged=
+              if [ "$tagged" != "$HEAD_SHA" ]; then
+                echo "The tag is gone or on another commit. Leaving the run alone."
+                exit 0
+              fi
+            fi
+            # All releases share one concurrency group, where a re-run would push
+            # out a newer release that waits. So any newer one counts.
+            scope=()
+          else
+            scope=(-f branch="$BRANCH")
+          fi
+
           # A PR's re-run joins its concurrency group again, so re-running an old
           # run would cancel the newer one. On main it would cancel nothing, but
           # the newer run tests this commit's changes too, and Macs are scarce.
-          newer=$(gh api -X GET "repos/$REPO/actions/workflows/ci.yml/runs" -f branch="$BRANCH" -F per_page=30 \
+          newer=$(gh api -X GET "$runs" "${scope[@]}" -F per_page=30 \
             --jq '[.workflow_runs[] | select(.event != "schedule" and .id > (env.RUN_ID | tonumber))] | length')
           if [ "$newer" -gt 0 ]; then
-            echo "$newer newer run(s) on this branch. Leaving this one alone."
+            echo "$newer newer run(s) of this workflow. Leaving this one alone."
             exit 0
           fi
 

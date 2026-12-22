@@ -107,7 +107,9 @@ release with ONE aggregated `latest.json` + `SHA256SUMS`.
 ## 6. Verify the draft
 
 Wait until the whole `release.yml` run is green, `update-test` included: the draft can be there
-before that job has shown that the new version can still update itself. Then:
+before that job has shown that the new version can still update itself. A macOS job `cancelled` with
+"not acquired by Runner" makes the run red, but nothing failed: `retry-macos.yml` asks again, up to
+five times. After that, `gh run rerun <run> --failed`. Then:
 
 ```bash
 just verify-draft vX.Y.Z    # prints ok or FAIL for each check
