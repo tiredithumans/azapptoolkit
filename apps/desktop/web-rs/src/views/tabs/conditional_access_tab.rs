@@ -125,7 +125,7 @@ fn ca_table(list: Vec<ConditionalAccessPolicyDto>) -> impl IntoView {
 
 fn ca_row(p: ConditionalAccessPolicyDto) -> impl IntoView {
     let (state_label, state_tone) = state_badge(&p.state);
-    let applies = applies_label(&p.applies_reason, p.workload_clients);
+    let applies = applies_label(&p.applies_reason, p.workload_clients, p.filter_may_exempt);
     let controls = if p.grant_controls.is_empty() {
         "—".to_string()
     } else {
@@ -166,8 +166,9 @@ fn state_badge(state: &str) -> (&'static str, BadgeTone) {
 /// identities generally), so the suffix keeps "All apps" honest when only
 /// workload clients are gated. The `sp`/`allWorkload`/`clientFilter*` codes
 /// are client-only policies — they gate this app signing in *elsewhere*
-/// with its credentials, which the resource-only view used to drop.
-fn applies_label(reason: &str, workload_clients: bool) -> String {
+/// with its credentials, which the resource-only view used to drop. A set
+/// `filter_may_exempt` flag means the match isn't certain, and the cell says so.
+fn applies_label(reason: &str, workload_clients: bool, filter_may_exempt: bool) -> String {
     let base = match reason {
         "appId" => "This app",
         "all" => "All apps",
@@ -185,10 +186,13 @@ fn applies_label(reason: &str, workload_clients: bool) -> String {
         reason,
         "appId" | "all" | "office365" | "adminPortals" | "filter" | "filterExclude"
     ) && workload_clients;
-    if narrowed {
-        format!("{base} — workload-identity clients only")
-    } else {
-        base.to_string()
+    match (narrowed, filter_may_exempt) {
+        (true, true) => {
+            format!("{base} — workload-identity clients only, unless a filter leaves it out")
+        }
+        (true, false) => format!("{base} — workload-identity clients only"),
+        (false, true) => format!("{base} — unless a filter leaves it out"),
+        (false, false) => base.to_string(),
     }
 }
 
@@ -545,6 +549,57 @@ mod tests {
             truncated,
             sample_ips: ips.iter().map(|s| s.to_string()).collect(),
             window_days: 7,
+        }
+    }
+
+    #[test]
+    fn the_applies_label_says_when_a_filter_may_leave_the_app_out() {
+        for (reason, workload, may_exempt, want) in [
+            ("all", false, false, "All apps"),
+            (
+                "all",
+                false,
+                true,
+                "All apps — unless a filter leaves it out",
+            ),
+            (
+                "all",
+                true,
+                false,
+                "All apps — workload-identity clients only",
+            ),
+            (
+                "all",
+                true,
+                true,
+                "All apps — workload-identity clients only, unless a filter leaves it out",
+            ),
+            (
+                "appId",
+                false,
+                true,
+                "This app — unless a filter leaves it out",
+            ),
+            (
+                "sp",
+                true,
+                true,
+                "This app's service principal (as a client) — unless a filter leaves it out",
+            ),
+            (
+                "allWorkload",
+                true,
+                true,
+                "All workload identities (as clients) — unless a filter leaves it out",
+            ),
+            (
+                "filterExclude",
+                false,
+                false,
+                "App filter (applies unless excluded)",
+            ),
+        ] {
+            assert_eq!(applies_label(reason, workload, may_exempt), want);
         }
     }
 

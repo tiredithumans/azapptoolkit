@@ -28,8 +28,7 @@ enum ClientAxis {
 /// condition axes. The security-critical contract: **exclude always wins**
 /// on either axis, the well-known `All` token is matched before any GUID
 /// compare, and a policy that targets neither this app as a resource nor its
-/// SP as a client never matches. Returns `(reason code, client-axis
-/// constrained)` or `None`.
+/// SP as a client never matches.
 ///
 /// Reason codes name the axis that *made* the policy relevant: resource codes
 /// (`appId` / `all` / `office365` / `adminPortals` / `filter` /
@@ -37,11 +36,16 @@ enum ClientAxis {
 /// `allWorkload` / `clientFilter` / `clientFilterExclude`) when only the
 /// client axis matches — the latter surfaces "blocks this app's SP from
 /// other resources" policies that the resource-only view silently dropped.
+///
+/// The codes that state a match outright (`all` / `appId` / `sp` /
+/// `allWorkload`) also carry [`Applicability::filter_may_exempt`]: a filter
+/// can't be evaluated here, so one that may take this app back out is never
+/// shown as a certain match.
 pub fn applies(
     conditions: &CaConditions,
     app_id: &str,
     sp_id: Option<&str>,
-) -> Option<(&'static str, bool)> {
+) -> Option<Applicability> {
     let apps = conditions.applications.as_ref()?;
     // Excluded apps are never subject to the policy, even under an `All`
     // include and even when the client axis matches.
@@ -55,40 +59,96 @@ pub fn applies(
     let clients = match &conditions.client_applications {
         Some(ca) if !ca.is_empty() => ca,
         _ => {
-            return resource_reason(apps, app_id).map(|r| (r, false));
+            return resource_reason(apps, app_id).map(|r| Applicability::by_resource(r, apps));
         }
     };
     let axis = client_axis(clients, sp_id);
     match axis {
         ClientAxis::Hidden => None,
-        ClientAxis::Unconstrained => resource_reason(apps, app_id).map(|r| (r, false)),
+        ClientAxis::Unconstrained => {
+            resource_reason(apps, app_id).map(|r| Applicability::by_resource(r, apps))
+        }
         ClientAxis::Matched | ClientAxis::MayApply => {
             // The client axis involves this app: show the policy whether it
             // matched on the resource axis or not — a workload-identity
             // block that lists only *other* resources still gates this app
             // signing in elsewhere with its credentials.
-            let code = match resource_reason(apps, app_id) {
-                Some(r) => r,
+            //
+            // Its place on this axis is uncertain when only a filter gives it,
+            // or when a filter beside an explicit match may take it away.
+            let client_uncertain = matches!(axis, ClientAxis::MayApply)
+                || filter_may_exempt(clients.service_principal_filter.as_ref());
+            let (reason, filter_may_exempt) = match resource_reason(apps, app_id) {
+                Some(r) => {
+                    let by_resource = Applicability::by_resource(r, apps);
+                    let uncertain = is_definite(r) && client_uncertain;
+                    (r, by_resource.filter_may_exempt || uncertain)
+                }
+                // The app filter is about the other resources here.
                 None if matches!(axis, ClientAxis::Matched) => {
-                    if client_includes_sp(clients, sp_id) {
+                    let code = if client_includes_sp(clients, sp_id) {
                         "sp"
                     } else {
                         "allWorkload"
-                    }
+                    };
+                    (code, client_uncertain)
                 }
                 // Filter-only client axis with no resource match: keep the
                 // filter codes so the cell still reads "may apply".
                 None => {
-                    if client_filter_is_exclude(clients) {
+                    let code = if client_filter_is_exclude(clients) {
                         "clientFilterExclude"
                     } else {
                         "clientFilter"
-                    }
+                    };
+                    (code, false)
                 }
             };
-            Some((code, true))
+            Some(Applicability {
+                reason,
+                workload_clients: true,
+                filter_may_exempt,
+            })
         }
     }
+}
+
+/// How a policy involves an app, as [`applies`] answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Applicability {
+    /// The stable reason code (see [`applies`]).
+    pub reason: &'static str,
+    /// The policy's client axis names this app's service principal, every
+    /// workload identity, or a filter that may cover it.
+    pub workload_clients: bool,
+    /// The code states a match outright, but an attribute filter may leave
+    /// this app out. Never set for a code that already says "may apply".
+    pub filter_may_exempt: bool,
+}
+
+impl Applicability {
+    /// A match on the resource axis alone.
+    fn by_resource(reason: &'static str, apps: &CaApplications) -> Self {
+        Self {
+            reason,
+            workload_clients: false,
+            filter_may_exempt: is_definite(reason)
+                && filter_may_exempt(apps.application_filter.as_ref()),
+        }
+    }
+}
+
+/// The resource codes that state a match outright; the rest say "may apply".
+fn is_definite(resource_code: &str) -> bool {
+    matches!(resource_code, "all" | "appId")
+}
+
+/// Whether an axis' attribute filter may take an explicit match back out. An
+/// `include` filter only adds to the include list, so it never weakens one. Any
+/// other mode (`exclude`, one this build doesn't know, none at all) may, and
+/// the rule can't be evaluated here.
+fn filter_may_exempt(filter: Option<&CaApplicationFilter>) -> bool {
+    filter.is_some_and(|f| f.mode.as_deref() != Some("include"))
 }
 
 /// The existing resource-axis ladder, unchanged.
@@ -249,15 +309,12 @@ enum Cover {
 }
 
 impl Cover {
-    /// This match with the axis' attribute filter taken into account. An
-    /// `include` filter only adds to the include list, so it never weakens an
-    /// explicit match. Any other mode (`exclude`, one this build doesn't know,
-    /// none at all) may take this app or resource back out, and the rule can't
-    /// be evaluated here, so what was certain is only "may".
+    /// This match with the axis' attribute filter taken into account: what was
+    /// certain is only "may" when the filter may exempt it
+    /// ([`filter_may_exempt`]).
     fn unless_exempted_by(self, filter: Option<&CaApplicationFilter>) -> Cover {
-        let may_exempt = filter.is_some_and(|f| f.mode.as_deref() != Some("include"));
         match self {
-            Cover::Yes if may_exempt => Cover::May,
+            Cover::Yes if filter_may_exempt(filter) => Cover::May,
             other => other,
         }
     }
@@ -570,20 +627,32 @@ mod tests {
     const SP: &str = "33333333-3333-3333-3333-333333333333";
     const OTHER_SP: &str = "44444444-4444-4444-4444-444444444444";
 
+    /// A match no filter puts in doubt.
+    fn hit(reason: &'static str, workload_clients: bool) -> Applicability {
+        Applicability {
+            reason,
+            workload_clients,
+            filter_may_exempt: false,
+        }
+    }
+
     /// No client axis → exactly the pre-workload-identity ladder.
     #[test]
     fn resource_axis_ladder_unchanged_without_client_axis() {
-        let cases: [(&CaApplications, Option<(&str, bool)>); 8] = [
-            (&apps(&[APP], &[], &[]), Some(("appId", false))),
-            (&apps(&["All"], &[], &[]), Some(("all", false))),
+        let cases: [(&CaApplications, Option<Applicability>); 8] = [
+            (&apps(&[APP], &[], &[]), Some(hit("appId", false))),
+            (&apps(&["All"], &[], &[]), Some(hit("all", false))),
             // Exclude wins even under an All include.
             (&apps(&["All"], &[APP], &[]), None),
             (&apps(&[OTHER], &[APP], &[]), None),
             (&apps(&[OTHER], &[], &[]), None),
-            (&apps(&["Office365"], &[], &[]), Some(("office365", false))),
+            (
+                &apps(&["Office365"], &[], &[]),
+                Some(hit("office365", false)),
+            ),
             (
                 &apps(&["MicrosoftAdminPortals"], &[], &[]),
-                Some(("adminPortals", false)),
+                Some(hit("adminPortals", false)),
             ),
             // Empty include + user actions → targets user actions, not apps.
             (&apps(&[], &[], &["urn:user:registersecurityinfo"]), None),
@@ -606,7 +675,7 @@ mod tests {
         });
         assert_eq!(
             applies(&cond(a.clone(), None), APP, Some(SP)),
-            Some(("filter", false))
+            Some(hit("filter", false))
         );
         // An exclude-mode filter targets every app except the matching subset,
         // so it must not be reported with the (narrower) "filter" code.
@@ -616,7 +685,7 @@ mod tests {
         });
         assert_eq!(
             applies(&cond(a, None), APP, Some(SP)),
-            Some(("filterExclude", false))
+            Some(hit("filterExclude", false))
         );
     }
 
@@ -628,7 +697,7 @@ mod tests {
                 APP,
                 Some(SP)
             ),
-            Some(("appId", false))
+            Some(hit("appId", false))
         );
     }
 
@@ -641,13 +710,13 @@ mod tests {
         let c = cond(apps(&["All"], &[], &[]), Some(clients(&[OTHER_SP], &[])));
         assert_eq!(applies(&c, APP, Some(SP)), None);
         // …but with no resolvable SP the axis is skipped, not guessed.
-        assert_eq!(applies(&c, APP, None), Some(("all", false)));
+        assert_eq!(applies(&c, APP, None), Some(hit("all", false)));
     }
 
     #[test]
     fn sp_direct_match_narrows_an_all_apps_policy() {
         let c = cond(apps(&["All"], &[], &[]), Some(clients(&[SP], &[])));
-        assert_eq!(applies(&c, APP, Some(SP)), Some(("all", true)));
+        assert_eq!(applies(&c, APP, Some(SP)), Some(hit("all", true)));
     }
 
     #[test]
@@ -655,13 +724,13 @@ mod tests {
         // The under-report fix: a policy blocking this app's SP while naming
         // other resources was invisible to the resource-only view.
         let c = cond(apps(&[OTHER], &[], &[]), Some(clients(&[SP], &[])));
-        assert_eq!(applies(&c, APP, Some(SP)), Some(("sp", true)));
+        assert_eq!(applies(&c, APP, Some(SP)), Some(hit("sp", true)));
         // Matching is case-insensitive, like the app-id ladder.
         let c = cond(
             apps(&[OTHER], &[], &[]),
             Some(clients(&[&SP.to_uppercase()], &[])),
         );
-        assert_eq!(applies(&c, APP, Some(SP)), Some(("sp", true)));
+        assert_eq!(applies(&c, APP, Some(SP)), Some(hit("sp", true)));
     }
 
     #[test]
@@ -670,7 +739,7 @@ mod tests {
             let c = cond(apps(&[OTHER], &[], &[]), Some(clients(&[token], &[])));
             assert_eq!(
                 applies(&c, APP, Some(SP)),
-                Some(("allWorkload", true)),
+                Some(hit("allWorkload", true)),
                 "token {token}"
             );
         }
@@ -679,7 +748,7 @@ mod tests {
             apps(&["All"], &[], &[]),
             Some(clients(&["workloadIdentityAll"], &[])),
         );
-        assert_eq!(applies(&c, APP, Some(SP)), Some(("all", true)));
+        assert_eq!(applies(&c, APP, Some(SP)), Some(hit("all", true)));
     }
 
     /// Graph's v1.0 `conditionalAccessClientApplications` reference documents
@@ -691,9 +760,9 @@ mod tests {
     fn documented_all_service_principals_token_matches_this_sp() {
         let token = "ServicePrincipalsInMyTenant";
         let c = cond(apps(&["All"], &[], &[]), Some(clients(&[token], &[])));
-        assert_eq!(applies(&c, APP, Some(SP)), Some(("all", true)));
+        assert_eq!(applies(&c, APP, Some(SP)), Some(hit("all", true)));
         let c = cond(apps(&[OTHER], &[], &[]), Some(clients(&[token], &[])));
-        assert_eq!(applies(&c, APP, Some(SP)), Some(("allWorkload", true)));
+        assert_eq!(applies(&c, APP, Some(SP)), Some(hit("allWorkload", true)));
         // An excluded SP stays excluded under the tenant-wide token.
         let c = cond(apps(&["All"], &[], &[]), Some(clients(&[token], &[SP])));
         assert_eq!(applies(&c, APP, Some(SP)), None);
@@ -713,7 +782,7 @@ mod tests {
             apps(&["All"], &[], &[]),
             Some(clients(&["All"], &[OTHER_SP])),
         );
-        assert_eq!(applies(&c, APP, Some(SP)), Some(("all", true)));
+        assert_eq!(applies(&c, APP, Some(SP)), Some(hit("all", true)));
     }
 
     #[test]
@@ -732,7 +801,7 @@ mod tests {
             apps(&["All"], &[], &[]),
             Some(CaClientApplications::default()),
         );
-        assert_eq!(applies(&c, APP, Some(SP)), Some(("all", false)));
+        assert_eq!(applies(&c, APP, Some(SP)), Some(hit("all", false)));
     }
 
     #[test]
@@ -743,15 +812,22 @@ mod tests {
             apps(&[], &[], &["urn:user:registersecurityinfo"]),
             Some(sp_filter("include")),
         );
-        assert_eq!(applies(&c, APP, Some(SP)), Some(("clientFilter", true)));
+        assert_eq!(applies(&c, APP, Some(SP)), Some(hit("clientFilter", true)));
         let c = cond(apps(&[], &[], &[]), Some(sp_filter("exclude")));
         assert_eq!(
             applies(&c, APP, Some(SP)),
-            Some(("clientFilterExclude", true))
+            Some(hit("clientFilterExclude", true))
         );
         // Under a matching resource ladder the resource code still leads.
         let c = cond(apps(&[APP], &[], &[]), Some(sp_filter("include")));
-        assert_eq!(applies(&c, APP, Some(SP)), Some(("appId", true)));
+        assert_eq!(
+            applies(&c, APP, Some(SP)),
+            Some(Applicability {
+                reason: "appId",
+                workload_clients: true,
+                filter_may_exempt: true,
+            })
+        );
     }
 
     #[test]
@@ -762,15 +838,15 @@ mod tests {
         for (c, want) in [
             (
                 cond(apps(&["All"], &[], &[]), Some(clients(&[OTHER_SP], &[]))),
-                Some(("all", false)),
+                Some(hit("all", false)),
             ),
             (
                 cond(apps(&["All"], &[], &[]), Some(clients(&[SP], &[]))),
-                Some(("all", false)),
+                Some(hit("all", false)),
             ),
             (
                 cond(apps(&["All"], &[], &[]), Some(clients(&["All"], &[SP]))),
-                Some(("all", false)),
+                Some(hit("all", false)),
             ),
             (
                 cond(apps(&[OTHER], &[], &[]), Some(sp_filter("include"))),
@@ -778,6 +854,117 @@ mod tests {
             ),
         ] {
             assert_eq!(applies(&c, APP, None), want, "{c:?}");
+        }
+    }
+
+    /// Every definite code, against both axes' filters in every mode. A filter
+    /// that isn't plainly `include` may leave this app out; on the client codes
+    /// the app filter is about the other resources and changes nothing.
+    #[test]
+    fn a_definite_match_a_filter_may_undo_says_so() {
+        let modes = [
+            (None, false),
+            (Some(Some("include")), false),
+            (Some(Some("exclude")), true),
+            (Some(Some("unknownFutureValue")), true),
+            (Some(None), true),
+        ];
+        let filter = |mode: Option<Option<&str>>| {
+            mode.map(|m| CaApplicationFilter {
+                mode: m.map(Into::into),
+                rule: Some("CustomSecurityAttribute.Eng_Tier -eq \"1\"".into()),
+            })
+        };
+        // (includeApplications, includeServicePrincipals, code, whether the app
+        // filter is about this app)
+        let shapes: [(&str, Option<&str>, &str, bool); 8] = [
+            ("All", None, "all", true),
+            (APP, None, "appId", true),
+            ("All", Some(SP), "all", true),
+            (APP, Some(SP), "appId", true),
+            ("All", Some("ServicePrincipalsInMyTenant"), "all", true),
+            (APP, Some("ServicePrincipalsInMyTenant"), "appId", true),
+            (OTHER, Some(SP), "sp", false),
+            (
+                OTHER,
+                Some("ServicePrincipalsInMyTenant"),
+                "allWorkload",
+                false,
+            ),
+        ];
+        for (resource, client, reason, app_filter_counts) in shapes {
+            for (app_mode, app_exempts) in modes {
+                for (client_mode, client_exempts) in modes {
+                    if client.is_none() && client_mode.is_some() {
+                        continue; // A filter-only client axis: the test below.
+                    }
+                    let mut a = apps(&[resource], &[], &[]);
+                    a.application_filter = filter(app_mode);
+                    let ca = client.map(|c| {
+                        let mut ca = clients(&[c], &[]);
+                        ca.service_principal_filter = filter(client_mode);
+                        ca
+                    });
+                    assert_eq!(
+                        applies(&cond(a, ca), APP, Some(SP)),
+                        Some(Applicability {
+                            reason,
+                            workload_clients: client.is_some(),
+                            filter_may_exempt: (app_filter_counts && app_exempts) || client_exempts,
+                        }),
+                        "{resource} / {client:?}, app {app_mode:?}, client {client_mode:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A client axis that is only a filter leaves this app's place open in
+    /// every mode, `include` too.
+    #[test]
+    fn a_filter_only_client_axis_puts_a_resource_match_in_doubt() {
+        for mode in ["include", "exclude", "unknownFutureValue"] {
+            for (resource, reason) in [("All", "all"), (APP, "appId")] {
+                let c = cond(apps(&[resource], &[], &[]), Some(sp_filter(mode)));
+                assert_eq!(
+                    applies(&c, APP, Some(SP)),
+                    Some(Applicability {
+                        reason,
+                        workload_clients: true,
+                        filter_may_exempt: true,
+                    }),
+                    "{resource} / {mode}"
+                );
+            }
+        }
+    }
+
+    /// A code that already says "may apply" carries no second doubt.
+    #[test]
+    fn a_may_apply_code_never_carries_the_exempt_flag() {
+        let exclude = || {
+            Some(CaApplicationFilter {
+                mode: Some("exclude".into()),
+                rule: None,
+            })
+        };
+        for (include, reason) in [
+            (&["Office365"][..], "office365"),
+            (&["MicrosoftAdminPortals"][..], "adminPortals"),
+            (&[][..], "filterExclude"),
+        ] {
+            let mut a = apps(include, &[], &[]);
+            a.application_filter = exclude();
+            assert_eq!(
+                applies(&cond(a.clone(), None), APP, Some(SP)),
+                Some(hit(reason, false))
+            );
+            let mut ca = clients(&[SP], &[]);
+            ca.service_principal_filter = exclude();
+            assert_eq!(
+                applies(&cond(a, Some(ca)), APP, Some(SP)),
+                Some(hit(reason, true))
+            );
         }
     }
 

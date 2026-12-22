@@ -76,11 +76,11 @@ pub async fn list_conditional_access_for_app(
         .collect();
 
     // Directly-targeted ("appId" / "sp" / "all") first, then "may apply"
-    // groupings; within each, enabled policies before report-only/disabled,
+    // groupings and matches a filter may undo; within each, enabled policies before report-only/disabled,
     // then by name.
     rows.sort_by(|a, b| {
-        reason_rank(&a.applies_reason)
-            .cmp(&reason_rank(&b.applies_reason))
+        reason_rank(&a.applies_reason, a.filter_may_exempt)
+            .cmp(&reason_rank(&b.applies_reason, b.filter_may_exempt))
             .then_with(|| state_rank(&a.state).cmp(&state_rank(&b.state)))
             .then_with(|| {
                 a.display_name
@@ -102,7 +102,7 @@ fn to_dto(
     // No application condition at all → the policy does not target apps
     // (neither as resource nor through our SP as client).
     conditions.applications.as_ref()?;
-    let (reason, workload_clients) = applies(conditions, app_id, sp_id)?;
+    let applicability = applies(conditions, app_id, sp_id)?;
     let (grant_controls, grant_operator) = match policy.grant_controls {
         Some(g) => (g.built_in_controls, g.operator),
         None => (Vec::new(), None),
@@ -113,15 +113,18 @@ fn to_dto(
             .display_name
             .unwrap_or_else(|| "(unnamed policy)".to_string()),
         state: policy.state.unwrap_or_else(|| "unknown".to_string()),
-        applies_reason: reason.to_string(),
-        workload_clients,
+        applies_reason: applicability.reason.to_string(),
+        workload_clients: applicability.workload_clients,
+        filter_may_exempt: applicability.filter_may_exempt,
         grant_controls,
         grant_operator,
     })
 }
 
-fn reason_rank(reason: &str) -> u8 {
+fn reason_rank(reason: &str, filter_may_exempt: bool) -> u8 {
     match reason {
+        // Not confirmed: a filter may leave this app out.
+        _ if filter_may_exempt => 2,
         // Confirmed to gate this app (as resource or as client).
         "appId" | "sp" => 0,
         // Confirmed to gate a group this app is certainly in.
@@ -160,10 +163,46 @@ mod tests {
 
     #[test]
     fn reason_ranks_confirmed_client_matches_first() {
-        assert_eq!(reason_rank("sp"), reason_rank("appId"));
-        assert_eq!(reason_rank("allWorkload"), reason_rank("all"));
-        assert!(reason_rank("all") < reason_rank("clientFilter"));
-        assert!(reason_rank("sp") < reason_rank("allWorkload"));
+        let sure = |reason| reason_rank(reason, false);
+        assert_eq!(sure("sp"), sure("appId"));
+        assert_eq!(sure("allWorkload"), sure("all"));
+        assert!(sure("all") < sure("clientFilter"));
+        assert!(sure("sp") < sure("allWorkload"));
+        // A match a filter may undo sorts with the "may apply" rows.
+        for reason in ["appId", "sp", "all", "allWorkload"] {
+            assert_eq!(reason_rank(reason, true), sure("filter"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn the_row_carries_the_filters_doubt() {
+        let policy: ConditionalAccessPolicy = serde_json::from_value(serde_json::json!({
+            "id": "p1",
+            "displayName": "Block workloads",
+            "state": "enabled",
+            "conditions": {
+                "applications": {
+                    "includeApplications": ["All"],
+                    "applicationFilter": { "mode": "exclude", "rule": "x" }
+                }
+            }
+        }))
+        .unwrap();
+        let row = to_dto(policy.clone(), "app-1", Some("sp-1")).expect("applies");
+        assert_eq!(row.applies_reason, "all");
+        assert!(row.filter_may_exempt);
+
+        let mut plain = policy;
+        plain
+            .conditions
+            .as_mut()
+            .unwrap()
+            .applications
+            .as_mut()
+            .unwrap()
+            .application_filter = None;
+        let row = to_dto(plain, "app-1", Some("sp-1")).expect("applies");
+        assert!(!row.filter_may_exempt);
     }
 
     // ---- error mapping ---------------------------------------------------

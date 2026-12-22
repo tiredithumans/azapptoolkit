@@ -50,6 +50,7 @@ After 0.34.1, each change is one line written for the person using the app.
 - Scoping SharePoint access for several apps no longer counts an app as scoped when it still reaches every site.
 - Removing an organization-wide permission that is already gone no longer reads as still granted.
 - Removing SharePoint item access keeps the item listed, and says so, while the app still has other access there.
+- The Conditional Access tab now says when a policy's filter may leave the app out, not just that it applies.
 
 ### Security
 

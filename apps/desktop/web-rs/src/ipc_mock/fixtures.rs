@@ -1238,6 +1238,7 @@ pub fn conditional_access_policy(
         state: state.to_string(),
         applies_reason: applies_reason.to_string(),
         workload_clients: false,
+        filter_may_exempt: false,
         grant_controls: grant_controls.iter().map(|c| c.to_string()).collect(),
         grant_operator: Some("OR".to_string()),
     }
