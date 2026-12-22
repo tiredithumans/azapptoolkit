@@ -439,7 +439,7 @@ impl GraphClient {
     /// pages), so freshness is cheap here. `nextLink` paging follows via
     /// `collect_pages_from` (origin-checked bearer attachment).
     ///
-    /// `$top=500`, not [`MAX_PAGE_SIZE`]: Microsoft states no maximum for this
+    /// `$top=500`, not `MAX_PAGE_SIZE`: Microsoft states no maximum for this
     /// list, but 500 for its siblings `riskyUsers` and `riskDetections`. A page
     /// size the endpoint refused would fail the whole check on every run.
     ///
