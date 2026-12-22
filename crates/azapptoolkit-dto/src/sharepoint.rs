@@ -217,6 +217,24 @@ mod tests {
         }
     }
 
+    /// One real problem beside an ended expiry date still means the app is not
+    /// limited as asked.
+    #[test]
+    fn only_ended_expiry_dates_leave_a_conversion_limited_as_asked() {
+        let result = |warnings: &[&str], expiries_ended| SiteScopeResult {
+            granted_role_added: true,
+            declared_permission: true,
+            sites_granted: Vec::new(),
+            removed_orgwide_grants: vec!["Sites.Read.All".into()],
+            warnings: warnings.iter().map(|w| w.to_string()).collect(),
+            expiries_ended,
+        };
+        assert!(result(&[], 0).limited_as_asked());
+        assert!(result(&["date"], 1).limited_as_asked());
+        assert!(!result(&["date", "still org-wide"], 1).limited_as_asked());
+        assert!(!result(&["still org-wide"], 0).limited_as_asked());
+    }
+
     #[test]
     fn from_sweep_keeps_only_this_app_and_carries_its_roles() {
         let s = sweep(

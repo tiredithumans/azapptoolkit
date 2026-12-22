@@ -159,6 +159,16 @@ fn rows_title(rows: &[BulkFailure]) -> String {
     format!("{}:", kinds.join(", "))
 }
 
+/// The scoped apps whose expiry date ended, each with its date, for the toast
+/// of a run whose bar is gone. The date's tag is already cleared, so what this
+/// leaves out can't be looked up again.
+fn ended_dates_note(rows: &[BulkFailure]) -> String {
+    rows.iter()
+        .filter(|f| f.code.as_deref() == Some(bulk::SCOPED_EXPIRY_ENDED))
+        .map(|f| format!(" {}: {}", f.label, f.reason))
+        .collect()
+}
+
 /// The rows a second run could change: every one with an id but the scoped
 /// apps listed only for their expiry date.
 fn rows_to_retry(rows: &[BulkFailure]) -> Vec<BulkFailure> {
@@ -236,10 +246,11 @@ impl Parsed {
         }
     }
 
-    /// Whether the run did everything it was asked: nothing failed, nothing
-    /// was cancelled, and it reached every one of the `attempted` ids (a reach
-    /// that is not knowable counts as complete — a note that guesses is worse
-    /// than none).
+    /// Whether the run did everything it was asked, with nothing to list: no
+    /// failed row, no ended expiry date (its toast must stay up until
+    /// dismissed), not cancelled, and it reached every one of the `attempted`
+    /// ids (a reach that is not knowable counts as complete — a note that
+    /// guesses is worse than none).
     fn is_clean(&self, attempted: usize) -> bool {
         self.failures.is_empty() && !self.cancelled && self.reached.is_none_or(|r| r >= attempted)
     }
@@ -381,9 +392,10 @@ impl Landing {
                     // rediscovers on the next scan. The summary lands as a
                     // toast — red unless the run did everything it was asked.
                     let summary = format!(
-                        "{}{}",
+                        "{}{}{}",
                         p.summary,
-                        unattempted_note(attempted, p.reached, false)
+                        unattempted_note(attempted, p.reached, false),
+                        ended_dates_note(&p.failures)
                     );
                     if p.is_clean(attempted) {
                         self.session.toast_success(summary);
@@ -1913,6 +1925,45 @@ mod tests {
                 toasts[2],
                 (ToastKind::Success, "Granted 2; 0 failed.".into())
             );
+        });
+    }
+
+    /// With the bar gone, the toast is the only place an ended expiry date is
+    /// still shown: it names the app and the date, and stays until dismissed.
+    #[test]
+    fn a_run_whose_bar_unmounted_names_each_ended_expiry_date() {
+        Owner::new().with(|| {
+            provide_session();
+            let session = use_session();
+            session.set_active_tenant(Some(tenant("tenant-a")));
+            let bar = Owner::new();
+            let (l, _) = landing_in(&bar);
+            bar.cleanup();
+            let row = |label: &str, reason: &str, code: &str| BulkFailure {
+                label: label.into(),
+                reason: reason.into(),
+                object_id: Some(label.into()),
+                code: Some(code.into()),
+            };
+            l.finish_action(
+                "tenant-a",
+                BulkAction::ScopeMailbox,
+                2,
+                Ok(Parsed::new(
+                    "Scoped.".into(),
+                    vec![
+                        row("Payroll", "ended 2027-01-15.", bulk::SCOPED_EXPIRY_ENDED),
+                        row("Other", "no rights", "forbidden"),
+                    ],
+                    2,
+                    false,
+                )),
+            );
+            session.toasts.with_untracked(|l| {
+                assert_eq!(l.len(), 1);
+                assert_eq!(l[0].message, "Scoped. Payroll: ended 2027-01-15.");
+                assert!(l[0].is_sticky());
+            });
         });
     }
 
