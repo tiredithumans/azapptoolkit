@@ -50,8 +50,10 @@ Risk levels: Critical ≥ 25, High ≥ 15, Medium ≥ 8 (`Constants.ps1:207-213`
 Administrator or tenant takeover (PIM and role writes, `AppRoleAssignment.ReadWrite.All`,
 `Application.ReadWrite.All`, `Policy.ReadWrite.PermissionGrant` / `.ConditionalAccess`,
 `Domain.ReadWrite.All`, `Domain-InternalFederation.ReadWrite.All`, which can swap a federated
-domain's signing certificate, and `UserAuthenticationMethod.ReadWrite.All`). Borderline values stay
-in the high list with the reason written on the constant — `Directory.ReadWrite.All` and the
+domain's signing certificate, and `UserAuthenticationMethod.ReadWrite.All`). The federation one is the
+exception to "alone": its path is known only on a tenant that already has a federated domain, and it
+is tier 0 to match the admin roles with the same path. Borderline values stay in the high list with
+the reason written on the constant — `Directory.ReadWrite.All` and the
 user/group writers can't touch role membership (their remaining path detours through Azure RBAC on
 an ordinary group), `Application.ReadWrite.OwnedBy` is limited to owned apps, and the rest need a
 precondition or another grant. `risk_level_for_app_permission` answers `Critical` for tier-0, so the

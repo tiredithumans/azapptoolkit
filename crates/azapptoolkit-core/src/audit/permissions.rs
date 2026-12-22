@@ -108,8 +108,14 @@ pub(super) const PTS_SCOPED_HIGH_RISK_DIRECTORY: u32 = PTS_SCOPED_HIGH_RISK_MAIL
 /// `tests::tier0_high_and_medium_lists_are_disjoint`: a tier-0 grant scores the
 /// tier-0 weight ONLY.
 ///
-/// The bar is "self-sufficient": the grant is the whole attack. Borderline
-/// values deliberately kept in the HIGH list instead, with the reason:
+/// The bar is "self-sufficient": the grant is the whole attack. One entry is
+/// known to meet it only on a tenant that already has a federated domain:
+/// `Domain-InternalFederation.ReadWrite.All` (Microsoft doesn't say whether it
+/// can turn a managed domain into one). It is here to rank with the admin roles
+/// that have the same path, and is no precedent for the values below.
+///
+/// Borderline values deliberately kept in the HIGH list instead, with the
+/// reason:
 /// - `Directory.ReadWrite.All`, `Group.ReadWrite.All`,
 ///   `GroupMember.ReadWrite.All`, `User.ReadWrite.All`,
 ///   `User-PasswordProfile.ReadWrite.All` — none can touch Entra role
