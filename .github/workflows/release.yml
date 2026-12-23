@@ -81,7 +81,7 @@ jobs:
       # went under the tag ref, unreachable from any later run, and each tag's
       # ~1.7 GiB crowded main's caches out of the 10 GB quota. Pinned by
       # repo_invariants/release.rs.
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: just,cargo-audit,cargo-deny@0.22.3
       # main-branch CI runs `just audit` per-merge, but an advisory filed after
@@ -155,7 +155,7 @@ jobs:
 
       # No rust-cache (see the guard job): a tag's caches can never be restored.
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           # Pinned like ci.yml's trunk: the minified release bundle stays reproducible.
           tool: just,trunk@0.22.2
