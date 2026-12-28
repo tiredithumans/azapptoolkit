@@ -6,6 +6,10 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+### Security
+
+- On Linux, an unusual system message can no longer cut the app off from the keyring that stores your sign-in.
+
 ## [0.40.0] - 2026-12-22
 
 ### Changed
