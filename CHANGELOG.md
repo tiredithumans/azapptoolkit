@@ -6,6 +6,8 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+## [0.40.2] - 2026-12-30
+
 ### Security
 
 - On Linux, another program can no longer cut the app off from the system keyring or make it use up memory.
