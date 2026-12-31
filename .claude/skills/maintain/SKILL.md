@@ -36,9 +36,24 @@ the finished change does something for users that the request did not mention.
 - `gh auth status --active` shows `tiredithumans`, logged in. Logged out, or
   another account active: the report cannot be written either, so say so in the
   phone push, change nothing (not the active account either) and stop.
-- A scheduled run belongs in the maintenance clone
-  (`~/Projects/tiredithumans/azapptoolkit-maint`). In any other checkout a dirty
-  tree or a branch other than `main` is someone's work: stop and say so.
+- A scheduled run belongs in the maintenance clone: `~/azapptoolkit-maint` on
+  `azapptoolkit-dev` (the Linux workspace), or
+  `~/Projects/tiredithumans/azapptoolkit-maint` on the owner's Mac. In any other
+  checkout a dirty tree or a branch other than `main` is someone's work: stop
+  and say so.
+- **On `azapptoolkit-dev`, a session started from the project opens in
+  a worktree of the clone**, under its `.claude/worktrees/`. It works in the
+  clone all the same: start every command with `cd ~/azapptoolkit-maint && `,
+  and do not use `git -C` for anything that writes, so that the clone's
+  permission settings apply. The worktree it opened in, and the branch that came
+  with it, are left alone. There, a session whose repository is not the clone or
+  a worktree of it changes nothing and says so.
+- **On `azapptoolkit-dev`, keep the working clone's `main` level**: after
+  each merge, and once at the end, `cd ~/azapptoolkit` and, when it is on
+  `main`, `git pull --ff-only origin main`; on any other branch,
+  `git fetch origin main:main`. Nothing else is done there: no stash, reset,
+  commit, switch, delete or force. Git refuses: leave it as it is, one line in
+  the report. On the Mac, the task that starts the run says what to update.
 - **In the clone, a dirty tree or a branch other than `main`** is either
   another session or a run that died. Newest change under 3 hours old: another
   session is working, so stop and say so. Older: commit what is there to
@@ -300,10 +315,11 @@ Newer than the version in `Cargo.lock`: add to "Needs you" "run Task 4 of
 ## 2. Refresh — once a week, from Monday
 
 ```
-git log origin/main -1 --since="$(date -v-mon +%F) 00:00" --grep='^deps: refresh lockfiles' --format=%cs
+git log origin/main -1 --since="$(date -v-mon +%F 2>/dev/null || date -d "$(($(date +%u) - 1)) days ago" +%F) 00:00" --grep='^deps: refresh lockfiles' --format=%cs
 ```
 
-prints a date when this week's is done: skip to §3. Dependabot's own PRs are
+prints a date when this week's is done: skip to §3. (The first `date` is the
+Mac's way to this week's Monday, the second Linux's.) Dependabot's own PRs are
 not refreshes; they carry other subjects. A stuck refresh PR (§0) ends this
 week's refresh as well. The first run of a later week closes it
 (`gh pr close <n> --delete-branch`) and starts again from `origin/main`.
@@ -385,7 +401,7 @@ goes to the accepted version, not to the one `main` has. A crate it brings in is
 not covered: when that one is held, so is the first, and the line names both
 ("say: take <crate> <version> with <new crate> <version>").
 
-**Build scripts and new crates** run on this Mac before any check does.
+**Build scripts and new crates** run on this machine before any check does.
 `cargo fetch --locked` unpacks the sources without running them, and
 
 ```
@@ -431,7 +447,15 @@ the version named in `README.md` (the badge and the MSRV line), `AGENTS.md` and
 `docs/DEVELOPMENT.md` § Prerequisites. The SHA comes from
 `gh api repos/dtolnay/rust-toolchain/commits/<version> --jq .sha`; that ref can
 lag a patch release by weeks, and when it does not exist, or the newest stable
-is too young, the next refresh tries again. Afterwards
+is too young, the next refresh tries again.
+
+The new compiler also has to be on this machine. When
+`test -w "${RUSTUP_HOME:-$HOME/.rustup}"` fails and
+`ls "${RUSTUP_HOME:-$HOME/.rustup}/toolchains"` does not name the version, move
+no file and put "install Rust <version> on azapptoolkit-dev" under
+"Needs you".
+
+Afterwards
 
 ```
 git grep -n -F '<old version>' -- ':!*Cargo.lock' ':!CHANGELOG.md'
@@ -621,7 +645,7 @@ after its tag, also when the cause is a yanked crate or an `ignore` that only
 
 To cut: the `release` skill with `patch`, through its §6 (verify the draft), and
 stop there. The release PR's body ends in the line `Cut-by: maintain`. Use §2's
-gate instead of its `just verify-full`: this Mac has no chromedriver, and
+gate instead of its `just verify-full`: where there is no chromedriver,
 wasm-pack would download one. A fix without a changelog entry gets one. If
 `[Unreleased]` is empty, give it one `### Changed` line,
 `- Updated third-party dependencies.`, before the roll. Then "Before any tag"
