@@ -6,6 +6,12 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+## [0.40.3] - 2027-01-01
+
+### Changed
+
+- Updated third-party dependencies.
+
 ## [0.40.2] - 2026-12-30
 
 ### Security
