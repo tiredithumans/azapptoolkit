@@ -645,7 +645,8 @@ the session until the whole run has ended, `update-test` included: the build
 keeps its files for one day, so `gh run rerun <id> --failed` works only that
 long, and after it the whole run is re-run (`gh run rerun <id>`). The release
 skill's re-cut pattern deletes a tag, so it is not for this run. A `FAIL` from
-`just verify-draft` after a green run spends the tag as above; a check that
+`just verify-draft` after a green run spends the tag as above, except `no macOS
+test result`: re-run that job by hand (release skill, §5). A check that
 could not be made is made again first. The run that cuts a draft never publishes
 it: it only gives it a day, below.
 
@@ -701,8 +702,8 @@ day and do not move it.
 - `just verify-draft vX.Y.Z` and `just deps-only vX.Y.Z` pass today, from
   `main`.
 
-A red `main`, a §0 read that is not clean and a check that could not be made
-today leave the day as it is, and the next run asks again. Any other check that
+A red `main`, a §0 read that is not clean, no macOS test result yet and a check
+that could not be made today leave the day as it is, and the next run asks again. Any other check that
 says no takes the day away for good: "Needs you" says which, and what would
 help. That is "publish vX.Y.Z" only when the owner's word is enough.
 
