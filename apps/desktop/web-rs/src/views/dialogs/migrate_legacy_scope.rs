@@ -36,6 +36,7 @@ pub fn MigrateLegacyScopeButton(
     /// The audit row's `object_id`, reported back through `on_done` so the row
     /// that owns this Fix is the one cleared.
     row_id: String,
+    app_name: String,
     action: RemediationAction,
     #[prop(into)] on_done: Callback<String>,
 ) -> impl IntoView {
@@ -132,6 +133,7 @@ pub fn MigrateLegacyScopeButton(
                 <span class="ui-text">
                     "Replaces this app's legacy Application Access Policy with the current model: the policy group's mailboxes (every group's, if the app has several policies) are copied into the toolkit-managed group, a management scope is built over it, the scoped Exchange roles are assigned, and only then are the matching org-wide Microsoft Entra grants removed. The legacy policy is deleted last, and only once every grant it was confining has been re-scoped — anything left org-wide keeps its policy, because that policy is the only thing still restricting it. If a mailbox can't be verified in the managed group, the scope is built over the legacy group instead, so the app never loses reach. You must be an Exchange administrator."
                 </span>
+                <p class="confirm-dialog__subject">{app_name.clone()}</p>
                 <p class="muted">{detail.clone()}</p>
                 {move || {
                     busy.get()

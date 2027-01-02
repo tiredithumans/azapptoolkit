@@ -17,7 +17,7 @@ use leptos::prelude::*;
 use crate::bindings::credentials::{self, CredentialHealthCounts, CredentialRowDto};
 use crate::bindings::diagnostics::ListCacheKindDto;
 use crate::components::audit_dashboard::AuditDashboard;
-use crate::components::ui::{Badge, Button, ButtonAppearance, Callout, CopyableId};
+use crate::components::ui::{Badge, Callout, CopyableId, RowOpenButton};
 use crate::state::use_session;
 use crate::util::{
     EXPIRY_CRITICAL_DAYS as CRITICAL_DAYS, contains_ignore_case, credential_status_badge,
@@ -103,14 +103,11 @@ fn credential_row(session: crate::state::Session, r: CredentialRowDto) -> impl I
                 <Badge label=status_label tone=status_tone />
             </td>
             <td class="cell-mid">
-                <Button
-                    appearance=Signal::derive(|| ButtonAppearance::Subtle)
+                <RowOpenButton
                     on_click=Box::new(move |_| {
                         session.open_app_on_tab(object_id.clone(), "credentials")
                     })
-                >
-                    "Open"
-                </Button>
+                />
             </td>
         </tr>
     }

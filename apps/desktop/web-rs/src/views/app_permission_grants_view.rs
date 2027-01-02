@@ -16,7 +16,7 @@ use leptos::prelude::*;
 
 use crate::bindings::consent::{self, AppPermissionGrantDto};
 use crate::components::audit_dashboard::AuditDashboard;
-use crate::components::ui::{Badge, BadgeTone, Button, ButtonAppearance, Callout};
+use crate::components::ui::{Badge, BadgeTone, Callout, RowOpenButton};
 use crate::state::use_session;
 use crate::util::{contains_ignore_case, count_noun};
 
@@ -103,15 +103,12 @@ fn grant_row(session: crate::state::Session, r: AppPermissionGrantDto) -> impl I
                 <Badge label=risk_label tone=risk_tone />
             </td>
             <td class="cell-mid">
-                <Button
-                    appearance=Signal::derive(|| ButtonAppearance::Subtle)
+                <RowOpenButton
                     on_click=Box::new(move |_| {
                         // Land on Permissions, where this grant can be revoked.
                         session.open_enterprise_on_tab(sp_id.clone(), "permissions");
                     })
-                >
-                    "Open"
-                </Button>
+                />
             </td>
         </tr>
     }
