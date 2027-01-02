@@ -12,13 +12,15 @@ use crate::components::app_site_access_panel::site_sweep_cap_message;
 use crate::components::export_menu::ExportMenu;
 use crate::components::toast::ToastKind;
 use crate::components::ui::{
-    Button, ButtonAppearance, Callout, ProgressBar, SearchInput, ShowMore,
+    Button, ButtonAppearance, Callout, DetailLoadError, ProgressBar, SearchInput, ShowMore,
+    read_failed,
 };
 use crate::hooks::use_grid_keynav::use_grid_keynav;
 use crate::hooks::use_list_export::use_list_export;
 use crate::hooks::use_progress_stream::use_progress_stream;
 use crate::state::{BackgroundWork, use_session};
 use crate::util::{count_noun, plural};
+use azapptoolkit_dto::UiError;
 
 /// Lowercased haystack of a row's site + app facets, newline-joined so one
 /// search box serves both lookup directions without cross-field false matches.
@@ -52,7 +54,10 @@ pub(super) fn SitesPanel() -> impl IntoView {
         session.set_background_work(BackgroundWork::SiteSweep, scanning.get());
     });
     let progress: RwSignal<Option<SiteSweepProgress>> = RwSignal::new(None);
-    let error: RwSignal<Option<String>> = RwSignal::new(None);
+    let error: RwSignal<Option<UiError>> = RwSignal::new(None);
+    // The stored scan could not be read: "No scan yet" would be a guess.
+    let read_error: RwSignal<Option<UiError>> = RwSignal::new(None);
+    let reread = RwSignal::new(0u32);
     let consent_required = RwSignal::new(false);
     let search = RwSignal::new(String::new());
 
@@ -140,19 +145,21 @@ pub(super) fn SitesPanel() -> impl IntoView {
     // synchronously and guarding the async write against a tenant switch.
     Effect::new(move |_| {
         let t = tenant.get();
+        reread.track();
         result.set(None);
         error.set(None);
+        read_error.set(None);
         progress.set(None);
         consent_required.set(false);
         let Some(t) = t else { return };
         let tenant_id = t.tenant_id.clone();
         leptos::task::spawn_local(async move {
-            let cached = sharepoint::get_cached_site_sweep(&tenant_id)
-                .await
-                .ok()
-                .flatten();
+            let cached = sharepoint::get_cached_site_sweep(&tenant_id).await;
             if session.is_active_tenant(&tenant_id) {
-                result.set(cached);
+                match cached {
+                    Ok(cached) => result.set(cached),
+                    Err(e) => read_error.set(Some(read_failed("the last site scan", e))),
+                }
             }
         });
     });
@@ -206,7 +213,7 @@ pub(super) fn SitesPanel() -> impl IntoView {
                     // A dead session gets the Re-authenticate lever instead of a
                     // dead-end line; consent keeps this panel's own button.
                     if !session.report_if_session_lost(&e) {
-                        error.set(Some(e.message));
+                        error.set(Some(e));
                     }
                 }
             }
@@ -233,7 +240,7 @@ pub(super) fn SitesPanel() -> impl IntoView {
                 Ok(()) => do_run(),
                 Err(e) => {
                     if !session.report_if_session_lost(&e) {
-                        error.set(Some(e.message));
+                        error.set(Some(e));
                     }
                 }
             }
@@ -319,9 +326,18 @@ pub(super) fn SitesPanel() -> impl IntoView {
             error
                 .get()
                 .map(|e| {
+                    if !consent_required.get() {
+                        return view! {
+                            <DetailLoadError
+                                error=e
+                                on_retry=Callback::new(move |()| do_run())
+                            />
+                        }
+                            .into_any();
+                    }
                     view! {
                         <Callout tone="warn">
-                            <span class="ui-text">{e}</span>
+                            <span class="ui-text">{e.message}</span>
                             {consent_required
                                 .get()
                                 .then(|| {
@@ -338,10 +354,20 @@ pub(super) fn SitesPanel() -> impl IntoView {
                                 })}
                         </Callout>
                     }
+                        .into_any()
                 })
         }}
         {move || {
             if result.with(|r| r.is_none()) {
+                if let Some(e) = read_error.get().filter(|_| !scanning.get()) {
+                    return view! {
+                        <DetailLoadError
+                            error=e
+                            on_retry=Callback::new(move |()| reread.update(|n| *n += 1))
+                        />
+                    }
+                        .into_any();
+                }
                 return if !scanning.get() {
                     view! {
                         <span class="ui-text">

@@ -2,11 +2,13 @@
 //! truth via `value`) plus a **filter-as-you-type** list of discovered vaults.
 //! The typed text filters the discovered set (case-insensitive substring), so it
 //! scales to hundreds of vaults — clicking a row fills the input. Discovery is
-//! best-effort ARM enumeration (`list_available_key_vaults`); if it returns
-//! nothing (e.g. no Azure consent), only the free-text input shows, so an
-//! operator who knows the name can always proceed.
+//! best-effort ARM enumeration (`list_available_key_vaults`); if it fails
+//! (e.g. no Azure consent) a line with a Retry says so under the free-text input,
+//! so an operator who knows the name can always proceed.
 
 use leptos::prelude::*;
+
+use azapptoolkit_dto::UiError;
 
 use crate::bindings::keyvault;
 use crate::components::ui::Input;
@@ -24,6 +26,10 @@ pub fn VaultPicker(
     /// Runs after a discovered vault is clicked (and `value` holds its name).
     #[prop(optional)]
     on_pick: Option<Callback<()>>,
+    /// Set to whether there is a list to click in, for a page whose text
+    /// mentions it.
+    #[prop(optional)]
+    has_list: Option<RwSignal<bool>>,
     /// Drawn beside the input, above the list: a button that acts on the name.
     #[prop(optional)]
     children: Option<Children>,
@@ -31,20 +37,32 @@ pub fn VaultPicker(
     let session = use_session();
     // All discovered vaults, loaded once per mount / tenant change.
     let all_vaults: RwSignal<Vec<String>> = RwSignal::new(Vec::new());
+    // Why there is no list. The typed name still works, so a hint, not an error.
+    let list_error: RwSignal<Option<UiError>> = RwSignal::new(None);
+    let relist = RwSignal::new(0u32);
     Effect::new(move |_| {
         let tenant = session.active_tenant.get();
+        relist.track();
         all_vaults.set(Vec::new());
+        list_error.set(None);
         if let Some(t) = tenant {
             let tid = t.tenant_id.clone();
             leptos::task::spawn_local(async move {
-                // Degrade to free-text on any error (missing ARM consent, etc.).
-                let list = keyvault::list_available_key_vaults(&tid)
-                    .await
-                    .unwrap_or_default();
-                all_vaults.set(list);
+                let listed = keyvault::list_available_key_vaults(&tid).await;
+                // `try_set`: the dialog holding the picker can be gone by now.
+                if !session.is_active_tenant(&tid) {
+                    return;
+                }
+                match listed {
+                    Ok(list) => drop(all_vaults.try_set(list)),
+                    Err(e) => drop(list_error.try_set(Some(e))),
+                }
             });
         }
     });
+    if let Some(has_list) = has_list {
+        Effect::new(move |_| has_list.set(all_vaults.with(|v| !v.is_empty())));
+    }
 
     view! {
         {match children {
@@ -59,6 +77,22 @@ pub fn VaultPicker(
             None => view! { <Input value=value placeholder=placeholder /> }.into_any(),
         }}
         {move || {
+            if let Some(e) = list_error.get() {
+                return view! {
+                    <div class="vault-picker muted small" role="status">
+                        {format!("Couldn't list your vaults, so type the name. {}", e.message)}
+                        " "
+                        <button
+                            type="button"
+                            class="link-btn"
+                            on:click=move |_| relist.update(|n| *n += 1)
+                        >
+                            "Retry"
+                        </button>
+                    </div>
+                }
+                    .into_any();
+            }
             let all = all_vaults.get();
             if all.is_empty() {
                 return ().into_any();

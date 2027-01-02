@@ -191,8 +191,10 @@ pub(super) fn AuditRowActions(
     // audit row's object id so `on_done` clears the right row.
     let app_id_migrate = item.app_id.clone();
     let oid_migrate = object_id.clone();
-    // Disabling sign-in changes the app itself, so its confirm dialog names the
-    // app rather than a credential or permission list (see `DisableSignInAction`).
+    // Every confirm dialog names the app: the modal covers the row it was opened
+    // from.
+    let app_name_expired = item.application_name.clone();
+    let app_name_redundant = item.application_name.clone();
     let app_name_disable = item.application_name.clone();
     let app_name_revoke = item.application_name.clone();
     let oid_revoke = object_id.clone();
@@ -267,6 +269,7 @@ pub(super) fn AuditRowActions(
                     view! {
                         <ExpiredCredsAction
                             object_id=object_id.clone()
+                            app_name=app_name_expired.clone()
                             action=action
                             on_done=done(RemediationKind::RemoveExpiredCredentials)
                         />
@@ -277,6 +280,7 @@ pub(super) fn AuditRowActions(
                     view! {
                         <RedundantPermsAction
                             object_id=oid_r.clone()
+                            app_name=app_name_redundant.clone()
                             action=action
                             on_done=done(RemediationKind::RemoveRedundantPermissions)
                         />
@@ -652,6 +656,7 @@ fn redundant_outcome_report(o: &RedundantPermissionsOutcome) -> (String, bool) {
 #[component]
 fn RedundantPermsAction(
     object_id: String,
+    app_name: String,
     action: RemediationAction,
     #[prop(into)] on_done: Callback<String>,
 ) -> impl IntoView {
@@ -704,9 +709,9 @@ fn RedundantPermsAction(
 
     let label = action.label.clone();
     let detail = action.detail.clone();
-    // The modal covers the row it was opened from, so it names the permissions
-    // itself rather than pointing at a column it is sitting on top of.
-    let subject = action.detail.clone();
+    // The modal covers the row it was opened from, so it names the app and
+    // the permissions itself rather than pointing at a column it is sitting on top of.
+    let subject = format!("{app_name} · {}", action.detail);
 
     view! {
         <div class="audit-actions">
@@ -739,6 +744,7 @@ fn RedundantPermsAction(
 #[component]
 fn ExpiredCredsAction(
     object_id: String,
+    app_name: String,
     action: RemediationAction,
     #[prop(into)] on_done: Callback<String>,
 ) -> impl IntoView {
@@ -792,9 +798,9 @@ fn ExpiredCredsAction(
     let label = action.label.clone();
     let detail = action.detail.clone();
     // The modal covers the in-row preview naming these credentials, so it
-    // restates them: without it an app with six expired secrets showed six
-    // identical dialogs.
-    let subject = action.detail.clone();
+    // restates them, after the app they belong to: two apps can hold a secret of
+    // the same name.
+    let subject = format!("{app_name} · {}", action.detail);
 
     view! {
         <div class="audit-actions">

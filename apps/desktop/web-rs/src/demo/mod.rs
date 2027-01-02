@@ -485,6 +485,12 @@ fn audit_run(apps: &[DemoApp]) -> AuditRunResult {
     for item in &mut run.items {
         item.object_id = obj_id(&item.application_name);
         item.app_id = app_id(&item.application_name);
+        if let Some(app) = apps.iter().find(|a| a.name == item.application_name) {
+            (item.secrets, item.certificates) = azapptoolkit_core::audit::summarize_credentials(
+                &app_detail(app).application,
+                Timestamp::now(),
+            );
+        }
     }
     run.total_apps = run.items.len();
     // The demo tenant opts into a visible credential-policy posture: a 90-day

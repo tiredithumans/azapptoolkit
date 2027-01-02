@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use azapptoolkit_core::audit::{PostureCounts, RemediationKind, posture_counts};
+use azapptoolkit_dto::UiError;
 use leptos::prelude::*;
 
 use crate::bindings::audit::{
@@ -20,6 +21,7 @@ use crate::bindings::audit::{
 use crate::bindings::auth;
 use crate::bindings::events;
 use crate::components::toast::ToastKind;
+use crate::components::ui::read_failed;
 use crate::hooks::use_progress_stream::use_progress_stream;
 use crate::state::{BackgroundWork, Session};
 use crate::util::count_noun;
@@ -36,7 +38,11 @@ pub(crate) struct AuditController {
     /// reset when a new run clears `progress`. The placeholder `run` seeds
     /// carries cap 0, so the peak only ever tracks the backend's own events.
     pub peak_cap: RwSignal<usize>,
-    pub scan_error: RwSignal<Option<String>>,
+    pub scan_error: RwSignal<Option<UiError>>,
+    /// The cached run could not be read, so "no audit yet" would be a guess:
+    /// the panes show this with a Retry ([`Self::rehydrate`]) instead.
+    pub hydrate_error: RwSignal<Option<UiError>>,
+    rehydrate: RwSignal<u32>,
     pub exporting: RwSignal<bool>,
     /// Per-bucket counts for the posture strip, computed once per scan (never
     /// per keystroke) without cloning the multi-MB run — by core's
@@ -117,7 +123,9 @@ impl AuditController {
             Some(p) => peak_cap.update(|peak| *peak = (*peak).max(p.in_flight_cap)),
             None => peak_cap.set(0),
         });
-        let scan_error: RwSignal<Option<String>> = RwSignal::new(None);
+        let scan_error: RwSignal<Option<UiError>> = RwSignal::new(None);
+        let hydrate_error: RwSignal<Option<UiError>> = RwSignal::new(None);
+        let rehydrate = RwSignal::new(0u32);
         let exporting = RwSignal::new(false);
 
         let posture =
@@ -227,24 +235,17 @@ impl AuditController {
         let tenant = session.active_tenant;
         Effect::new(move |_| {
             let t = tenant.get();
+            rehydrate.track();
             result.set(None);
             scan_error.set(None);
+            hydrate_error.set(None);
             progress.set(None);
             let Some(t) = t else { return };
             let tenant_id = t.tenant_id.clone();
             leptos::task::spawn_local(async move {
-                // A failed hydrate reads as "no cached run" (the operator can
-                // still run the audit), but says so in the console.
-                let cached = match audit::get_cached_audit(&tenant_id).await {
-                    Ok(cached) => cached,
-                    Err(err) => {
-                        leptos::logging::warn!(
-                            "get_cached_audit failed ({}): {}",
-                            err.code,
-                            err.message
-                        );
-                        None
-                    }
+                let (cached, failed) = match audit::get_cached_audit(&tenant_id).await {
+                    Ok(cached) => (cached, None),
+                    Err(e) => (None, Some(read_failed("the last audit", e))),
                 };
                 // Only onto an empty slot: a Run that finished while this
                 // read was in flight (Home's call to action starts one at
@@ -256,6 +257,7 @@ impl AuditController {
                 {
                     focus_row.set(None);
                     result.set(cached);
+                    hydrate_error.set(failed);
                 }
             });
         });
@@ -267,6 +269,8 @@ impl AuditController {
             progress,
             peak_cap,
             scan_error,
+            hydrate_error,
+            rehydrate,
             exporting,
             posture,
             consent_needed,
@@ -383,13 +387,18 @@ impl AuditController {
         });
     }
 
+    /// Reads the cached run again, after a failed read.
+    pub(crate) fn rehydrate(self) {
+        self.rehydrate.update(|n| *n += 1);
+    }
+
     /// The strip's inline error is this surface's message — plus the recovery
     /// lever when one applies (`CommandState::fail_inline`'s rule): a session
     /// that dies mid-scan needs Re-authenticate, not a red line saying "sign
     /// in again", which here means a sign-out that drops every cache.
-    fn fail(self, e: azapptoolkit_dto::UiError) {
+    fn fail(self, e: UiError) {
         self.session.report_recovery_action(&e, "audit_log");
-        self.scan_error.set(Some(e.message));
+        self.scan_error.set(Some(e));
     }
 
     /// Receiver-shaped with the rest of the controller surface; the cancel

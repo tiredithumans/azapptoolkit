@@ -570,3 +570,47 @@ async fn a_degraded_run_exports_its_own_items() {
         "an uncached run ships its own items instead of exporting by reference"
     );
 }
+
+/// "Expired" means what it means in the app list: none left. An app with a live
+/// credential beside the lapsed one says how many lapsed.
+#[wasm_bindgen_test]
+async fn the_apps_pane_counts_expired_credentials_beside_a_live_one() {
+    use azapptoolkit_core::audit::{CredentialKind, CredentialStatus, CredentialSummary};
+
+    let secret = |status| CredentialSummary {
+        name: "s".to_string(),
+        kind: CredentialKind::Secret,
+        start_date_time: None,
+        end_date_time: None,
+        days_to_expiry: None,
+        status,
+    };
+    let mut run = cached_run();
+    let mut mixed = fixtures::audit_item("Mixed App", RiskLevel::Medium, &[]);
+    mixed.credential_status = CredentialStatus::Expired;
+    mixed.secrets = vec![
+        secret(CredentialStatus::Expired),
+        secret(CredentialStatus::Active),
+    ];
+    let mut lapsed = fixtures::audit_item("Lapsed App", RiskLevel::Medium, &[]);
+    lapsed.credential_status = CredentialStatus::Expired;
+    lapsed.secrets = vec![secret(CredentialStatus::Expired)];
+    run.items.extend([mixed, lapsed]);
+    ts::reset();
+    ts::mock_ok("get_cached_audit", &run);
+    let m = ts::mount_view(|| view! { <SecurityView /> });
+    m.session
+        .security_tab
+        .set(SecurityTab::Apps.value().to_string());
+
+    let status = |app: &str| {
+        ts::query_all(".audit-apps-pane tbody tr")
+            .iter()
+            .find(|row| row.text_content().unwrap_or_default().contains(app))
+            .and_then(|row| row.query_selector("td:nth-child(5)").ok().flatten())
+            .and_then(|cell| cell.text_content())
+    };
+    ts::wait_for(|| status("Mixed App").is_some()).await;
+    assert_eq!(status("Mixed App").as_deref(), Some("1 of 2 expired"));
+    assert_eq!(status("Lapsed App").as_deref(), Some("Expired"));
+}

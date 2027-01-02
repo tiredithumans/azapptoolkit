@@ -25,8 +25,8 @@ use leptos::prelude::*;
 use crate::bindings::audit::{DIRECTORY_ROLES_UNREAD, risky_principals_unmatched};
 use crate::components::export_menu::ExportMenu;
 use crate::components::ui::{
-    Button, ButtonAppearance, Callout, FormError, ProgressBar, SectionHeader, Spinner, TabBar,
-    TabBarItem,
+    Button, ButtonAppearance, Callout, DetailLoadError, ProgressBar, SectionHeader, Spinner,
+    TabBar, TabBarItem,
 };
 use crate::state::{SecurityTab, use_session};
 use crate::util::{TimeAgo, keep_alive, time_ago};
@@ -250,7 +250,16 @@ fn PostureStrip() -> impl IntoView {
                     })
             }}
             {move || {
-                ctrl.scan_error.get().map(|e| view! { <FormError>{e}</FormError> })
+                ctrl.scan_error
+                    .get()
+                    .map(|e| {
+                        view! {
+                            <DetailLoadError
+                                error=e
+                                on_retry=Callback::new(move |()| ctrl.run())
+                            />
+                        }
+                    })
             }}
             // A cancelled scan leaves an arbitrary PREFIX of the tenant scored,
             // and every number on this workbench — the counts above, the findings

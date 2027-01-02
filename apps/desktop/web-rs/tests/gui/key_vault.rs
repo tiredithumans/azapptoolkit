@@ -98,6 +98,26 @@ async fn list_error_renders_message() {
     ts::click(LIST_BTN);
 
     ts::wait_for(|| ts::body_contains("Caller lacks Key Vault Secrets User")).await;
+    // The prompt beside the refusal read as if nothing had been asked.
+    assert!(!ts::body_contains("Enter a vault name and choose"));
+}
+
+/// With no vault list, the page says why and doesn't send the operator to it.
+#[wasm_bindgen_test]
+async fn a_failed_vault_list_says_so_and_retries() {
+    ts::reset();
+    ts::mock_err(
+        "list_available_key_vaults",
+        &fixtures::ui_error("network", "Azure did not answer"),
+    );
+    let _m = ts::mount_view(|| view! { <KeyVaultView /> });
+    ts::wait_for(|| ts::body_contains("Couldn't list your vaults")).await;
+    assert!(!ts::body_contains("click a vault in the list"));
+
+    ts::mock_ok("list_available_key_vaults", &vec!["kv-prod".to_string()]);
+    ts::click_button_labelled("Retry");
+    ts::wait_for(|| ts::body_contains("kv-prod")).await;
+    ts::wait_for(|| ts::body_contains("click a vault in the list")).await;
 }
 
 /// A dead session used to render its raw message inline with no way forward;

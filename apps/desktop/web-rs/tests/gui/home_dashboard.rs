@@ -268,6 +268,26 @@ async fn no_cached_run_trips_pending_audit_run_in_one_click() {
     );
 }
 
+/// A failed read of the last audit is not "no audit run": the card says it
+/// failed, and Retry reads it again.
+#[wasm_bindgen_test]
+async fn a_failed_summary_read_is_not_shown_as_no_audit() {
+    ts::reset();
+    mock_inventory();
+    ts::mock_err(
+        "get_cached_audit_summary",
+        &fixtures::ui_error("network", "The cache did not answer"),
+    );
+
+    let _m = ts::mount_view(|| view! { <HomeDashboard /> });
+    ts::wait_for(|| ts::body_contains("Couldn't read the last audit")).await;
+    assert!(!ts::body_contains("No audit run in this session."));
+
+    ts::mock_ok("get_cached_audit_summary", &None::<CachedAuditSummary>);
+    ts::click_button_labelled("Retry");
+    ts::wait_for(|| ts::body_contains("No audit run in this session.")).await;
+}
+
 /// "With secrets" was the one number on Home you couldn't click; it now drills
 /// into the App Registrations chip of the same name.
 #[wasm_bindgen_test]

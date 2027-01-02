@@ -14,7 +14,8 @@ use crate::bindings::permission_tester::{
 };
 use crate::components::export_menu::ExportMenu;
 use crate::components::ui::{
-    Badge, Button, ButtonAppearance, Callout, Field, FormError, Input, ProgressBar, ShowMore,
+    Badge, Button, ButtonAppearance, DetailLoadError, Field, FormError, Input, ProgressBar,
+    ShowMore,
 };
 use crate::constants::*;
 use crate::hooks::use_grid_keynav::use_grid_keynav;
@@ -22,6 +23,7 @@ use crate::hooks::use_list_export::use_list_export;
 use crate::hooks::use_progress_stream::use_progress_stream;
 use crate::state::{Session, use_session};
 use crate::util::plural;
+use azapptoolkit_dto::UiError;
 
 use super::{verdict_badge, verdict_tooltip};
 
@@ -108,7 +110,7 @@ pub(super) fn MailboxesPanel() -> impl IntoView {
     let result: RwSignal<Option<MailboxReachersResult>> = RwSignal::new(None);
     let probing = RwSignal::new(false);
     let progress: RwSignal<Option<MailboxProbeProgress>> = RwSignal::new(None);
-    let error: RwSignal<Option<String>> = RwSignal::new(None);
+    let error: RwSignal<Option<UiError>> = RwSignal::new(None);
     let mailbox = RwSignal::new(String::new());
     // Confirmed "No access" rows are noise for "who can reach this?" — hidden by
     // default, revealed by the toggle below.
@@ -240,7 +242,7 @@ pub(super) fn MailboxesPanel() -> impl IntoView {
                 // token, Exchange consent, step-up) before the inline line.
                 Err(e) => {
                     if !session.report_recovery_action(&e, "exchange") {
-                        error.set(Some(e.message));
+                        error.set(Some(e));
                     }
                 }
             }
@@ -328,7 +330,11 @@ pub(super) fn MailboxesPanel() -> impl IntoView {
         {move || {
             error
                 .get()
-                .map(|e| view! { <Callout tone="warn"><span class="ui-text">{e}</span></Callout> })
+                .map(|e| {
+                    view! {
+                        <DetailLoadError error=e on_retry=Callback::new(move |()| do_probe()) />
+                    }
+                })
         }}
         {move || {
             let Some(r) = result.get() else {
