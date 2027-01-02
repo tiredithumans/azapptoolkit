@@ -19,7 +19,6 @@
 
 use std::sync::Arc;
 
-use azapptoolkit_core::cache::CacheKind;
 use azapptoolkit_core::models::{Application, ServicePrincipal};
 use azapptoolkit_graph::client::SP_INDEX_MAX;
 use azapptoolkit_graph::{GraphClient, GraphError};
@@ -83,7 +82,7 @@ struct SearchRow {
 /// index would put a second tenant-wide read back on the debounced keystroke
 /// path this whole cache exists to keep clear. It is a property of the snapshot,
 /// so it is cached with the snapshot.
-struct SearchCorpus {
+pub(crate) struct SearchCorpus {
     rows: Vec<SearchRow>,
     index_truncated: bool,
 }
@@ -124,10 +123,7 @@ async fn search_corpus(
     tenant_id: &str,
 ) -> Arc<SearchCorpus> {
     let corpus_key = search_corpus_key(tenant_id);
-    if let Some(corpus) = state
-        .cache
-        .get_typed::<SearchCorpus>(CacheKind::Lists, &corpus_key)
-    {
+    if let Some(corpus) = state.cache.get_index(&corpus_key) {
         return corpus;
     }
 
@@ -137,13 +133,10 @@ async fn search_corpus(
     // cancel the command already in flight, and the focus prewarm races the
     // first query. Every one of those missed, so each rebuilt the corpus and
     // raced to overwrite the same pinned key.
-    let gate = state.single_flight(&corpus_key);
+    let gate = state.single_flight(corpus_key.as_str());
     let _held = gate.lock().await;
     // Re-check: the build we queued behind has already populated the cache.
-    if let Some(corpus) = state
-        .cache
-        .get_typed::<SearchCorpus>(CacheKind::Lists, &corpus_key)
-    {
+    if let Some(corpus) = state.cache.get_index(&corpus_key) {
         return corpus;
     }
 
@@ -153,7 +146,7 @@ async fn search_corpus(
     // terms, or `invalidate_app_lists` would drop all three and this would
     // immediately re-pin a pre-mutation corpus for the full `Lists` TTL — where
     // LRU cannot reach it, so a deleted app stayed searchable for an hour.
-    let watch = state.cache.generation_for(CacheKind::Lists, &corpus_key);
+    let watch = state.cache.watch_index(&corpus_key);
 
     // Both halves of the corpus are the shared tenant-wide indexes the App Reg /
     // Enterprise lists populate — app registrations without a paired SP appear
@@ -219,9 +212,7 @@ async fn search_corpus(
     // cached, so the next keystroke retries the failed half instead of reading
     // a silent all-clear for the rest of the TTL.
     if sps_ok && apps_ok {
-        state
-            .cache
-            .put_typed_index_if_current(watch, Arc::clone(&corpus));
+        state.cache.put_index_if_current(watch, Arc::clone(&corpus));
     } else {
         tracing::warn!(
             tenant_id,
