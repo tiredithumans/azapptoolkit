@@ -331,17 +331,15 @@ that re-derivation showed their premise had lapsed:
 
 What remains held:
 
-- **`sha2` (0.10.9 → 0.11.0):** `sha2 0.10.9` is shared by Tauri 2.11
-  (`tauri-codegen` / `wry`) and the `p12-keystore` chain (`pkcs5`, `scrypt`), all unified on
-  `digest 0.10`. Note `sha2` is **not** a direct dependency: both certificate thumbprints digest
-  on `aws-lc-rs`, the same backend rcgen signs with (`src-tauri/Cargo.toml` says so at the
-  `aws-lc-rs` block). `secret-service` **left** that group in 5.2.0, which moved the Linux
-  keyring's session crypto onto the RustCrypto 0.11 line — so `sha2 0.11` and `digest 0.11` do
-  now sit in the lock file, reachable only through `zbus-secret-service-keyring-store` and
-  therefore only on Linux/FreeBSD. They are absent from the shipped Windows and macOS graphs, and
-  nothing this repo declares is on 0.11. Moving a dep we *do* declare onto 0.11 would still add
-  the second major to those two platforms — net *more* duplication where the artifacts actually
-  ship. **Re-evaluate when `oauth2` or Tauri ships on `sha2 0.11`.**
+- **`sha2` (0.10.9 → 0.11.x):** the lock file carries both lines. `sha2 0.10.9` is there only for
+  the `p12-keystore` chain (`pkcs5`, `scrypt`), on `digest 0.10`. `sha2 0.11` comes in through
+  Tauri (`tauri-codegen`, at build time only) and through `secret-service` 6, whose
+  `crypto-rust` feature encrypts the Linux keyring session with the pure-Rust `aes`, `cbc`, `hkdf`
+  and `sha2`. So on Windows and macOS `sha2 0.11` is a build-time dependency only and is not in the
+  shipped app. Note `sha2` is **not** a direct dependency: both certificate thumbprints digest on
+  `aws-lc-rs`, the same backend rcgen signs with (`src-tauri/Cargo.toml` says so at the
+  `aws-lc-rs` block). **Re-evaluate together with the `p12-keystore` pin below, the last thing on
+  0.10.**
 
 As of a full `cargo update` on **2026-09-14**, the only direct deps behind a major anywhere in the
 repo are `p12-keystore` (below) and the transitive-only `sha2` above; both lockfiles otherwise

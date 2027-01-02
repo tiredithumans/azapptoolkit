@@ -9,31 +9,33 @@
 use jiff::Timestamp;
 use std::sync::Arc;
 
-use azapptoolkit_core::cache::{Cache, CacheKind, IndexWatch, Patch};
+use azapptoolkit_core::cache::{Cache, CacheKind, IndexKey, Patch, PinWatch};
 use azapptoolkit_core::models::{Application, PasswordCredential, ServicePrincipal};
 use azapptoolkit_graph::{GraphClient, GraphError};
 
+use crate::commands::search::SearchCorpus;
 use crate::dto::applications::{AppRegistrationCounts, ApplicationListRowDto};
 use crate::dto::credentials::CredentialRowDto;
+use crate::dto::enterprise_application::EnterpriseApplicationDto;
 use crate::state::AppState;
 
 /// Lists cache keys are namespaced by tenant so a tenant switch never bleeds.
 /// Mutations on app registrations also bust the enterprise-app key because a
 /// new app may produce a paired SP that changes that list's join.
-pub(crate) fn apps_pairing_key(tenant_id: &str) -> String {
-    format!("{tenant_id}|apps_pairing")
+pub(crate) fn apps_pairing_key(tenant_id: &str) -> IndexKey<Vec<ApplicationListRowDto>> {
+    IndexKey::new(CacheKind::Lists, format!("{tenant_id}|apps_pairing"))
 }
 
-pub(crate) fn enterprise_key(tenant_id: &str) -> String {
-    format!("{tenant_id}|enterprise")
+pub(crate) fn enterprise_key(tenant_id: &str) -> IndexKey<Vec<EnterpriseApplicationDto>> {
+    IndexKey::new(CacheKind::Lists, format!("{tenant_id}|enterprise"))
 }
 
 /// Cache key for the shared per-tenant service-principal index. Both list
 /// views' pairing joins read through this entry, so a tab switch (or a
 /// debounced search keystroke) reuses one directory scan instead of
 /// re-enumerating every SP in the tenant.
-pub(crate) fn sp_index_key(tenant_id: &str) -> String {
-    format!("{tenant_id}|sp_index")
+pub(crate) fn sp_index_key(tenant_id: &str) -> IndexKey<Vec<ServicePrincipal>> {
+    IndexKey::new(CacheKind::Lists, format!("{tenant_id}|sp_index"))
 }
 
 /// Cache key for the per-tenant app-registration index (`id`, `appId`,
@@ -46,16 +48,16 @@ pub(crate) fn sp_index_key(tenant_id: &str) -> String {
 /// against this one entry — global search, the Enterprise Apps pairing join, the
 /// DR backup's estate enumeration, and the mailbox probe's routing map. Those
 /// last three each used to run their own uncached `/applications` scan.
-pub(crate) fn app_name_index_key(tenant_id: &str) -> String {
-    format!("{tenant_id}|app_name_index")
+pub(crate) fn app_name_index_key(tenant_id: &str) -> IndexKey<Vec<Application>> {
+    IndexKey::new(CacheKind::Lists, format!("{tenant_id}|app_name_index"))
 }
 
 /// Cache key for the pre-lowercased global-search corpus (`commands::search`),
 /// derived from the SP + app-name indexes. Typed-cached so a debounced
 /// keystroke reuses it without re-deserializing or re-lowercasing; busted by
 /// `invalidate_app_lists` since it's built from those indexes.
-pub(crate) fn search_corpus_key(tenant_id: &str) -> String {
-    format!("{tenant_id}|search_corpus")
+pub(crate) fn search_corpus_key(tenant_id: &str) -> IndexKey<SearchCorpus> {
+    IndexKey::new(CacheKind::Lists, format!("{tenant_id}|search_corpus"))
 }
 
 /// Cache key for a single application's detail-pane payload (the full
@@ -72,8 +74,11 @@ pub(crate) fn app_detail_key(tenant_id: &str, object_id: &str) -> String {
 /// sub-tab. Busted by both [`invalidate_app_credentials`] (a credential change
 /// shifts an expiry) and [`invalidate_app_lists`] (a create/delete changes the
 /// app set), so a rotated/removed credential is never shown as still-expiring.
-pub(crate) fn credential_expirations_key(tenant_id: &str) -> String {
-    format!("{tenant_id}|credential_expirations")
+pub(crate) fn credential_expirations_key(tenant_id: &str) -> IndexKey<Vec<CredentialRowDto>> {
+    IndexKey::new(
+        CacheKind::Lists,
+        format!("{tenant_id}|credential_expirations"),
+    )
 }
 
 /// Cache key for the Grant-access picker's "Tenant app registrations" directory
@@ -132,25 +137,28 @@ pub(crate) fn invalidate_app_detail_state(cache: &Cache, tenant_id: &str) {
 /// plus the shared SP index they both join against. Called after a successful
 /// mutation; runs only on `Ok` so a failed write can't clear a fresh entry.
 pub(crate) fn invalidate_app_lists(cache: &Cache, tenant_id: &str) {
-    cache.invalidate(CacheKind::Lists, &apps_pairing_key(tenant_id));
-    cache.invalidate(CacheKind::Lists, &enterprise_key(tenant_id));
+    cache.invalidate(CacheKind::Lists, apps_pairing_key(tenant_id).as_str());
+    cache.invalidate(CacheKind::Lists, enterprise_key(tenant_id).as_str());
     // A create/delete can add or remove a paired SP (e.g. via
     // ensure_service_principal), changing the shared index both joins depend on.
-    cache.invalidate(CacheKind::Lists, &sp_index_key(tenant_id));
+    cache.invalidate(CacheKind::Lists, sp_index_key(tenant_id).as_str());
     // A create/delete/rename also changes the app-registration name index the
     // global search reads.
-    cache.invalidate(CacheKind::Lists, &app_name_index_key(tenant_id));
+    cache.invalidate(CacheKind::Lists, app_name_index_key(tenant_id).as_str());
     // The search corpus is derived from those two indexes, so it must fall too.
-    cache.invalidate(CacheKind::Lists, &search_corpus_key(tenant_id));
+    cache.invalidate(CacheKind::Lists, search_corpus_key(tenant_id).as_str());
     // The managed-identity list is now a filtered projection OF the SP index
     // (rather than its own scan), so it is stale whenever the index is. Without
     // this it could outlive its own source by up to the 60-minute TTL.
     cache.invalidate(
         CacheKind::Lists,
-        &crate::commands::managed_identity::mi_key(tenant_id),
+        crate::commands::managed_identity::mi_key(tenant_id).as_str(),
     );
     // A create/delete changes the app set the credential-expiry list scans.
-    cache.invalidate(CacheKind::Lists, &credential_expirations_key(tenant_id));
+    cache.invalidate(
+        CacheKind::Lists,
+        credential_expirations_key(tenant_id).as_str(),
+    );
     // A create/delete adds or removes an SP that may expose Application roles,
     // so the Grant-access picker's tenant-app directory is stale too.
     invalidate_app_role_resources(cache, tenant_id);
@@ -178,13 +186,16 @@ pub(crate) fn invalidate_app_lists(cache: &Cache, tenant_id: &str) {
 pub(crate) fn invalidate_app_credentials(cache: &Cache, tenant_id: &str, object_id: &str) {
     // The list row carries the credential-status badge + soonest expiry, so the
     // apps list must refresh — but the SP-index join it reuses is cached and kept.
-    cache.invalidate(CacheKind::Lists, &apps_pairing_key(tenant_id));
+    cache.invalidate(CacheKind::Lists, apps_pairing_key(tenant_id).as_str());
     // Only the mutated app's detail payload changed.
     cache.invalidate(CacheKind::Lists, &app_detail_key(tenant_id, object_id));
     // A credential add/remove/rotate shifts this app's row in the tenant-wide
     // credential-expiry list, so drop the cached list (the index stays — the app
     // set is unchanged).
-    cache.invalidate(CacheKind::Lists, &credential_expirations_key(tenant_id));
+    cache.invalidate(
+        CacheKind::Lists,
+        credential_expirations_key(tenant_id).as_str(),
+    );
     // Expiring-credential findings change ⇒ the cached audit run is stale.
     crate::commands::audit::invalidate_audit_cache(cache, tenant_id);
 }
@@ -252,11 +263,11 @@ fn removed_by<T: Clone>(rows: &[T], gone: impl Fn(&T) -> bool) -> Patch<Vec<T>> 
 /// patch tier rewrites. All are rebuilt from the patched indexes (or, for the
 /// role directory, only when the Grant-access picker opens).
 fn invalidate_app_list_projections(cache: &Cache, tenant_id: &str) {
-    cache.invalidate(CacheKind::Lists, &enterprise_key(tenant_id));
-    cache.invalidate(CacheKind::Lists, &search_corpus_key(tenant_id));
+    cache.invalidate(CacheKind::Lists, enterprise_key(tenant_id).as_str());
+    cache.invalidate(CacheKind::Lists, search_corpus_key(tenant_id).as_str());
     cache.invalidate(
         CacheKind::Lists,
-        &crate::commands::managed_identity::mi_key(tenant_id),
+        crate::commands::managed_identity::mi_key(tenant_id).as_str(),
     );
     invalidate_app_role_resources(cache, tenant_id);
     invalidate_app_details(cache, tenant_id);
@@ -286,61 +297,52 @@ pub(crate) fn record_created_apps(cache: &Cache, tenant_id: &str, created: &[Cre
     let created_ids: std::collections::HashSet<&str> =
         apps.iter().map(|(app, _)| app.id.as_str()).collect();
 
-    let pairing_patched = cache.patch_typed_index::<Vec<ApplicationListRowDto>>(
-        CacheKind::Lists,
-        &apps_pairing_key(tenant_id),
-        |rows| {
-            let mut next = rows.clone();
-            for (app, sp_id) in &apps {
-                let row = ApplicationListRowDto::from_application(app.clone(), sp_id.clone(), now);
-                upsert(&mut next, row, |r| r.id == app.id);
-            }
-            // Past the cap the scan truncated, and only a rescan knows which
-            // rows belong in the first `APPS_MAX`.
-            (next.len() <= super::APPS_MAX).then_some(next)
-        },
-    );
-    cache.patch_typed_index::<Vec<Application>>(
-        CacheKind::Lists,
-        &app_name_index_key(tenant_id),
-        |rows| {
-            let mut next = rows.clone();
-            for (app, _) in &apps {
-                upsert(&mut next, app_name_index_row(app), |r| r.id == app.id);
-            }
-            (next.len() <= super::APPS_MAX).then_some(next)
-        },
-    );
+    let pairing_patched = cache.patch_typed_index(&apps_pairing_key(tenant_id), |rows| {
+        let mut next = rows.clone();
+        for (app, sp_id) in &apps {
+            let row = ApplicationListRowDto::from_application(app.clone(), sp_id.clone(), now);
+            upsert(&mut next, row, |r| r.id == app.id);
+        }
+        // Past the cap the scan truncated, and only a rescan knows which
+        // rows belong in the first `APPS_MAX`.
+        (next.len() <= super::APPS_MAX).then_some(next)
+    });
+    cache.patch_typed_index(&app_name_index_key(tenant_id), |rows| {
+        let mut next = rows.clone();
+        for (app, _) in &apps {
+            upsert(&mut next, app_name_index_row(app), |r| r.id == app.id);
+        }
+        (next.len() <= super::APPS_MAX).then_some(next)
+    });
     // The roll-up has one row per credential, so it cannot see the app cap
     // itself: it follows the app list's verdict. A list that was not patched
     // (at the cap, or cold) is rebuilt by the next scan, which rebuilds both.
     if pairing_patched {
         let created_apps: Vec<Application> = apps.iter().map(|(app, _)| app.clone()).collect();
         let created_rows = crate::commands::credentials::credential_rows(&created_apps, now);
-        cache.patch_typed_index_with::<Vec<CredentialRowDto>>(
-            CacheKind::Lists,
-            &credential_expirations_key(tenant_id),
-            |rows| {
-                // An app created without a credential adds no row.
-                if created_rows.is_empty()
-                    && !rows
-                        .iter()
-                        .any(|r| created_ids.contains(r.app_object_id.as_str()))
-                {
-                    return Patch::Keep;
-                }
-                let mut next: Vec<CredentialRowDto> = rows
+        cache.patch_typed_index_with(&credential_expirations_key(tenant_id), |rows| {
+            // An app created without a credential adds no row.
+            if created_rows.is_empty()
+                && !rows
                     .iter()
-                    .filter(|r| !created_ids.contains(r.app_object_id.as_str()))
-                    .cloned()
-                    .collect();
-                next.extend(created_rows.iter().cloned());
-                crate::commands::credentials::sort_credential_rows(&mut next);
-                Patch::Replace(next)
-            },
-        );
+                    .any(|r| created_ids.contains(r.app_object_id.as_str()))
+            {
+                return Patch::Keep;
+            }
+            let mut next: Vec<CredentialRowDto> = rows
+                .iter()
+                .filter(|r| !created_ids.contains(r.app_object_id.as_str()))
+                .cloned()
+                .collect();
+            next.extend(created_rows.iter().cloned());
+            crate::commands::credentials::sort_credential_rows(&mut next);
+            Patch::Replace(next)
+        });
     } else {
-        cache.invalidate(CacheKind::Lists, &credential_expirations_key(tenant_id));
+        cache.invalidate(
+            CacheKind::Lists,
+            credential_expirations_key(tenant_id).as_str(),
+        );
     }
     let sps: Vec<ServicePrincipal> = created
         .iter()
@@ -350,17 +352,13 @@ pub(crate) fn record_created_apps(cache: &Cache, tenant_id: &str, created: &[Cre
         })
         .collect();
     if !sps.is_empty() {
-        cache.patch_typed_index::<Vec<ServicePrincipal>>(
-            CacheKind::Lists,
-            &sp_index_key(tenant_id),
-            |index| {
-                let mut next = index.clone();
-                for sp in &sps {
-                    upsert(&mut next, sp.clone(), |s| s.id == sp.id);
-                }
-                (next.len() <= azapptoolkit_graph::client::SP_INDEX_MAX).then_some(next)
-            },
-        );
+        cache.patch_typed_index(&sp_index_key(tenant_id), |index| {
+            let mut next = index.clone();
+            for sp in &sps {
+                upsert(&mut next, sp.clone(), |s| s.id == sp.id);
+            }
+            (next.len() <= azapptoolkit_graph::client::SP_INDEX_MAX).then_some(next)
+        });
     }
     invalidate_app_list_projections(cache, tenant_id);
 }
@@ -373,19 +371,17 @@ pub(crate) fn record_created_apps(cache: &Cache, tenant_id: &str, created: &[Cre
 /// HideApp toggle changes no finding, so a grant-expiry writer drops it itself
 /// (`invalidate_app_detail_state`). Call only on `Ok`.
 pub(crate) fn record_sp_tags(cache: &Cache, tenant_id: &str, sp_object_id: &str, tags: &[String]) {
-    cache.patch_typed_index_with::<Vec<ServicePrincipal>>(
-        CacheKind::Lists,
-        &sp_index_key(tenant_id),
-        |index| match index.iter().position(|s| s.id == sp_object_id) {
+    cache.patch_typed_index_with(&sp_index_key(tenant_id), |index| {
+        match index.iter().position(|s| s.id == sp_object_id) {
             Some(at) if index[at].tags != tags => {
                 let mut next = index.clone();
                 next[at].tags = tags.to_vec();
                 azapptoolkit_core::cache::Patch::Replace(next)
             }
             _ => azapptoolkit_core::cache::Patch::Keep,
-        },
-    );
-    cache.invalidate(CacheKind::Lists, &enterprise_key(tenant_id));
+        }
+    });
+    cache.invalidate(CacheKind::Lists, enterprise_key(tenant_id).as_str());
     invalidate_app_details(cache, tenant_id);
 }
 
@@ -421,49 +417,38 @@ pub(crate) fn record_deleted_apps(cache: &Cache, tenant_id: &str, object_ids: &[
 
     // A truncated index loses a row here that a rescan would backfill from
     // past the cap, so a full index is dropped, not patched.
-    let pairing_patched = cache.patch_typed_index_with::<Vec<ApplicationListRowDto>>(
-        CacheKind::Lists,
-        &apps_pairing_key(tenant_id),
-        |rows| {
-            if rows.len() >= super::APPS_MAX {
-                return Patch::Invalidate;
-            }
-            removed_by(rows, |r| deleted.contains(r.id.as_str()))
-        },
-    );
-    cache.patch_typed_index_with::<Vec<Application>>(
-        CacheKind::Lists,
-        &app_name_index_key(tenant_id),
-        |rows| {
-            if rows.len() >= super::APPS_MAX {
-                return Patch::Invalidate;
-            }
-            removed_by(rows, |a| deleted.contains(a.id.as_str()))
-        },
-    );
+    let pairing_patched = cache.patch_typed_index_with(&apps_pairing_key(tenant_id), |rows| {
+        if rows.len() >= super::APPS_MAX {
+            return Patch::Invalidate;
+        }
+        removed_by(rows, |r| deleted.contains(r.id.as_str()))
+    });
+    cache.patch_typed_index_with(&app_name_index_key(tenant_id), |rows| {
+        if rows.len() >= super::APPS_MAX {
+            return Patch::Invalidate;
+        }
+        removed_by(rows, |a| deleted.contains(a.id.as_str()))
+    });
     if pairing_patched {
-        cache.patch_typed_index_with::<Vec<CredentialRowDto>>(
-            CacheKind::Lists,
-            &credential_expirations_key(tenant_id),
-            |rows| removed_by(rows, |r| deleted.contains(r.app_object_id.as_str())),
-        );
+        cache.patch_typed_index_with(&credential_expirations_key(tenant_id), |rows| {
+            removed_by(rows, |r| deleted.contains(r.app_object_id.as_str()))
+        });
     } else {
-        cache.invalidate(CacheKind::Lists, &credential_expirations_key(tenant_id));
+        cache.invalidate(
+            CacheKind::Lists,
+            credential_expirations_key(tenant_id).as_str(),
+        );
     }
     match app_ids {
         Some(app_ids) => {
-            cache.patch_typed_index_with::<Vec<ServicePrincipal>>(
-                CacheKind::Lists,
-                &sp_index_key(tenant_id),
-                |index| {
-                    if index.len() >= azapptoolkit_graph::client::SP_INDEX_MAX {
-                        return Patch::Invalidate;
-                    }
-                    removed_by(index, |sp| app_ids.contains(&sp.app_id))
-                },
-            );
+            cache.patch_typed_index_with(&sp_index_key(tenant_id), |index| {
+                if index.len() >= azapptoolkit_graph::client::SP_INDEX_MAX {
+                    return Patch::Invalidate;
+                }
+                removed_by(index, |sp| app_ids.contains(&sp.app_id))
+            });
         }
-        None => cache.invalidate(CacheKind::Lists, &sp_index_key(tenant_id)),
+        None => cache.invalidate(CacheKind::Lists, sp_index_key(tenant_id).as_str()),
     }
     invalidate_app_list_projections(cache, tenant_id);
 }
@@ -485,66 +470,56 @@ pub(crate) fn record_renamed_app(
     // Each entry is searched before it is copied: an entry without the app
     // (the roll-up holds no row for an app with no credential), or with the
     // new values already in it, is kept as it is.
-    cache.patch_typed_index_with::<Vec<ApplicationListRowDto>>(
-        CacheKind::Lists,
-        &apps_pairing_key(tenant_id),
-        |rows| {
-            let Some(at) = rows.iter().position(|r| r.id == object_id) else {
-                return Patch::Keep;
-            };
-            let renamed = display_name.is_some_and(|name| rows[at].display_name != name);
-            let moved = sign_in_audience
-                .is_some_and(|audience| rows[at].sign_in_audience.as_deref() != Some(audience));
-            if !renamed && !moved {
-                return Patch::Keep;
-            }
-            let mut next = rows.clone();
-            if let Some(name) = display_name {
-                next[at].display_name = name.to_string();
-            }
-            if let Some(audience) = sign_in_audience {
-                next[at].sign_in_audience = Some(audience.to_string());
-            }
-            Patch::Replace(next)
-        },
-    );
+    cache.patch_typed_index_with(&apps_pairing_key(tenant_id), |rows| {
+        let Some(at) = rows.iter().position(|r| r.id == object_id) else {
+            return Patch::Keep;
+        };
+        let renamed = display_name.is_some_and(|name| rows[at].display_name != name);
+        let moved = sign_in_audience
+            .is_some_and(|audience| rows[at].sign_in_audience.as_deref() != Some(audience));
+        if !renamed && !moved {
+            return Patch::Keep;
+        }
+        let mut next = rows.clone();
+        if let Some(name) = display_name {
+            next[at].display_name = name.to_string();
+        }
+        if let Some(audience) = sign_in_audience {
+            next[at].sign_in_audience = Some(audience.to_string());
+        }
+        Patch::Replace(next)
+    });
     if let Some(name) = display_name {
-        cache.patch_typed_index_with::<Vec<Application>>(
-            CacheKind::Lists,
-            &app_name_index_key(tenant_id),
-            |rows| match rows.iter().position(|a| a.id == object_id) {
+        cache.patch_typed_index_with(&app_name_index_key(tenant_id), |rows| {
+            match rows.iter().position(|a| a.id == object_id) {
                 Some(at) if rows[at].display_name != name => {
                     let mut next = rows.clone();
                     next[at].display_name = name.to_string();
                     Patch::Replace(next)
                 }
                 _ => Patch::Keep,
-            },
-        );
-        cache.patch_typed_index_with::<Vec<CredentialRowDto>>(
-            CacheKind::Lists,
-            &credential_expirations_key(tenant_id),
-            |rows| {
-                if !rows
-                    .iter()
-                    .any(|r| r.app_object_id == object_id && r.app_display_name != name)
-                {
-                    return Patch::Keep;
-                }
-                let mut next = rows.clone();
-                for row in next.iter_mut().filter(|r| r.app_object_id == object_id) {
-                    row.app_display_name = name.to_string();
-                }
-                Patch::Replace(next)
-            },
-        );
+            }
+        });
+        cache.patch_typed_index_with(&credential_expirations_key(tenant_id), |rows| {
+            if !rows
+                .iter()
+                .any(|r| r.app_object_id == object_id && r.app_display_name != name)
+            {
+                return Patch::Keep;
+            }
+            let mut next = rows.clone();
+            for row in next.iter_mut().filter(|r| r.app_object_id == object_id) {
+                row.app_display_name = name.to_string();
+            }
+            Patch::Replace(next)
+        });
     }
     invalidate_app_list_projections(cache, tenant_id);
 }
 
 /// Reads the cached per-tenant service-principal index, if present.
 ///
-/// Stored on the **typed** path ([`Cache::put_typed_index`]), so a hit is a
+/// Stored on the **typed** path ([`Cache::put_index_if_current`]), so a hit is a
 /// refcount clone rather than a walk of a 10 000-entry JSON tree — this entry is
 /// read by six surfaces (both entity lists, global search, the audit, the
 /// consent audit, DR backup), and re-materializing it on each was pure CPU on a
@@ -556,7 +531,7 @@ pub(crate) fn record_renamed_app(
 /// rather than `cache.get`: a typed entry read untyped reads as a miss,
 /// silently costing a tenant-wide rescan.
 pub(crate) fn sp_index_hit(cache: &Cache, tenant_id: &str) -> Option<Arc<Vec<ServicePrincipal>>> {
-    cache.get_typed::<Vec<ServicePrincipal>>(CacheKind::Lists, &sp_index_key(tenant_id))
+    cache.get_index(&sp_index_key(tenant_id))
 }
 
 /// Unconditional store. Production readers fetch live and must use
@@ -575,22 +550,22 @@ pub(crate) fn sp_index_store(
     tenant_id: &str,
     sps: Vec<ServicePrincipal>,
 ) -> Arc<Vec<ServicePrincipal>> {
-    let watch = cache.generation_for(CacheKind::Lists, &sp_index_key(tenant_id));
+    let watch = cache.watch_index(&sp_index_key(tenant_id));
     sp_index_store_if_current(cache, sps, watch)
 }
 
 /// Stores the index only if THIS KEY was not invalidated since `since`.
-/// Callers that fetched live must capture [`Cache::generation_for`] BEFORE the
+/// Callers that fetched live must capture [`Cache::watch_index`] BEFORE the
 /// fetch: the scan takes seconds under no lock, and re-pinning a pre-mutation
 /// snapshot would serve stale authorization data for the full `Lists` TTL, out
 /// of LRU's reach.
 pub(crate) fn sp_index_store_if_current(
     cache: &Cache,
     sps: Vec<ServicePrincipal>,
-    watch: IndexWatch<'_>,
+    watch: PinWatch<'_, Vec<ServicePrincipal>>,
 ) -> Arc<Vec<ServicePrincipal>> {
     let shared = Arc::new(sps);
-    cache.put_typed_index_if_current(watch, Arc::clone(&shared));
+    cache.put_index_if_current(watch, Arc::clone(&shared));
     shared
 }
 
@@ -612,8 +587,7 @@ pub(crate) async fn sp_index_cached(
     // together, and a bare check-then-fetch had every one of them pay the same
     // multi-second `/servicePrincipals` scan and then race to overwrite the same
     // pinned key.
-    let key = sp_index_key(tenant_id);
-    let gate = state.single_flight(&key);
+    let gate = state.single_flight(sp_index_key(tenant_id).as_str());
     let waiting = std::time::Instant::now();
     let _held = gate.lock().await;
     // Re-check: the fetch we queued behind has already populated the cache.
@@ -633,7 +607,7 @@ pub(crate) async fn sp_index_reread(
     client: &GraphClient,
     tenant_id: &str,
 ) -> Result<Arc<Vec<ServicePrincipal>>, GraphError> {
-    let gate = state.single_flight(&sp_index_key(tenant_id));
+    let gate = state.single_flight(sp_index_key(tenant_id).as_str());
     let _held = gate.lock().await;
     scan_sp_index(state, client, tenant_id).await
 }
@@ -649,7 +623,7 @@ async fn scan_sp_index(
     // invalidates the key, and re-pinning this pre-mutation snapshot would
     // outlive the invalidation it raced. Watched per KEY, so a credential-only
     // mutation elsewhere in this tenant cannot make a valid index refuse.
-    let watch = state.cache.generation_for(CacheKind::Lists, &key);
+    let watch = state.cache.watch_index(&key);
     // `?` here drops `watch`, ending the watch. That is the whole point of the
     // guard: a failed scan used to leave its registration behind forever, and
     // enough of those fill the table until every pinned-index store refuses.
@@ -671,7 +645,7 @@ async fn scan_sp_index(
 /// `cache.get`: a typed entry read untyped reads as a miss, silently costing a
 /// tenant-wide rescan.
 pub(crate) fn app_name_index_hit(cache: &Cache, tenant_id: &str) -> Option<Arc<Vec<Application>>> {
-    cache.get_typed::<Vec<Application>>(CacheKind::Lists, &app_name_index_key(tenant_id))
+    cache.get_index(&app_name_index_key(tenant_id))
 }
 
 /// Caches a freshly-fetched app-registration index and hands back the shared
@@ -686,7 +660,7 @@ pub(crate) fn app_name_index_store(
     tenant_id: &str,
     apps: Vec<Application>,
 ) -> Arc<Vec<Application>> {
-    let watch = cache.generation_for(CacheKind::Lists, &app_name_index_key(tenant_id));
+    let watch = cache.watch_index(&app_name_index_key(tenant_id));
     app_name_index_store_if_current(cache, apps, watch)
 }
 
@@ -695,10 +669,10 @@ pub(crate) fn app_name_index_store(
 pub(crate) fn app_name_index_store_if_current(
     cache: &Cache,
     apps: Vec<Application>,
-    watch: IndexWatch<'_>,
+    watch: PinWatch<'_, Vec<Application>>,
 ) -> Arc<Vec<Application>> {
     let shared = Arc::new(apps);
-    cache.put_typed_index_if_current(watch, Arc::clone(&shared));
+    cache.put_index_if_current(watch, Arc::clone(&shared));
     shared
 }
 
@@ -761,22 +735,21 @@ fn served_after_wait(key: &'static str, waiting: std::time::Instant) {
 ///
 /// Lock order is this gate, then the SP-index gate — never the reverse.
 pub(crate) fn app_scan_gate(state: &AppState, tenant_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-    state.single_flight(&apps_pairing_key(tenant_id))
+    state.single_flight(apps_pairing_key(tenant_id).as_str())
 }
 
 /// The cached App Registrations list rows, if present — a refcount clone of
 /// the typed, pinned entry [`super::scan_app_list`] stores.
 ///
 /// Typed for the same reason as the two indexes: a warm visit used to walk the
-/// whole JSON tree back into rows on every read. Read only through this (or
-/// `get_typed`): an untyped `get` on a typed entry misses, silently costing a
-/// full `/applications` rescan (pinned by
-/// `repo_invariants::cache::pinned_keys_are_read_only_through_get_typed`).
+/// whole JSON tree back into rows on every read. Read only through this: an
+/// untyped `get` on a typed entry misses, silently costing a full
+/// `/applications` rescan.
 pub(crate) fn apps_pairing_hit(
     cache: &Cache,
     tenant_id: &str,
 ) -> Option<Arc<Vec<ApplicationListRowDto>>> {
-    cache.get_typed::<Vec<ApplicationListRowDto>>(CacheKind::Lists, &apps_pairing_key(tenant_id))
+    cache.get_index(&apps_pairing_key(tenant_id))
 }
 
 /// The cached credential-expiry roll-up, if present. Typed + pinned; see
@@ -785,10 +758,7 @@ pub(crate) fn credential_expirations_hit(
     cache: &Cache,
     tenant_id: &str,
 ) -> Option<Arc<Vec<CredentialRowDto>>> {
-    cache.get_typed::<Vec<CredentialRowDto>>(
-        CacheKind::Lists,
-        &credential_expirations_key(tenant_id),
-    )
+    cache.get_index(&credential_expirations_key(tenant_id))
 }
 
 /// The App Registrations list rows, read through [`apps_pairing_key`] and, on a
@@ -945,7 +915,7 @@ mod app_name_index_tests {
         let stored = app_name_index_store(&cache, "t1", vec![app("a")]);
         assert!(
             cache
-                .get::<Vec<Application>>(CacheKind::Lists, &app_name_index_key("t1"))
+                .get::<Vec<Application>>(CacheKind::Lists, app_name_index_key("t1").as_str())
                 .is_none(),
             "read the typed index untyped — use app_name_index_hit instead"
         );
@@ -1045,7 +1015,7 @@ mod sp_index_tests {
         let stored = sp_index_store(&cache, "t1", vec![sp("a")]);
         assert!(
             cache
-                .get::<Vec<ServicePrincipal>>(CacheKind::Lists, &sp_index_key("t1"))
+                .get::<Vec<ServicePrincipal>>(CacheKind::Lists, sp_index_key("t1").as_str())
                 .is_none(),
             "read the typed index untyped — use sp_index_hit instead"
         );
@@ -1214,15 +1184,15 @@ mod detail_cache_tests {
         use crate::commands::audit::audit_cache_key;
         use crate::commands::managed_identity::mi_key;
 
-        let list_keys = |t: &str| {
+        let list_keys = |t: &str| -> Vec<String> {
             vec![
-                apps_pairing_key(t),
-                enterprise_key(t),
-                sp_index_key(t),
-                app_name_index_key(t),
-                search_corpus_key(t),
-                mi_key(t),
-                credential_expirations_key(t),
+                apps_pairing_key(t).into(),
+                enterprise_key(t).into(),
+                sp_index_key(t).into(),
+                app_name_index_key(t).into(),
+                search_corpus_key(t).into(),
+                mi_key(t).into(),
+                credential_expirations_key(t).into(),
                 app_role_resources_key(t),
                 app_detail_key(t, "obj"),
                 mail_scopes_key(t, "declared|obj"),
@@ -1368,7 +1338,11 @@ mod detail_cache_tests {
         use crate::commands::audit::audit_cache_key;
 
         let cache = Cache::new();
-        cache.put(CacheKind::Lists, sp_index_key("t1"), &"sp".to_string());
+        cache.put(
+            CacheKind::Lists,
+            sp_index_key("t1").into(),
+            &"sp".to_string(),
+        );
         cache.put(
             CacheKind::Lists,
             app_role_resources_key("t1"),
@@ -1376,13 +1350,17 @@ mod detail_cache_tests {
         );
         cache.put(
             CacheKind::Lists,
-            app_name_index_key("t1"),
+            app_name_index_key("t1").into(),
             &"names".to_string(),
         );
-        cache.put(CacheKind::Lists, enterprise_key("t1"), &"ent".to_string());
         cache.put(
             CacheKind::Lists,
-            apps_pairing_key("t1"),
+            enterprise_key("t1").into(),
+            &"ent".to_string(),
+        );
+        cache.put(
+            CacheKind::Lists,
+            apps_pairing_key("t1").into(),
             &"apps".to_string(),
         );
         cache.put(
@@ -1393,14 +1371,21 @@ mod detail_cache_tests {
         put_detail(&cache, "t1", "mutated");
         put_detail(&cache, "t1", "other");
         put_mail_scopes(&cache, "t1", "held|mutated|Mail.Read");
-        cache.put(CacheKind::Lists, sp_index_key("t2"), &"sp2".to_string());
+        cache.put(
+            CacheKind::Lists,
+            sp_index_key("t2").into(),
+            &"sp2".to_string(),
+        );
 
         invalidate_app_credentials(&cache, "t1", "mutated");
 
         let kept = |k: &str| cache.get::<String>(CacheKind::Lists, k).is_some();
-        assert!(kept(&sp_index_key("t1")), "sp_index kept (no SP change)");
-        assert!(kept(&app_name_index_key("t1")), "name index kept");
-        assert!(kept(&enterprise_key("t1")), "enterprise list kept");
+        assert!(
+            kept(sp_index_key("t1").as_str()),
+            "sp_index kept (no SP change)"
+        );
+        assert!(kept(app_name_index_key("t1").as_str()), "name index kept");
+        assert!(kept(enterprise_key("t1").as_str()), "enterprise list kept");
         assert!(
             kept(&app_role_resources_key("t1")),
             "app-role resource directory kept (a credential can't change which SPs expose roles)"
@@ -1410,9 +1395,12 @@ mod detail_cache_tests {
             has_mail_scopes(&cache, "t1", "held|mutated|Mail.Read"),
             "mailbox-scope verdicts kept"
         );
-        assert!(kept(&sp_index_key("t2")), "other tenant kept");
+        assert!(kept(sp_index_key("t2").as_str()), "other tenant kept");
 
-        assert!(!kept(&apps_pairing_key("t1")), "apps list row dropped");
+        assert!(
+            !kept(apps_pairing_key("t1").as_str()),
+            "apps list row dropped"
+        );
         assert!(
             !has_detail(&cache, "t1", "mutated"),
             "mutated detail dropped"
@@ -1465,9 +1453,9 @@ mod patch_tier_tests {
     /// Everything `invalidate_app_lists` drops besides the scanned four.
     fn projection_keys(t: &str) -> Vec<String> {
         vec![
-            enterprise_key(t),
-            search_corpus_key(t),
-            mi_key(t),
+            enterprise_key(t).into(),
+            search_corpus_key(t).into(),
+            mi_key(t).into(),
             app_role_resources_key(t),
             app_detail_key(t, "obj"),
             mail_scopes_key(t, "declared|obj"),
@@ -1487,14 +1475,10 @@ mod patch_tier_tests {
         let creds = crate::commands::credentials::credential_rows(&apps_in_list, now);
         let sps: Vec<ServicePrincipal> =
             apps_in_list.iter().map(|a| sp("sp-1", &a.app_id)).collect();
-        cache.put_typed_index(CacheKind::Lists, apps_pairing_key(T), Arc::new(rows));
-        cache.put_typed_index(CacheKind::Lists, app_name_index_key(T), Arc::new(names));
-        cache.put_typed_index(
-            CacheKind::Lists,
-            credential_expirations_key(T),
-            Arc::new(creds),
-        );
-        cache.put_typed_index(CacheKind::Lists, sp_index_key(T), Arc::new(sps));
+        cache.put_static_index(&apps_pairing_key(T), Arc::new(rows));
+        cache.put_static_index(&app_name_index_key(T), Arc::new(names));
+        cache.put_static_index(&credential_expirations_key(T), Arc::new(creds));
+        cache.put_static_index(&sp_index_key(T), Arc::new(sps));
         for key in projection_keys(T) {
             cache.put(CacheKind::Lists, key.clone(), &key);
         }

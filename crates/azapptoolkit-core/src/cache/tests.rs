@@ -203,6 +203,11 @@ use std::thread::sleep;
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct Sample(String);
 
+/// A pinned-index key in the `Lists` bucket.
+fn index_key<T>(key: &str) -> IndexKey<T> {
+    IndexKey::new(CacheKind::Lists, key.into())
+}
+
 /// Live entry count for a bucket — the tests live inside the module, so
 /// they can look straight at what eviction actually did.
 fn entry_count(cache: &Cache, kind: CacheKind) -> usize {
@@ -218,11 +223,11 @@ fn an_index_stored_after_an_invalidation_it_raced_is_dropped() {
     let cache = Cache::new();
     let key = "t1|sp_index".to_string();
 
-    let watch = cache.generation_for(CacheKind::Lists, &key);
+    let watch = cache.watch_index(&index_key(&key));
     // ... the live fetch happens here, and a mutation lands during it.
     cache.invalidate_prefix(CacheKind::Lists, "t1|");
 
-    let stored = cache.put_typed_index_if_current(watch, Arc::new(vec![1u8]));
+    let stored = cache.put_index_if_current(watch, Arc::new(vec![1u8]));
     assert!(!stored, "a snapshot that lost the race must not be stored");
     assert!(
         cache.get_typed::<Vec<u8>>(CacheKind::Lists, &key).is_none(),
@@ -230,8 +235,8 @@ fn an_index_stored_after_an_invalidation_it_raced_is_dropped() {
     );
 
     // The uncontended path still stores.
-    let watch = cache.generation_for(CacheKind::Lists, &key);
-    assert!(cache.put_typed_index_if_current(watch, Arc::new(vec![2u8])));
+    let watch = cache.watch_index(&index_key(&key));
+    assert!(cache.put_index_if_current(watch, Arc::new(vec![2u8])));
     assert_eq!(
         cache
             .get_typed::<Vec<u8>>(CacheKind::Lists, &key)
@@ -252,7 +257,7 @@ fn a_sibling_key_invalidation_does_not_block_an_untouched_index() {
     let cache = Cache::new();
     let index = "t1|sp_index".to_string();
 
-    let watch = cache.generation_for(CacheKind::Lists, &index);
+    let watch = cache.watch_index(&index_key(&index));
     // A credential-only mutation lands mid-scan: it drops the pairing list,
     // one app's detail and the expiry roll-up — and keeps the indexes.
     cache.invalidate(CacheKind::Lists, "t1|apps_pairing");
@@ -262,7 +267,7 @@ fn a_sibling_key_invalidation_does_not_block_an_untouched_index() {
     cache.invalidate_tenant("t2");
 
     assert!(
-        cache.put_typed_index_if_current(watch, Arc::new(vec![7u8])),
+        cache.put_index_if_current(watch, Arc::new(vec![7u8])),
         "no invalidation touched this key, so the scan's result must be stored"
     );
     assert_eq!(
@@ -283,11 +288,11 @@ fn a_full_clear_mid_scan_refuses_the_stale_index_store() {
     let cache = Cache::new();
     let key = "t1|sp_index".to_string();
 
-    let watch = cache.generation_for(CacheKind::Lists, &key);
+    let watch = cache.watch_index(&index_key(&key));
     cache.clear();
 
     assert!(
-        !cache.put_typed_index_if_current(watch, Arc::new(vec![1u8])),
+        !cache.put_index_if_current(watch, Arc::new(vec![1u8])),
         "a scan that straddled a full clear must not re-pin its snapshot"
     );
     assert!(
@@ -309,11 +314,11 @@ fn clearing_the_watched_kind_mid_scan_refuses_the_store() {
     let cache = Cache::new();
     let key = "t1|sp_index".to_string();
 
-    let watch = cache.generation_for(CacheKind::Lists, &key);
+    let watch = cache.watch_index(&index_key(&key));
     cache.clear_kind(CacheKind::Lists);
 
     assert!(
-        !cache.put_typed_index_if_current(watch, Arc::new(vec![1u8])),
+        !cache.put_index_if_current(watch, Arc::new(vec![1u8])),
         "clearing the Lists kind mid-scan must refuse the Lists index store"
     );
     assert!(cache.get_typed::<Vec<u8>>(CacheKind::Lists, &key).is_none());
@@ -326,11 +331,11 @@ fn clearing_another_kind_does_not_block_an_index_store() {
     let cache = Cache::new();
     let key = "t1|sp_index".to_string();
 
-    let watch = cache.generation_for(CacheKind::Lists, &key);
+    let watch = cache.watch_index(&index_key(&key));
     cache.clear_kind(CacheKind::Audit);
 
     assert!(
-        cache.put_typed_index_if_current(watch, Arc::new(vec![3u8])),
+        cache.put_index_if_current(watch, Arc::new(vec![3u8])),
         "clearing the Audit kind touched nothing this scan watches"
     );
     assert_eq!(
@@ -375,9 +380,9 @@ fn a_store_consumes_its_watch_and_leaves_the_table_empty() {
     let cache = Cache::new();
     let key = "t1|sp_index".to_string();
 
-    let watch = cache.generation_for(CacheKind::Lists, &key);
+    let watch = cache.watch_index(&index_key(&key));
     assert_eq!(cache.watch_count(), 1, "the fetch is watching its key");
-    assert!(cache.put_typed_index_if_current(watch, Arc::new(vec![1u8])));
+    assert!(cache.put_index_if_current(watch, Arc::new(vec![1u8])));
     assert_eq!(
         cache.watch_count(),
         0,
@@ -385,8 +390,8 @@ fn a_store_consumes_its_watch_and_leaves_the_table_empty() {
     );
 
     // A second store needs a fresh watch, which proves the window since.
-    let watch = cache.generation_for(CacheKind::Lists, &key);
-    assert!(cache.put_typed_index_if_current(watch, Arc::new(vec![2u8])));
+    let watch = cache.watch_index(&index_key(&key));
+    assert!(cache.put_index_if_current(watch, Arc::new(vec![2u8])));
     assert_eq!(
         cache
             .get_typed::<Vec<u8>>(CacheKind::Lists, &key)
@@ -422,9 +427,9 @@ fn a_fetch_that_never_reaches_its_store_releases_its_watch() {
 
     // And the table still works afterwards — the pre-guard failure mode was
     // that it did not.
-    let watch = cache.generation_for(CacheKind::Lists, "t1|sp_index");
+    let watch = cache.watch_index(&index_key("t1|sp_index"));
     assert!(
-        cache.put_typed_index_if_current(watch, Arc::new(vec![1u8])),
+        cache.put_index_if_current(watch, Arc::new(vec![1u8])),
         "an exhausted watch table would have refused this store forever"
     );
 }
@@ -538,8 +543,8 @@ fn an_unraced_store_still_lands_and_stays_pinned() {
     let cache = Cache::new();
     let key = "t1|sp_index".to_string();
 
-    let watch = cache.generation_for(CacheKind::Lists, &key);
-    assert!(cache.put_typed_index_if_current(watch, Arc::new(vec![7u8])));
+    let watch = cache.watch_index(&index_key(&key));
+    assert!(cache.put_index_if_current(watch, Arc::new(vec![7u8])));
     assert_eq!(
         cache
             .get_typed::<Vec<u8>>(CacheKind::Lists, &key)
@@ -559,7 +564,7 @@ fn two_fetchers_of_one_key_each_hold_a_reference() {
     let key = "t1|sp_index".to_string();
 
     let first = cache.generation_for(CacheKind::Lists, &key);
-    let second = cache.generation_for(CacheKind::Lists, &key);
+    let second = cache.watch_index(&index_key(&key));
     assert_eq!(cache.watch_count(), 1, "one key, one watch");
 
     drop(first);
@@ -569,7 +574,7 @@ fn two_fetchers_of_one_key_each_hold_a_reference() {
         "the second fetcher is still relying on this watch"
     );
     assert!(
-        cache.put_typed_index_if_current(second, Arc::new(vec![1u8])),
+        cache.put_index_if_current(second, Arc::new(vec![1u8])),
         "nothing invalidated the key, so the surviving fetcher must store"
     );
     assert_eq!(cache.watch_count(), 0);
@@ -580,12 +585,12 @@ fn both_racing_fetchers_refuse_when_their_shared_key_is_invalidated() {
     let cache = Cache::new();
     let key = "t1|sp_index".to_string();
 
-    let first = cache.generation_for(CacheKind::Lists, &key);
-    let second = cache.generation_for(CacheKind::Lists, &key);
+    let first = cache.watch_index(&index_key(&key));
+    let second = cache.watch_index(&index_key(&key));
     cache.invalidate(CacheKind::Lists, &key);
 
-    assert!(!cache.put_typed_index_if_current(first, Arc::new(vec![1u8])));
-    assert!(!cache.put_typed_index_if_current(second, Arc::new(vec![2u8])));
+    assert!(!cache.put_index_if_current(first, Arc::new(vec![1u8])));
+    assert!(!cache.put_index_if_current(second, Arc::new(vec![2u8])));
     assert!(cache.get_typed::<Vec<u8>>(CacheKind::Lists, &key).is_none());
     assert_eq!(cache.watch_count(), 0);
 }
@@ -602,9 +607,9 @@ fn a_full_watch_table_refuses_rather_than_storing_unproven() {
         .collect();
     assert_eq!(cache.watch_count(), Cache::MAX_WATCHES);
 
-    let overflow = cache.generation_for(CacheKind::Lists, "t1|one-too-many");
+    let overflow = cache.watch_index(&index_key("t1|one-too-many"));
     assert!(
-        !cache.put_typed_index_if_current(overflow, Arc::new(vec![1u8])),
+        !cache.put_index_if_current(overflow, Arc::new(vec![1u8])),
         "an unregistered watch cannot authorize a store"
     );
     assert!(
@@ -723,11 +728,8 @@ fn a_guarded_store_the_cache_declined_reports_false() {
             ),
         ),
         (
-            "put_typed_index_if_current",
-            cache.put_typed_index_if_current(
-                cache.generation_for(CacheKind::Lists, "t1|d"),
-                Arc::new(1u8),
-            ),
+            "put_index_if_current",
+            cache.put_index_if_current(cache.watch_index(&index_key("t1|d")), Arc::new(1u8)),
         ),
     ] {
         assert!(!stored, "{label}: a declined store must report false");
@@ -778,7 +780,7 @@ fn an_expired_entry_is_swept_even_if_nothing_reads_it() {
         Some(Duration::from_millis(10)),
         Some(100),
     );
-    cache.put_typed_index(CacheKind::Lists, "t1|idx".into(), Arc::new(vec![1u8]));
+    cache.put_static_index(&index_key("t1|idx"), Arc::new(vec![1u8]));
     cache.put(CacheKind::Lists, "t1|other".into(), &Sample("x".into()));
     assert_eq!(entry_count(&cache, CacheKind::Lists), 2);
 
@@ -891,7 +893,7 @@ fn get_typed_misses_on_type_mismatch_and_on_untyped_entries() {
 #[test]
 fn an_untyped_get_against_a_typed_index_misses_without_evicting_it() {
     let cache = Cache::new();
-    cache.put_typed_index(CacheKind::Lists, "t1|sp_index".into(), Arc::new(vec![7u32]));
+    cache.put_static_index(&index_key("t1|sp_index"), Arc::new(vec![7u32]));
 
     // The wrong door: misses, as documented.
     assert!(
@@ -1146,7 +1148,7 @@ fn a_read_through_the_wrong_accessor_never_evicts_the_entry() {
     );
 
     // Typed + pinned, read as a different `T`.
-    cache.put_typed_index(CacheKind::Lists, "t1|corpus".into(), Arc::new(vec![1u32]));
+    cache.put_static_index(&index_key("t1|corpus"), Arc::new(vec![1u32]));
     assert!(
         cache
             .get_typed::<Vec<String>>(CacheKind::Lists, "t1|corpus")
@@ -1172,7 +1174,7 @@ fn pinned_entries_are_still_swept_by_tenant_invalidation() {
         &Sample("a".into()),
         true,
     );
-    cache.put_typed_index(CacheKind::Lists, "t1|corpus".into(), Arc::new(vec![1u32]));
+    cache.put_static_index(&index_key("t1|corpus"), Arc::new(vec![1u32]));
     cache.invalidate_tenant("t1");
     assert!(
         cache
@@ -1519,17 +1521,15 @@ fn typed_entry(cache: &Cache, key: &str) -> Option<(Vec<u8>, Instant, bool)> {
 fn a_patch_rewrites_a_pinned_index_and_keeps_its_insert_time() {
     let cache = Cache::new();
     let key = "t1|apps_pairing";
-    cache.put_typed_index(CacheKind::Lists, key.into(), Arc::new(vec![1u8, 2]));
+    cache.put_static_index(&index_key(key), Arc::new(vec![1u8, 2]));
     let (_, inserted, _) = typed_entry(&cache, key).unwrap();
     sleep(Duration::from_millis(5));
 
-    assert!(
-        cache.patch_typed_index::<Vec<u8>>(CacheKind::Lists, key, |v| {
-            let mut next = v.clone();
-            next.push(3);
-            Some(next)
-        })
-    );
+    assert!(cache.patch_typed_index::<Vec<u8>>(&index_key(key), |v| {
+        let mut next = v.clone();
+        next.push(3);
+        Some(next)
+    }));
 
     let (value, after, pinned) = typed_entry(&cache, key).unwrap();
     assert_eq!(value, vec![1, 2, 3]);
@@ -1548,19 +1548,17 @@ fn a_patch_rewrites_a_pinned_index_and_keeps_its_insert_time() {
 fn a_scan_that_started_before_a_patch_refuses_its_store() {
     let cache = Cache::new();
     let key = "t1|apps_pairing";
-    cache.put_typed_index(CacheKind::Lists, key.into(), Arc::new(vec![1u8]));
-    let watch = cache.generation_for(CacheKind::Lists, key);
+    cache.put_static_index(&index_key(key), Arc::new(vec![1u8]));
+    let watch = cache.watch_index(&index_key(key));
+
+    assert!(cache.patch_typed_index::<Vec<u8>>(&index_key(key), |v| {
+        let mut next = v.clone();
+        next.push(2);
+        Some(next)
+    }));
 
     assert!(
-        cache.patch_typed_index::<Vec<u8>>(CacheKind::Lists, key, |v| {
-            let mut next = v.clone();
-            next.push(2);
-            Some(next)
-        })
-    );
-
-    assert!(
-        !cache.put_typed_index_if_current(watch, Arc::new(vec![1u8])),
+        !cache.put_index_if_current(watch, Arc::new(vec![1u8])),
         "the pre-write snapshot must refuse"
     );
     assert_eq!(typed_entry(&cache, key).unwrap().0, vec![1, 2]);
@@ -1573,11 +1571,11 @@ fn a_scan_that_started_before_a_patch_refuses_its_store() {
 fn a_patch_of_a_cold_key_still_refuses_an_older_scan() {
     let cache = Cache::new();
     let key = "t1|apps_pairing";
-    let watch = cache.generation_for(CacheKind::Lists, key);
+    let watch = cache.watch_index(&index_key(key));
 
-    assert!(!cache.patch_typed_index::<Vec<u8>>(CacheKind::Lists, key, |v| Some(v.clone())));
+    assert!(!cache.patch_typed_index::<Vec<u8>>(&index_key(key), |v| Some(v.clone())));
 
-    assert!(!cache.put_typed_index_if_current(watch, Arc::new(vec![1u8])));
+    assert!(!cache.put_index_if_current(watch, Arc::new(vec![1u8])));
     assert!(typed_entry(&cache, key).is_none());
 }
 
@@ -1589,17 +1587,13 @@ fn a_patch_that_cannot_apply_drops_the_entry() {
     let cache = Cache::new();
 
     let declined = "t1|declined";
-    cache.put_typed_index(CacheKind::Lists, declined.into(), Arc::new(vec![1u8]));
-    assert!(!cache.patch_typed_index::<Vec<u8>>(CacheKind::Lists, declined, |_| None));
+    cache.put_static_index(&index_key(declined), Arc::new(vec![1u8]));
+    assert!(!cache.patch_typed_index::<Vec<u8>>(&index_key(declined), |_| None));
     assert!(typed_entry(&cache, declined).is_none());
 
     let other_type = "t1|other_type";
-    cache.put_typed_index(
-        CacheKind::Lists,
-        other_type.into(),
-        Arc::new(String::from("x")),
-    );
-    assert!(!cache.patch_typed_index::<Vec<u8>>(CacheKind::Lists, other_type, |v| Some(v.clone())));
+    cache.put_static_index(&index_key(other_type), Arc::new(String::from("x")));
+    assert!(!cache.patch_typed_index::<Vec<u8>>(&index_key(other_type), |v| Some(v.clone())));
     assert!(
         cache
             .get_typed::<String>(CacheKind::Lists, other_type)
@@ -1615,9 +1609,9 @@ fn a_patch_that_cannot_apply_drops_the_entry() {
         None,
     );
     let expired = "t1|expired";
-    cache.put_typed_index(CacheKind::Lists, expired.into(), Arc::new(vec![1u8]));
+    cache.put_static_index(&index_key(expired), Arc::new(vec![1u8]));
     sleep(Duration::from_millis(20));
-    assert!(!cache.patch_typed_index::<Vec<u8>>(CacheKind::Lists, expired, |v| Some(v.clone())));
+    assert!(!cache.patch_typed_index::<Vec<u8>>(&index_key(expired), |v| Some(v.clone())));
     assert_eq!(entry_count(&cache, CacheKind::Lists), 0);
 }
 
@@ -1628,20 +1622,18 @@ fn a_patch_that_cannot_apply_drops_the_entry() {
 fn a_patch_that_loses_a_race_reapplies_to_the_replacement() {
     let cache = Cache::new();
     let key = "t1|apps_pairing";
-    cache.put_typed_index(CacheKind::Lists, key.into(), Arc::new(vec![1u8]));
+    cache.put_static_index(&index_key(key), Arc::new(vec![1u8]));
     let calls = std::sync::atomic::AtomicUsize::new(0);
 
-    assert!(
-        cache.patch_typed_index::<Vec<u8>>(CacheKind::Lists, key, |v| {
-            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                // A racing writer lands between the read and the swap.
-                cache.put_typed_index(CacheKind::Lists, key.into(), Arc::new(vec![7u8]));
-            }
-            let mut next = v.clone();
-            next.push(2);
-            Some(next)
-        })
-    );
+    assert!(cache.patch_typed_index::<Vec<u8>>(&index_key(key), |v| {
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            // A racing writer lands between the read and the swap.
+            cache.put_static_index(&index_key(key), Arc::new(vec![7u8]));
+        }
+        let mut next = v.clone();
+        next.push(2);
+        Some(next)
+    }));
 
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(typed_entry(&cache, key).unwrap().0, vec![7, 2]);
@@ -1653,14 +1645,12 @@ fn a_patch_that_loses_a_race_reapplies_to_the_replacement() {
 fn a_patch_that_keeps_losing_drops_the_entry() {
     let cache = Cache::new();
     let key = "t1|apps_pairing";
-    cache.put_typed_index(CacheKind::Lists, key.into(), Arc::new(vec![1u8]));
+    cache.put_static_index(&index_key(key), Arc::new(vec![1u8]));
 
-    assert!(
-        !cache.patch_typed_index::<Vec<u8>>(CacheKind::Lists, key, |v| {
-            cache.put_typed_index(CacheKind::Lists, key.into(), Arc::new(vec![7u8]));
-            Some(v.clone())
-        })
-    );
+    assert!(!cache.patch_typed_index::<Vec<u8>>(&index_key(key), |v| {
+        cache.put_static_index(&index_key(key), Arc::new(vec![7u8]));
+        Some(v.clone())
+    }));
 
     assert!(typed_entry(&cache, key).is_none());
 }
@@ -1695,11 +1685,11 @@ fn a_kept_patch_copies_nothing_and_still_refuses_an_older_scan() {
     let cache = Cache::new();
     let key = "t1|apps_pairing";
     let original = Arc::new(vec![1u8, 2]);
-    cache.put_typed_index(CacheKind::Lists, key.into(), Arc::clone(&original));
+    cache.put_static_index(&index_key(key), Arc::clone(&original));
     let (_, inserted, _) = typed_entry(&cache, key).unwrap();
-    let watch = cache.generation_for(CacheKind::Lists, key);
+    let watch = cache.watch_index(&index_key(key));
 
-    assert!(cache.patch_typed_index_with::<Vec<u8>>(CacheKind::Lists, key, |_| Patch::Keep));
+    assert!(cache.patch_typed_index_with::<Vec<u8>>(&index_key(key), |_| Patch::Keep));
 
     let kept = cache
         .get_typed::<Vec<u8>>(CacheKind::Lists, key)
@@ -1712,7 +1702,7 @@ fn a_kept_patch_copies_nothing_and_still_refuses_an_older_scan() {
     assert_eq!(after, inserted, "keeping must not restart the TTL");
     assert!(pinned, "keeping must not unpin the index");
     assert!(
-        !cache.put_typed_index_if_current(watch, Arc::new(vec![9u8])),
+        !cache.put_index_if_current(watch, Arc::new(vec![9u8])),
         "a scan that started before the write must still refuse its store"
     );
     let still = cache.get_typed::<Vec<u8>>(CacheKind::Lists, key).unwrap();
@@ -1726,14 +1716,14 @@ fn a_kept_patch_copies_nothing_and_still_refuses_an_older_scan() {
 fn a_kept_patch_that_lost_a_race_reapplies_to_the_replacement() {
     let cache = Cache::new();
     let key = "t1|apps_pairing";
-    cache.put_typed_index(CacheKind::Lists, key.into(), Arc::new(vec![1u8]));
+    cache.put_static_index(&index_key(key), Arc::new(vec![1u8]));
     let calls = std::sync::atomic::AtomicUsize::new(0);
 
     assert!(
-        cache.patch_typed_index_with::<Vec<u8>>(CacheKind::Lists, key, |v| {
+        cache.patch_typed_index_with::<Vec<u8>>(&index_key(key), |v| {
             if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                 // A racing writer lands a row this write removes.
-                cache.put_typed_index(CacheKind::Lists, key.into(), Arc::new(vec![7u8, 2]));
+                cache.put_static_index(&index_key(key), Arc::new(vec![7u8, 2]));
             }
             if v.contains(&2) {
                 Patch::Replace(v.iter().copied().filter(|&b| b != 2).collect())
@@ -1758,9 +1748,8 @@ fn pinned_entries_do_not_count_against_the_cap() {
     cache.configure(None, None, None, None, None, Some(10));
     for tenant in ["t1", "t2"] {
         for i in 0..8 {
-            cache.put_typed_index(
-                CacheKind::Lists,
-                format!("{tenant}|index{i}"),
+            cache.put_static_index(
+                &index_key(&format!("{tenant}|index{i}")),
                 Arc::new(vec![1u8]),
             );
         }
@@ -1827,7 +1816,7 @@ fn the_pinned_count_stays_in_step_with_the_entries() {
         Some(4),
     );
     for i in 0..6 {
-        cache.put_typed_index(CacheKind::Lists, format!("t1|idx{i}"), Arc::new(i));
+        cache.put_static_index(&index_key(&format!("t1|idx{i}")), Arc::new(i));
         cache.put(CacheKind::Lists, format!("t1|k{i}"), &Sample(i.to_string()));
     }
     assert_in_step(&cache, "puts and LRU eviction");
@@ -1837,19 +1826,19 @@ fn the_pinned_count_stays_in_step_with_the_entries() {
         "t1|idx0".into(),
         &Sample("now unpinned".into()),
     );
-    cache.put_typed_index(CacheKind::Lists, "t1|k5".into(), Arc::new(5));
+    cache.put_static_index(&index_key("t1|k5"), Arc::new(5));
     assert_in_step(&cache, "replacing an entry with the other kind");
     cache.invalidate(CacheKind::Lists, "t1|idx1");
     assert_in_step(&cache, "invalidate");
-    assert!(!cache.patch_typed_index::<i32>(CacheKind::Lists, "t1|idx2", |_| None));
+    assert!(!cache.patch_typed_index::<i32>(&index_key("t1|idx2"), |_| None));
     assert_in_step(&cache, "a patch that drops its entry");
     cache.invalidate_prefix(CacheKind::Lists, "t1|idx3");
     assert_in_step(&cache, "invalidate_prefix");
-    cache.put_typed_index(CacheKind::Lists, "t2|idx".into(), Arc::new(0));
+    cache.put_static_index(&index_key("t2|idx"), Arc::new(0));
     cache.invalidate_tenant("t2");
     assert_in_step(&cache, "invalidate_tenant");
     sleep(Duration::from_millis(40));
-    cache.put_typed_index(CacheKind::Lists, "t1|fresh".into(), Arc::new(9));
+    cache.put_static_index(&index_key("t1|fresh"), Arc::new(9));
     assert_in_step(&cache, "the expiry sweep");
     assert!(
         cache

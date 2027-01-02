@@ -295,22 +295,11 @@ check on every PR that changes more than docs. Its "Needs you" line says so
 behind it, and no other §1 or §2 branch is started until it is gone.
 
 **Waiting on upstream.** A row whose advisories are no longer reported is
-deleted by the run that notices, in the PR that made it so or its own.
+deleted by the run that notices, in the PR that made it so or its own. No row:
+nothing is waiting.
 
 | Advisories | Crates | Waits on | Checkpoint | At the checkpoint |
 |---|---|---|---|---|
-| RUSTSEC-2026-0370, -0371, -0372 | `zvariant`, `zbus_names`, `zvariant_derive` | `zbus-secret-service-keyring-store` on zbus 6 (open-source-cooperative/zbus-secret-service-keyring-store#46) | 2027-01-29 | revisit: switch the Linux store to `dbus-secret-service-keyring-store` |
-
-**A new `zbus-secret-service-keyring-store` is never taken by a run.**
-`.github/dependabot.yml` ignores the crate, so this command is what notices one:
-
-```
-curl -fsS -A azapptoolkit-maint https://crates.io/api/v1/crates/zbus-secret-service-keyring-store | jq -r .crate.max_stable_version
-```
-
-Newer than the version in `Cargo.lock`: add to "Needs you" "run Task 4 of
-`docs/superpowers/plans/2026-12-15-unmaintained-crates.md` before taking
-`<version>`". That line replaces the zbus row's checkpoint text.
 
 ## 2. Refresh — once a week, from Monday
 
@@ -386,7 +375,6 @@ the condition that stopped it:
 - `rsa` or `ring` in either graph: `cargo tree --target all -i <name>` must find
   nothing in both trees ("did not match" and "nothing to print" both mean
   nothing), and the `deny.toml` bans are never relaxed;
-- any new version of `zbus-secret-service-keyring-store` (§1);
 - **a new or changed build script, or a crate the lock did not hold before,**
   unless the read below comes back clean.
 
