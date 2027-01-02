@@ -10,7 +10,7 @@ use leptos::prelude::*;
 
 use crate::bindings::consent::{self, OAuth2GrantDto, TenantConsentPostureDto};
 use crate::components::audit_dashboard::AuditDashboard;
-use crate::components::ui::{Badge, BadgeTone, Button, ButtonAppearance, Callout, CopyableId};
+use crate::components::ui::{Badge, BadgeTone, Callout, CopyableId, RowOpenButton};
 use crate::state::use_session;
 use crate::util::{contains_ignore_case, count_noun};
 
@@ -144,15 +144,12 @@ fn grant_row(session: crate::state::Session, r: OAuth2GrantDto) -> impl IntoView
                 <div class="scope-chips">{scope_chips}</div>
             </td>
             <td class="cell-mid">
-                <Button
-                    appearance=Signal::derive(|| ButtonAppearance::Subtle)
+                <RowOpenButton
                     on_click=Box::new(move |_| {
                         // Land on Permissions, where this consent can be revoked.
                         session.open_enterprise_on_tab(sp_id.clone(), "permissions");
                     })
-                >
-                    "Open"
-                </Button>
+                />
             </td>
         </tr>
     }

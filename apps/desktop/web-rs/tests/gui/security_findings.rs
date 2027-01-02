@@ -1411,7 +1411,7 @@ async fn applying_one_fix_leaves_the_other_sections_fix_standing() {
         ts::query(".confirm-dialog__subject")
             .and_then(|el| el.text_content())
             .as_deref(),
-        Some("Legacy Policy App · old-secret (expired 2024-01-01)")
+        Some("Legacy Policy App: old-secret (expired 2024-01-01)")
     );
     ts::click_button_labelled("Remove");
     ts::wait_for(|| ts::call_count("remediate_remove_expired_credentials") == 1).await;

@@ -206,8 +206,8 @@ pub fn AuditAppsPane() -> impl IntoView {
     });
 
     // Roving-tabindex keyboard navigation for the results table — Arrow/Home/End
-    // move between rows and Enter activates the row's first button (its "Open"
-    // deep-link), matching the lens tables (which get it via AuditDashboard).
+    // move between rows and Enter presses the row's `RowOpenButton`,
+    // matching the lens tables (which get it via AuditDashboard).
     let tbody_ref: NodeRef<leptos::html::Tbody> = NodeRef::new();
     let on_grid_key = use_grid_keynav(tbody_ref, move || {
         // Reseed on the rendered row set: filter changes AND window growth

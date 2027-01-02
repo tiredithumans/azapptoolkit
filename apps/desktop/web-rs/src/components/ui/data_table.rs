@@ -3,9 +3,9 @@ use leptos::prelude::*;
 use crate::hooks::use_grid_keynav::use_grid_keynav;
 
 /// A `data-table` with built-in keyboard navigation (the WAI-ARIA roving-tabindex
-/// grid pattern: Arrow Up/Down + Home/End move between rows, Enter activates a
-/// row's first button) and an empty state — so tables get accessible keyboard
-/// nav for free instead of hand-rolling `<table class="data-table">` + wiring
+/// grid pattern: Arrow Up/Down + Home/End move between rows, Enter presses a
+/// row's `RowOpenButton`, or else its first button) and an empty state — so tables
+/// get accessible keyboard nav for free instead of hand-rolling `<table class="data-table">` + wiring
 /// `use_grid_keynav` each time.
 ///
 /// The caller supplies the column `headers` (use `""` for an action column: it
