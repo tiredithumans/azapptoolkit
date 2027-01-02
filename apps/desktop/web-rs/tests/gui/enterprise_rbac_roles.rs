@@ -82,3 +82,45 @@ async fn an_unreadable_exchange_keeps_the_enterprise_grants() {
     ts::wait_for(|| !ts::body_contains("Exchange RBAC roles unavailable")).await;
     assert!(!ts::body_contains(HEADING));
 }
+
+/// Revoking a held grant names it, deletes that assignment, and re-reads the
+/// held list once. The managed-identity twin is in `managed_identity_scoping.rs`.
+#[wasm_bindgen_test]
+async fn revoking_an_enterprise_apps_grant_confirms_it_and_rereads_the_list() {
+    ts::reset();
+    ts::mock_ok(
+        "list_exchange_role_assignments",
+        &Vec::<ExchangeRoleAssignmentDto>::new(),
+    );
+    let grant = fixtures::held_grant("User.Read.All");
+    let m = mount(vec![grant.clone()]);
+    let revoke = "[aria-label='Revoke permission User.Read.All on Microsoft Graph']";
+    ts::wait_for(|| ts::query(revoke).is_some()).await;
+    ts::mock_ok("revoke_app_role_assignment", &());
+
+    ts::click(revoke);
+    ts::wait_for(|| ts::body_contains("Revokes this app's held app-role assignment")).await;
+    assert_eq!(ts::text(".confirm-dialog__subject"), "User.Read.All");
+    assert_eq!(ts::call_count("revoke_app_role_assignment"), 0);
+
+    ts::mock_ok("list_held_app_role_grants", &Vec::<AppRoleGrantDto>::new());
+    ts::click_button_labelled_in(".modal", "Revoke");
+    ts::wait_for(|| ts::body_contains("This identity holds no application permissions.")).await;
+
+    let call = ts::last_call("revoke_app_role_assignment").unwrap();
+    assert_eq!(
+        call.arg_str("servicePrincipalId").as_deref(),
+        Some("sp-demo")
+    );
+    assert_eq!(
+        call.arg_str("assignmentId").as_deref(),
+        Some(grant.assignment_id.as_str())
+    );
+    assert!(ts::query(".modal").is_none(), "the dialog closed");
+    assert!(
+        m.session
+            .toasts
+            .with_untracked(|t| t.iter().any(|t| t.message == "Revoked User.Read.All."))
+    );
+    assert_eq!(ts::call_count("list_held_app_role_grants"), 2);
+}

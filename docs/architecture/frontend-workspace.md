@@ -435,9 +435,17 @@ which adds it to ONE shared, cross-entity working set:
   (read from the `open_items` signal, self-correcting like the chip) so each pane says which one
   it is, with Full (`Icon::Maximize`) and hide (`Icon::ChevronDown`) on the right.
 - **Pane contents** — the app-reg and enterprise detail panes are self-contained and reused
-  directly. The MI detail is split: `ManagedIdentityDetailWindow` owns the resources, signals, and
-  `ConfirmDialog` (keyed off one `mi_id`) and feeds the pure-presenter
-  `ManagedIdentityDetailPane`.
+  directly. The MI detail is split: `ManagedIdentityDetailWindow` (keyed off one
+  `mi_id`) resolves the identity and owns the header Refresh, and each tab of
+  `ManagedIdentityDetailPane` owns its reads, created in the tab body, so opening an identity on
+  Overview reads nothing from Azure or Exchange. A Refresh bumps only the window's `reload`: the
+  rebuilt pane re-reads the open tab by mounting it, so a tab resource that also tracked that signal
+  would read twice. Each tab reloads on a signal of its own after its own mutation. Pinned by
+  `opening_an_identity_reads_only_its_overview` and `a_refresh_reads_the_open_tab_once` (`gui_3`).
+- **Bare-SP Permissions tab** — `views::sp_permissions::SpPermissions` is the held-grants view of
+  both an enterprise app and a managed identity (reads, Revoke, wizard, Exchange scoping). The caller
+  renders the SharePoint sections, because the gates differ: the enterprise one also matches org-wide
+  `Sites.*` and can manage sites, the MI one shows `Sites.Selected` reach read-only.
 - **Title self-correction** — each pane takes an optional `on_title` callback. Opens that lack a
   real name (pairing jumps, `open_*_on_tab` deep-links — they pass the id as a placeholder)
   correct the chip label once the detail loads.
