@@ -884,42 +884,103 @@ fn the_linux_release_leg_is_pinned_to_its_glibc_floor() {
     );
 }
 
-/// release.yml's `update-test` starts each build and has it fetch and verify a
-/// real update. This refuses the likeliest changes that would leave the job green
-/// while it proves less: a platform left out, a step that can be skipped or cannot fail,
-/// no try with a changed file, or a feed or key other than the users'.
+/// release.yml starts each build and has it fetch and verify a real update: in
+/// `update-test`, and for macOS in `build` itself, with `update-test-macos` for
+/// when that fails. This refuses the likeliest changes that would leave the run
+/// green while it proves less: a platform left out, a step that can be skipped
+/// or cannot fail, no try with a changed file, or a feed or key other than the
+/// users'.
 #[test]
 fn every_release_tests_that_its_builds_can_update_themselves() {
     let build = release_job("build");
     let test = release_job("update-test");
+    let fresh_mac = release_job("update-test-macos");
     let legs = |job: &[&'static str]| -> Vec<&'static str> {
         job.iter()
             .copied()
             .filter(|e| e.starts_with("- os: ") || e.starts_with("artifact: "))
             .collect()
     };
+    let mac = ["- os: macos-latest", "artifact: macos"];
+    let build_legs = legs(&build);
+    assert!(mac.iter().all(|entry| build_legs.contains(entry)));
+    let others: Vec<_> = build_legs
+        .into_iter()
+        .filter(|entry| !mac.contains(entry))
+        .collect();
     assert_eq!(
         legs(&test),
-        legs(&build),
-        "`update-test` must start the bundle of every `build` leg, on the same runner image"
+        others,
+        "`update-test` must start the bundle of every `build` leg but macOS, on the same runner \
+         image"
     );
-    for needed in [
-        "needs: build",
-        // With pipefail, so an app that fails is not hidden by `tee`.
-        "shell: bash",
-        "\"${app[@]}\" --test-updater | tee out.txt",
-        // An app that says nothing and exits 0 has proven nothing.
-        "grep '^updater OK' out.txt",
+
+    // With pipefail (`shell: bash`), so an app that fails is not hidden by `tee`.
+    // An app that says nothing and exits 0 has proven nothing.
+    let unless_the_build_did = "if: needs.build.outputs.macos_update_tested != 'true'";
+    for (name, job, needed) in [
+        (
+            "update-test",
+            &test,
+            vec![
+                "needs: build",
+                "shell: bash",
+                "\"${app[@]}\" --test-updater | tee out.txt",
+                "grep '^updater OK' out.txt",
+            ],
+        ),
+        (
+            "update-test-macos",
+            &fresh_mac,
+            vec![
+                "needs: build",
+                unless_the_build_did,
+                "runs-on: macos-latest",
+                "name: bundle-macos",
+                "shell: bash",
+                "azapptoolkit.app/Contents/MacOS/desktop --test-updater | tee out.txt",
+                "grep '^updater OK' out.txt",
+            ],
+        ),
     ] {
-        assert!(test.contains(&needed), "`update-test` lost `{needed}`");
+        for needed in needed {
+            assert!(job.contains(&needed), "`{name}` lost `{needed}`");
+        }
+        for entry in job {
+            let key = entry.trim_start_matches("- ");
+            assert!(
+                *entry == unless_the_build_did
+                    || !key.starts_with("if:") && !key.starts_with("continue-on-error:"),
+                "`{name}` has `{entry}`: it must run, and count, on every release"
+            );
+        }
     }
-    for entry in &test {
-        let key = entry.trim_start_matches("- ");
+
+    // The step in `build` may fail, so only its `true` may stand for a pass: in
+    // one place, straight after the app said OK, away from the build tree.
+    let in_order = [
+        "id: update",
+        "if: runner.os == 'macOS'",
+        "timeout-minutes: 5",
+        "shell: bash",
+        "mv target \"$RUNNER_TEMP/built\"",
+        "cd \"$RUNNER_TEMP/app\"",
+        "if \"$app\" --test-updater | tee out.txt && grep '^updater OK' out.txt; then",
+        "echo \"tested=true\" >> \"$GITHUB_OUTPUT\"",
+    ];
+    let mut rest = build.iter();
+    for needed in in_order {
         assert!(
-            !key.starts_with("if:") && !key.starts_with("continue-on-error:"),
-            "`update-test` has `{entry}`: it must run, and count, on every release"
+            rest.any(|entry| *entry == needed),
+            "the macOS update test in `build` lost `{needed}`, or has it in another place"
         );
     }
+    assert!(build.contains(&"macos_update_tested: ${{ steps.update.outputs.tested }}"));
+    assert_eq!(
+        build.iter().filter(|e| e.contains("tested=")).count(),
+        1,
+        "only the macOS update test may say that it passed"
+    );
 
     assert!(
         include_str!("../../src/lib.rs").contains("arg == \"--test-updater\""),

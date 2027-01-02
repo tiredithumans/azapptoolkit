@@ -18,8 +18,10 @@ crypto-dependency pins in `src-tauri/Cargo.toml`.
    floor together (move to a `debian:bookworm` container before GitHub retires the runner around
    April 2027, and `update-test`'s Linux leg with it). Each leg uploads its `bundle/` tree as an
    artifact.
-3. **`update-test`** — starts each leg's build with `--test-updater` (see "Can this build still
-   update itself?" below). `release` does not wait for it, but a red leg makes the run red.
+3. **`update-test`** — starts the Windows and Linux builds with `--test-updater` (see "Can this build
+   still update itself?" below). `release` does not wait for it, but a red leg makes the run red.
+   The macOS leg of `build` tests its own app after the upload, because a second Mac took up to 41
+   minutes to get. Only when that fails does **`update-test-macos`** ask for a fresh one.
 4. **`release`** — downloads all three artifacts and assembles ONE `latest.json` with
    `windows-x86_64` (NSIS `-setup.exe`) + `darwin-aarch64` (`.app.tar.gz`) + `linux-x86_64`
    (`.AppImage`) updater entries from each platform's `.sig`. It then puts exactly the files to
@@ -39,7 +41,8 @@ Published releases are immutable here, so a bad draft has to be caught while it 
 do that. Neither publishes anything, and each prints a `FAIL` line for every reason to say no.
 
 - **`just verify-draft vX.Y.Z`**: the release holds exactly what its tag built. It checks the build
-  run, the set of files, every checksum and attestation, the links on the page and `latest.json`.
+  run, the macOS tests on the tag's commit, the set of files, every checksum and attestation, the
+  links on the page and `latest.json`.
   Every updater signature has to verify with the public key of the **latest published release**,
   because that is the key installed copies have. The file names are written in the script, so a new
   platform needs a line there.
@@ -157,8 +160,8 @@ folder (`components::support_paths`); a newer `info` clears the error.
 
 A build whose updater is broken strands every copy that installs it: a later fix only arrives by
 hand. A bump of `reqwest`, `rustls`, `hyper` or `aws-lc` is enough to break it, because the updater
-connects through them. So `release.yml`'s `update-test` job starts the NSIS install, the `.app` and the
-AppImage with the hidden switch `--test-updater`. `commands::updater::test_updater` then does what
+connects through them. So `release.yml` starts the NSIS install, the `.app` and the AppImage with the hidden
+switch `--test-updater`. `commands::updater::test_updater` then does what
 `perform_update` does up to the install, before any window opens: gate, live feed, download,
 signature check with the key in `tauri.conf.json`. It also changes one byte of the file and expects
 the signature check to refuse it. The draft is newer than the live feed, so this one check accepts
@@ -167,6 +170,11 @@ app. By hand: `<app> --test-updater` prints `updater OK: …` and exits 0, or `u
 exits 1. **Not covered:** the install step itself, and whether installed copies accept the new
 release. A red leg after a network failure needs only a re-run of the failed jobs, on the same day
 (the artifacts last one day).
+
+The macOS test runs on the Mac that built the app, so it moves `target/` away first and refuses an
+app that loads a library from outside macOS. It tries three times and never fails the build leg. The
+leg's `macos_update_tested` output is `true` only after the app printed `updater OK`; anything else
+starts `update-test-macos`, whose result counts.
 
 ### Release notes are rendered summary-first
 
