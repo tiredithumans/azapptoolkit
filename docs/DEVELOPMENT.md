@@ -477,6 +477,11 @@ runs on every PR and push, `retry-macos.yml` asks again for a machine (up to fiv
 that error), and a release is tagged only once it has passed on `main` (`.claude/skills/release` §5).
 A macOS-only break can therefore reach `main`; `just verify` on a Mac is what catches it earlier.
 
+On a push to `main` whose PR passed on the identical tree, only the macOS leg and the secrets scan run
+again. `scripts/pr-proved-push.sh` decides, and anything it cannot prove gets the full run, as does a
+change to a manifest, a lockfile, the toolchain or `ci.yml`: `main`'s runs fill the caches every PR
+restores. To refill them by hand, start the CI workflow on `main` from the Actions tab.
+
 `.github/workflows/release.yml` runs on `v*` tags: a `guard` job (tag ⇔ manifests, updater pubkey,
 RustSec) → a 3-OS build matrix (Windows NSIS + MSI, macOS Apple Silicon `.dmg` + `.app.tar.gz`,
 Linux AppImage + `.deb`, each with signed updater artifacts) → one **draft** release with a single
