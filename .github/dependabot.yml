@@ -79,19 +79,6 @@ updates:
       # 2026-09-14 (`cms 0.3.0-pre.2`).
       - dependency-name: p12-keystore
         versions: [">=0.3"]
-      # The Linux keyring store moves by hand (Task 4 of
-      # docs/superpowers/plans/2026-12-15-unmaintained-crates.md): a release that
-      # changes how it stores the sign-in would sign every Linux user out, and no
-      # test here sees that. As a 1.x bump it would join `cargo-minor-patch` and
-      # merge by itself. Naming the three update types limits this to version
-      # updates; a security update still opens a PR. Remove this entry once
-      # Task 4 has landed. Until then the maintenance run looks for new versions
-      # (.claude/skills/maintain §1).
-      - dependency-name: zbus-secret-service-keyring-store
-        update-types:
-          - version-update:semver-major
-          - version-update:semver-minor
-          - version-update:semver-patch
     # Order matters: an update joins the FIRST group it matches.
     groups:
       # Batch low-risk semver-compatible bumps into one PR. A breaking 0.x bump,
