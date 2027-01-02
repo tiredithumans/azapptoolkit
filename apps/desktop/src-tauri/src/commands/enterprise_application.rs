@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, State};
 
-use azapptoolkit_core::cache::CacheKind;
 use azapptoolkit_core::models::{AppRoleAssignment, ServicePrincipal, SynchronizationJob};
 use azapptoolkit_graph::GraphError;
 
@@ -93,21 +92,18 @@ pub(crate) async fn enterprise_rows_cached(
 ) -> Result<Arc<Vec<EnterpriseApplicationDto>>, UiError> {
     let key = enterprise_key(tenant_id);
     // Typed + pinned: a warm visit is a refcount clone, not a JSON decode of
-    // every row. An untyped `get` here would miss and rescan.
-    if let Some(cached) = state
-        .cache
-        .get_typed::<Vec<EnterpriseApplicationDto>>(CacheKind::Lists, &key)
-    {
-        tracing::debug!(target: "azapptoolkit::cache", kind = "Lists", key = %key, "hit");
+    // every row. Read through its `IndexKey`.
+    if let Some(cached) = state.cache.get_index(&key) {
+        tracing::debug!(target: "azapptoolkit::cache", kind = "Lists", key = key.as_str(), "hit");
         return Ok(cached);
     }
-    tracing::debug!(target: "azapptoolkit::cache", kind = "Lists", key = %key, "miss");
+    tracing::debug!(target: "azapptoolkit::cache", kind = "Lists", key = key.as_str(), "miss");
 
     let client = state.graph_for(tenant_id);
 
     // Captured BEFORE the scans — this list is PINNED, so a snapshot that loses
     // the race to a mutation would sit out of LRU's reach for the full TTL.
-    let watch = state.cache.generation_for(CacheKind::Lists, &key);
+    let watch = state.cache.watch_index(&key);
 
     // Both the rows and the pairing index come from whole-tenant scans, and both
     // are the SHARED cached indexes every other surface joins against — so a
@@ -137,12 +133,10 @@ pub(crate) async fn enterprise_rows_cached(
             .collect(),
     );
 
-    // Pinned: a tenant-wide index, not a per-object entry (see `put_typed_index_if_current`).
+    // Pinned: a tenant-wide index, not a per-object entry (see `put_index_if_current`).
     // Guarded: a mutation that landed mid-scan already dropped this key, and
     // re-pinning the pre-mutation rows would outlive it.
-    state
-        .cache
-        .put_typed_index_if_current(watch, Arc::clone(&rows));
+    state.cache.put_index_if_current(watch, Arc::clone(&rows));
     Ok(rows)
 }
 

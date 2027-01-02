@@ -67,315 +67,6 @@ fn cache_invalidation_never_runs_on_an_error_path() {
     );
 }
 
-/// Searches back from `line_no` to the top of the enclosing function for a
-/// pinnable key builder. Split out from the rule so the walk itself is
-/// testable — a rule that stops firing is indistinguishable from a clean tree.
-fn back_walk_names_a_pinnable_key(lines: &[&str], line_no: usize) -> bool {
-    lines[..=line_no]
-        .iter()
-        .map(|l| l.trim_start())
-        .rev()
-        .take_while(|l| !is_fn_header(l))
-        .filter(|l| !l.starts_with("//"))
-        // Whole identifiers, so a future `foo_mi_key(` is not read as `mi_key(`.
-        .any(|l| {
-            key_calls_in(l)
-                .iter()
-                .any(|k| PINNABLE_KEYS.contains(&k.as_str()))
-        })
-}
-
-/// Where a watch used at `line_no` came from.
-#[derive(Debug, PartialEq)]
-enum WatchSource {
-    /// The key builders named at its `generation_for` capture — inline
-    /// (`&sp_index_key(t)`) or through the `let key = …_key(…)` it reads.
-    Keys(Vec<String>),
-    /// A parameter of the enclosing fn, at this argument `index`: a store
-    /// helper, so the key is whatever its callers captured the watch on.
-    Param {
-        helper: String,
-        index: usize,
-    },
-    Unresolved,
-}
-
-/// Resolves the watch named `watch`, used at `line_no`, within its function.
-///
-/// In order: a parameter of the function (a store helper, `Param`); else the
-/// `let [mut] watch = …` binding, which is either the `generation_for(kind,
-/// key)` capture — whose key is then read inline (`&sp_index_key(t)`) or off
-/// the `let key = …_key(…)` it names — or an alias (`let w = other;`)
-/// resolved through `other`. Only when no identifier could be read at the use
-/// site does the nearest preceding capture stand in. Anything else (an unbound
-/// watch, a key that is a parameter or a field) is `Unresolved` and reported:
-/// a bare back-walk would let a pinnable key mentioned anywhere earlier in the
-/// function excuse a per-object capture.
-fn resolve_watch(lines: &[&str], line_no: usize, watch: &str) -> WatchSource {
-    resolve_watch_from(lines, line_no, watch, 0)
-}
-
-fn resolve_watch_from(lines: &[&str], line_no: usize, watch: &str, hops: usize) -> WatchSource {
-    let header = (0..=line_no)
-        .rev()
-        .find(|&i| is_fn_header(lines[i].trim_start()));
-    // The function's code lines before `line_no`, nearest first.
-    let code: Vec<(usize, &str)> = (header.map_or(0, |h| h + 1)..line_no)
-        .rev()
-        .map(|i| (i, lines[i].trim_start()))
-        .filter(|(_, l)| !l.starts_with("//"))
-        .collect();
-    // The statement starting at line `i`, up to its `;`.
-    let statement = |i: usize| -> String {
-        let mut text = String::new();
-        for l in &lines[i..=line_no] {
-            text.push_str(l.trim());
-            if l.contains(';') {
-                break;
-            }
-        }
-        text
-    };
-    // `let var …` / `let mut var …`, a whole identifier.
-    let bound = |l: &str, var: &str| {
-        let rest = l
-            .strip_prefix("let ")
-            .map(|r| r.strip_prefix("mut ").unwrap_or(r));
-        !var.is_empty()
-            && rest.is_some_and(|r| {
-                r.strip_prefix(var)
-                    .is_some_and(|after| after.starts_with([' ', ':', '=']))
-            })
-    };
-
-    // 1. A parameter: checked first, so a helper that also captures some other
-    //    watch is still recognised as a helper.
-    if let Some(h) = header
-        && !watch.is_empty()
-    {
-        let signature: String = lines[h..=line_no]
-            .iter()
-            .map(|l| l.trim())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let helper: String = ident_after(&signature, "fn ");
-        if let Some((_, params)) = signature.split_once(&format!("fn {helper}(")) {
-            let params = top_level_args(params);
-            if let Some(index) = params.iter().position(|p| {
-                let p = p.strip_prefix("mut ").unwrap_or(p);
-                p.strip_prefix(watch)
-                    .is_some_and(|t| t.trim_start().starts_with(':'))
-            }) {
-                return if params[index].contains("IndexWatch") {
-                    WatchSource::Param { helper, index }
-                } else {
-                    WatchSource::Unresolved
-                };
-            }
-        }
-    }
-
-    // 2. The binding, or — only when no identifier was read — the nearest capture.
-    let capture_line = if watch.is_empty() {
-        code.iter()
-            .find(|(_, l)| l.contains("generation_for("))
-            .map(|&(i, _)| i)
-    } else {
-        let Some(&(b, _)) = code.iter().find(|(_, l)| bound(l, watch)) else {
-            return WatchSource::Unresolved;
-        };
-        let stmt = statement(b);
-        if !stmt.contains("generation_for(") {
-            // An alias, `let w = other;`: resolve through `other`.
-            let rhs = stmt.split_once('=').map_or("", |(_, r)| r.trim());
-            let other = ident_after(rhs, "");
-            let is_alias = !other.is_empty()
-                && rhs
-                    .trim_start_matches(['&', ' '])
-                    .strip_prefix(other.as_str())
-                    == Some(";");
-            return if is_alias && hops < 4 {
-                resolve_watch_from(lines, b, &other, hops + 1)
-            } else {
-                WatchSource::Unresolved
-            };
-        }
-        Some(b)
-    };
-    let Some(capture_line) = capture_line else {
-        return WatchSource::Unresolved;
-    };
-    let capture_stmt = statement(capture_line);
-    let Some((_, key_arg)) = capture_stmt.split_once("generation_for(") else {
-        return WatchSource::Unresolved;
-    };
-    let named = key_calls_in(key_arg);
-    if !named.is_empty() {
-        return WatchSource::Keys(named);
-    }
-    // 3. `generation_for(kind, &key)`: the key is a binding further up. A key
-    //    that is a parameter or a field is not resolved: reported, not guessed.
-    let args = top_level_args(key_arg);
-    let var = ident_after(args.last().map_or("", String::as_str), "");
-    match code
-        .iter()
-        .filter(|(i, _)| *i < capture_line)
-        .find(|(_, l)| bound(l, &var))
-    {
-        Some(&(b, _)) => WatchSource::Keys(key_calls_in(&statement(b))),
-        None => WatchSource::Unresolved,
-    }
-}
-
-/// The identifier after the first `open` in `text`, past any `&`/spaces.
-fn ident_after(text: &str, open: &str) -> String {
-    text.split_once(open)
-        .map(|(_, rest)| rest.trim_start_matches(['&', ' ']))
-        .unwrap_or_default()
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect()
-}
-
-/// The comma-separated arguments of a call or signature, given the text just
-/// after its `(`, up to the matching `)`. Trimmed; nested brackets respected.
-fn top_level_args(text: &str) -> Vec<String> {
-    let (mut depth, mut args, mut cur) = (0i32, Vec::new(), String::new());
-    for c in text.chars() {
-        match c {
-            '(' | '[' | '{' | '<' => depth += 1,
-            ')' | ']' | '}' | '>' if depth == 0 => break,
-            ')' | ']' | '}' | '>' => depth -= 1,
-            ',' if depth == 0 => {
-                args.push(std::mem::take(&mut cur).trim().to_string());
-                continue;
-            }
-            _ => {}
-        }
-        cur.push(c);
-    }
-    if !cur.trim().is_empty() {
-        args.push(cur.trim().to_string());
-    }
-    args
-}
-
-/// The watch argument of the guarded pinned store at `line_no`, which rustfmt
-/// may wrap onto the next line.
-fn watch_at_store(lines: &[&str], line_no: usize) -> String {
-    let store: String = lines[line_no..lines.len().min(line_no + 3)]
-        .iter()
-        .map(|l| l.trim())
-        .collect();
-    ident_after(&store, "_index_if_current(")
-}
-
-/// Whether the GUARDED pinned store at `line_no` (`put_index_if_current(watch,
-/// …)` / `put_typed_index_if_current(watch, …)`) pins a watch captured, in the
-/// same function, on [`PINNABLE_KEYS`] keys only.
-fn guarded_pin_watches_a_pinnable_key(lines: &[&str], line_no: usize) -> bool {
-    matches!(
-        resolve_watch(lines, line_no, &watch_at_store(lines, line_no)),
-        WatchSource::Keys(k) if all_pinnable(&k)
-    )
-}
-
-fn all_pinnable(keys: &[String]) -> bool {
-    !keys.is_empty() && keys.iter().all(|k| PINNABLE_KEYS.contains(&k.as_str()))
-}
-
-/// The offenders among store helpers' callers. `helpers` holds each helper
-/// store as `(module:line, helper fn, watch argument index)`.
-fn store_helper_offenders(
-    modules: &[(String, String)],
-    helpers: &[(String, String, usize)],
-) -> Vec<String> {
-    let mut offenders = Vec::new();
-    for (store, helper, index) in helpers {
-        let calls = helper_call_sites(modules, helper, *index);
-        if calls.is_empty() {
-            offenders.push(format!(
-                "{store} — `{helper}` pins a parameter watch but has no caller to resolve it"
-            ));
-        }
-        let mut keys: Vec<&String> = Vec::new();
-        for (site, source) in &calls {
-            match source {
-                WatchSource::Keys(k) if all_pinnable(k) => keys.extend(k),
-                other => offenders.push(format!(
-                    "{site} — `{helper}` called with a watch on {other:?}"
-                )),
-            }
-        }
-        keys.sort();
-        keys.dedup();
-        if keys.len() > 1 {
-            offenders.push(format!(
-                "{store} — `{helper}` is called with watches on different keys: {keys:?}"
-            ));
-        }
-    }
-    offenders
-}
-
-/// The call sites of the store helper `helper` (a fn pinning a watch it takes
-/// as argument `index`), each as `(module:line, what its watch resolves to)`.
-fn helper_call_sites(
-    modules: &[(String, String)],
-    helper: &str,
-    index: usize,
-) -> Vec<(String, WatchSource)> {
-    let call = format!("{helper}(");
-    let mut out = Vec::new();
-    for (name, src) in modules {
-        let lines: Vec<&str> = src.lines().collect();
-        for (line_no, line) in lines.iter().enumerate() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("//") || is_fn_header(trimmed) {
-                continue;
-            }
-            let Some(at) = line.match_indices(&call).map(|(at, _)| at).find(|&at| {
-                !line[..at]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
-            }) else {
-                continue;
-            };
-            let text: String = std::iter::once(&line[at + call.len()..])
-                .chain(
-                    lines[line_no + 1..lines.len().min(line_no + 6)]
-                        .iter()
-                        .copied(),
-                )
-                .map(str::trim)
-                .collect::<Vec<_>>()
-                .join(" ");
-            let watch = top_level_args(&text)
-                .get(index)
-                .map(|a| ident_after(a, ""))
-                .unwrap_or_default();
-            out.push((
-                format!("{name}:{}", line_no + 1),
-                resolve_watch(&lines, line_no, &watch),
-            ));
-        }
-    }
-    out
-}
-
-/// The `…_key(` builder calls in `text` (whole identifiers, `(` included).
-fn key_calls_in(text: &str) -> Vec<String> {
-    text.match_indices("_key(")
-        .map(|(at, _)| {
-            let start = text[..at]
-                .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .map_or(0, |i| i + 1);
-            format!("{}(", &text[start..at + "_key".len()])
-        })
-        .collect()
-}
-
 /// The tiered invalidators every rule here must at least cover — a floor, not
 /// the set. The set itself is derived from the source ([`invalidators`]), so a
 /// new helper that drops or patches a cache entry is covered the day it is
@@ -777,329 +468,156 @@ fn an_azure_role_assignment_busts_the_key_vault_sweep() {
     );
 }
 
-/// Every pinned cache write lands on a **tenant-wide index key**, never a
-/// per-object one.
-///
-/// A pinned entry is invisible to LRU, so a pinned per-object key is
-/// unevictable junk that crowds out the indexes pinning exists to protect —
-/// AGENTS.md, "Never pin a per-object key".
-///
-/// The subject is derived, and that is the whole point of this rewrite. This
-/// rule used to iterate a hand-maintained `PINNED_WRITE_SITES` table of six
-/// `include_str!`d files with an expected count each, in the same file whose
-/// sibling module opens with "a list you must remember to extend is not a
-/// ratchet". A seventh module pinning a key was invisible to it — the rule only
-/// ever looked where someone had remembered to point it.
-///
-/// The list that remains is of *key builders that may be pinned*, which is the
-/// semantic rule rather than a place to look: a new pinned write anywhere in
-/// `src/commands` is now checked, and passes only if it pins one of these.
-#[test]
-fn pinned_cache_writes_stay_on_the_tenant_wide_indexes() {
-    let mut offenders: Vec<String> = Vec::new();
-    let mut found = 0usize;
-    let mut helpers: Vec<(String, String, usize)> = Vec::new();
-    let modules = super::sources::command_modules();
-
-    for (name, src) in &modules {
-        let lines: Vec<&str> = src.lines().collect();
-        for (line_no, line) in lines.iter().enumerate() {
-            if !PINNED_WRITES.iter().any(|w| line.contains(w)) {
-                continue;
-            }
-            let trimmed = line.trim_start();
-            // Skip doc links like [`Cache::put_index`] and the definitions.
-            if trimmed.starts_with("//") || trimmed.starts_with("pub fn") {
-                continue;
-            }
-            found += 1;
-            // The guarded forms take an `IndexWatch`, which was itself minted by
-            // `generation_for(kind, key)` — the key never appears at the store,
-            // so it is read off the capture instead. This used to `continue`
-            // on the theory that the watch-capture rule covered these lines,
-            // but that rule only checks an `.await` sits between capture and
-            // store: `generation_for(Lists, &app_detail_key(..))` followed by
-            // `put_index_if_current(watch, ..)` pinned a per-object key and
-            // passed both.
-            if line.contains("_index_if_current(") {
-                match resolve_watch(&lines, line_no, &watch_at_store(&lines, line_no)) {
-                    WatchSource::Keys(keys) if all_pinnable(&keys) => {}
-                    // A store helper: the key is fixed by the watch each
-                    // caller hands it, so the callers are checked below.
-                    WatchSource::Param { helper, index } => {
-                        helpers.push((format!("{name}:{}", line_no + 1), helper, index));
-                    }
-                    _ => offenders.push(format!("{name}:{} — {trimmed}", line_no + 1)),
-                }
-                continue;
-            }
-            // The key may be bound a few statements up (`let key = …_key(…)`),
-            // so search back to the top of the enclosing function rather than a
-            // fixed number of lines.
-            //
-            // Two ways this whitewashed a real offender before, both from
-            // testing the RAW line:
-            //
-            // * the boundary was `!l.starts_with("fn ")` on an untrimmed line,
-            //   so any indented `fn` — inside an `impl`, an inner module, a
-            //   nested helper — never ended the walk, and it ran back through
-            //   whole earlier functions until it found some mention of a
-            //   pinnable key;
-            // * `///` lines fail both predicates too, so a doc link such as
-            //   [`sp_index_key`] in the writer's OWN doc comment satisfied the
-            //   search. A pinned per-object write could be excused by prose.
-            //
-            // Now: trim first, stop at any function header at any depth, and
-            // read only code.
-            let names_a_pinnable_key = back_walk_names_a_pinnable_key(&lines, line_no);
-            if names_a_pinnable_key {
-                continue;
-            }
-            offenders.push(format!("{name}:{} — {trimmed}", line_no + 1));
-        }
-    }
-
-    // A store helper pins whatever key its watch was captured on, and that
-    // capture lives in the caller — where the line scan above never looks,
-    // because the call names neither a pinned write nor a key. So each helper
-    // is checked through its callers: every one must pass a watch captured on
-    // a pinnable key, and all on the SAME key, since the helper stores one
-    // typed value (an SP-index watch handed to the app-name helper would pin
-    // the wrong type under the wrong key). Derived from the store, not a list
-    // of helper names.
-    offenders.extend(store_helper_offenders(&modules, &helpers));
-    assert!(
-        found >= 5,
-        "found only {found} pinned cache write(s) across the command tree — the source walk or \
-         the call detector is broken, and a rule that scans nothing passes vacuously"
-    );
-    assert!(
-        helpers.len() >= 2,
-        "found {} pinned store helper(s), expected the SP-index and app-name-index ones — the \
-         helper resolution is broken: {helpers:?}",
-        helpers.len()
-    );
-    assert!(
-        offenders.is_empty(),
-        "pinned cache write(s) on something that is not a known tenant-wide index: {offenders:#?}\n\
-         A pinned entry is invisible to LRU, so it must be a tenant-wide INDEX (one per tenant), \
-         never a per-object key — those belong in an unpinned `put`. If this really is a new \
-         tenant-wide index, add its key builder to PINNABLE_KEYS."
-    );
-}
-
-/// The pinned-write call forms.
-const PINNED_WRITES: &[&str] = &[
-    "put_index(",
-    "put_index_if_current(",
-    "put_typed_index(",
-    "put_typed_index_if_current(",
-];
-
-/// Key builders whose entries are tenant-wide indexes — one entry per tenant,
-/// costing a full directory scan to rebuild — and so may be pinned.
+/// The key builders allowed to claim a tenant-wide index, and so a pin: one
+/// entry per tenant, costing a full directory scan to rebuild.
 ///
 /// This is the rule itself, not a place to look: adding an entry means claiming
 /// a new key is tenant-wide, which is exactly the review the pin deserves.
-const PINNABLE_KEYS: &[&str] = &[
-    "sp_index_key(",
-    "app_name_index_key(",
-    "search_corpus_key(",
-    // The list caches and the credential roll-up: each one entry per tenant,
-    // built from a whole-tenant scan.
-    "apps_pairing_key(",
-    "enterprise_key(",
-    "mi_key(",
-    "credential_expirations_key(",
+const INDEX_KEY_BUILDERS: &[&str] = &[
+    "app_name_index_key",
+    "apps_pairing_key",
+    "credential_expirations_key",
+    "enterprise_key",
     // The application gallery: a static, tenant-independent catalog.
-    "gallery_corpus_key(",
+    "gallery_corpus_key",
+    "mi_key",
+    "search_corpus_key",
+    "sp_index_key",
 ];
 
-/// A pinned index built from a **live tenant-wide scan** must store through the
-/// `_if_current` guard.
+/// An `IndexKey` is made only by the [`INDEX_KEY_BUILDERS`], each from the
+/// tenant id alone.
 ///
-/// The scan takes seconds under no lock, so a mutation can land mid-flight and
-/// `invalidate_app_lists` drops the key — and an unconditional store then
-/// re-pins the *pre-mutation* snapshot. Pinned means LRU cannot evict it, so
-/// that is not a stale read that ages out in seconds: the list shows a deleted
-/// app, or misses a new one, until the 60-minute TTL. The three list caches all
-/// had this; the two directory indexes and the search corpus did not.
-///
-/// The one exemption is the application **gallery** corpus: a static,
-/// tenant-independent catalog that no mutation in this app can invalidate, so
-/// it has no race to lose.
-/// Derived like its sibling above: every module in the tree is checked, so a
-/// new unguarded pinned write cannot hide in a file no table names.
+/// A pinned entry is invisible to LRU, so a pinned per-object key is
+/// unevictable junk that crowds out the indexes pinning exists to protect. The
+/// compiler does most of this: every pinned store, read and patch takes an
+/// `IndexKey<T>` (or the `PinWatch<T>` made from one), so a plain string key
+/// cannot be pinned, and one index's watch cannot store another's rows. What a
+/// type cannot see is a per-object string wrapped in `IndexKey::new`, so that
+/// call is confined here.
 #[test]
-fn pinned_index_writes_are_guarded_except_the_static_gallery_corpus() {
+fn index_keys_are_built_only_by_the_known_builders() {
+    let mut builders: Vec<String> = Vec::new();
     let mut offenders: Vec<String> = Vec::new();
-    for (name, src) in super::sources::command_modules() {
-        // The trailing `(` is what separates these from their `_if_current`
-        // siblings (and from doc links like [`Cache::put_index`]).
-        let unguarded = src.matches("put_index(").count() + src.matches("put_typed_index(").count();
-        let expected = usize::from(name == "commands/gallery.rs");
-        if unguarded != expected {
+    let modules = super::sources::backend_modules()
+        .into_iter()
+        .chain(graph_client_modules());
+    for (name, src) in modules {
+        if mounted_test_only(&name) {
+            continue;
+        }
+        let total = index_key_constructions(&src);
+        let mut in_fns = 0;
+        for f in super::sources::functions_in(&src) {
+            let here = index_key_constructions(&f.body);
+            if here == 0 {
+                continue;
+            }
+            in_fns += here;
+            if INDEX_KEY_BUILDERS.contains(&f.name.as_str()) && takes_only_a_tenant(&src, &f.name) {
+                builders.push(f.name);
+            } else {
+                offenders.push(format!("{name}::{}", f.name));
+            }
+        }
+        if in_fns != total {
             offenders.push(format!(
-                "{name}: {unguarded} unguarded pinned write(s), expected {expected}"
+                "{name}: {total} construction(s), {in_fns} inside a function"
             ));
         }
     }
     assert!(
         offenders.is_empty(),
-        "UNGUARDED pinned cache write(s): {offenders:#?}\n\
-         Capture `cache.generation_for(kind, key)` BEFORE the fetch and store through \
-         `put_index_if_current` / `put_typed_index_if_current`, so a snapshot that raced a \
-         mutation is dropped instead of re-pinned for the full TTL. The one exemption is the \
-         application gallery corpus: a static, tenant-independent catalog with no race to lose."
+        "`IndexKey` built outside the known key builders: {offenders:#?}\n\
+         An `IndexKey` entry is pinned, which LRU never evicts, so it must be a tenant-wide INDEX \
+         (one per tenant), never a per-object key: those belong in an unpinned `put_if_current`. \
+         If this really is a new tenant-wide index, give it a `fn …_key(tenant_id: &str)` builder \
+         and add that to INDEX_KEY_BUILDERS."
+    );
+    builders.sort();
+    assert_eq!(
+        builders, INDEX_KEY_BUILDERS,
+        "each known builder makes its `IndexKey` exactly once (one missing here moved or was \
+         removed, or the scan is broken)"
     );
 }
 
-/// Every pinned entry is stored **typed**, and every read of a pinnable key goes
-/// through `get_typed` (or a typed accessor such as `sp_index_hit`).
-///
-/// A pinned entry is a tenant-wide list, read on every warm visit. Stored as
-/// JSON, each read walked the whole tree back into rows — thousands of rows per
-/// tab switch — so they all moved to `put_typed_index_if_current`. That move
-/// has a sharp edge: a typed entry keeps `Null` as its JSON body, so an untyped
-/// `cache.get` against it does not fail, it *misses*, and the caller silently
-/// pays the full directory rescan the pin exists to avoid. One stale reader
-/// left on `get::<Vec<T>>` would defeat the cache without a single error.
-///
-/// So: no untyped pinned write remains, no untyped `cache.get` names a
-/// [`PINNABLE_KEYS`] builder (directly, or through a `let key = …` binding in
-/// the same function), and — so the rule cannot pass by scanning nothing —
-/// every pinnable key has at least one typed reader.
-#[test]
-fn pinned_keys_are_read_only_through_get_typed() {
-    let mut untyped_writes: Vec<String> = Vec::new();
-    let mut untyped_reads: Vec<String> = Vec::new();
-    let mut typed_readers: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    for (name, src) in super::sources::command_modules() {
-        for line in code_lines(&src) {
-            if line.contains("put_index(") || line.contains("put_index_if_current(") {
-                untyped_writes.push(format!("{name}: {}", line.trim()));
-            }
-        }
-        for func in super::sources::functions_in(&src) {
-            for (typed, key) in cache_get_keys(&func.body) {
-                if typed {
-                    typed_readers.extend(key);
-                } else if let Some(key) = key {
-                    untyped_reads.push(format!("{name}::{} reads `{key}` untyped", func.name));
-                }
-            }
-        }
-    }
-    assert!(
-        untyped_writes.is_empty(),
-        "untyped pinned write(s) — store a pinned entry with `put_typed_index_if_current` so a \
-         warm read is a refcount clone, not a JSON decode:\n  {}",
-        untyped_writes.join("\n  ")
-    );
-    assert!(
-        untyped_reads.is_empty(),
-        "untyped `cache.get` on a pinned (typed) key — it always MISSES, silently costing a \
-         tenant-wide rescan. Use `get_typed` or the key's `*_hit` accessor:\n  {}",
-        untyped_reads.join("\n  ")
-    );
-    let unread: Vec<&&str> = PINNABLE_KEYS
+/// How many times code (not comments or strings) in `src` calls an associated
+/// function of `IndexKey` — `IndexKey::new(` or `IndexKey::<T>::new(`.
+fn index_key_constructions(src: &str) -> usize {
+    flat_code(src).matches("IndexKey::").count()
+}
+
+/// Whether `fn name` in `src` takes `tenant_id: &str` and nothing else, so the
+/// key it builds cannot name an object.
+fn takes_only_a_tenant(src: &str, name: &str) -> bool {
+    let flat = flat_code(src);
+    ["", ","]
         .iter()
-        .filter(|k| !typed_readers.contains(**k))
-        .collect();
-    assert!(
-        unread.is_empty(),
-        "no `get_typed` read found for {unread:?} — either the reader moved to a form this \
-         scan cannot resolve (fix the scan) or it reads the key untyped"
-    );
+        .any(|comma| flat.contains(&format!("fn{name}(tenant_id:&str{comma})->IndexKey<")))
 }
 
-/// Each `cache.get…(…)` call in `body`: whether it is `get_typed`, and the
-/// [`PINNABLE_KEYS`] builder its key argument resolves to, if any. The key is
-/// resolved either inline (`&apps_pairing_key(t)`) or through a
-/// `let <ident> = <builder>(…)` binding in the same body.
-fn cache_get_keys(body: &str) -> Vec<(bool, Option<&'static str>)> {
-    let mask = code_mask(body);
-    let code: String = body
+/// `src` with comments and string literals blanked and whitespace removed.
+fn flat_code(src: &str) -> String {
+    let mask = code_mask(src);
+    let code: String = src
         .char_indices()
         .map(|(i, c)| if mask[i] { c } else { ' ' })
         .collect();
-    let (flat, _) = flatten_out_whitespace(&code);
-    let pinnable_in = |text: &str| {
-        PINNABLE_KEYS.iter().copied().find(|k| {
-            text.match_indices(k)
-                .any(|(at, _)| at == 0 || !is_ident_char(text.as_bytes()[at - 1]))
-        })
-    };
-    let mut out = Vec::new();
-    let mut from = 0usize;
-    while let Some(hit) = flat[from..].find("cache.get") {
-        let at = from + hit + "cache.get".len();
-        from = at;
-        let rest = &flat[at..];
-        let (typed, rest_at) = match rest.strip_prefix("_typed") {
-            Some(_) => (true, at + "_typed".len()),
-            None => (false, at),
-        };
-        let rest = &flat[rest_at..];
-        let open = if rest.starts_with('(') {
-            rest_at
-        } else if rest.starts_with("::<") {
-            match rest.find('(') {
-                Some(p) => rest_at + p,
-                None => continue,
-            }
-        } else {
-            continue;
-        };
-        let Some(close) = matching_paren(&flat, open) else {
-            continue;
-        };
-        let args = &flat[open + 1..close];
-        let key = pinnable_in(args).or_else(|| {
-            // `CacheKind::Lists,&key` → resolve `key` through its `let`.
-            let ident = args.rsplit(',').next()?.trim_start_matches('&');
-            if ident.is_empty() || !ident.bytes().all(is_ident_char) {
-                return None;
-            }
-            let binding = format!("let{ident}=");
-            flat.match_indices(&binding).find_map(|(b, _)| {
-                let end = flat[b..].find(';').map_or(flat.len(), |e| b + e);
-                pinnable_in(&flat[b + binding.len()..end])
-            })
-        });
-        out.push((typed, key));
-    }
-    out
-}
-
-fn is_ident_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+    flatten_out_whitespace(&code).0
 }
 
 #[test]
-fn the_pinned_read_detector_resolves_inline_and_let_bound_keys() {
-    let body = "{
-        let key = mi_key(&tenant_id);
-        if let Some(c) = state
-            .cache
-            .get::<Vec<ManagedIdentityDto>>(CacheKind::Lists, &key)
-        {}
-        let _ = cache.get_typed::<Vec<X>>(CacheKind::Lists, &apps_pairing_key(t));
-        let _ = cache.get(CacheKind::Lists, &credential_expirations_key(t));
-        let other = app_detail_key(t, o);
-        let _ = cache.get::<D>(CacheKind::Lists, &other);
-        let _ = cache.get::<D>(CacheKind::Lists, &foo_mi_key(t));
-        // cache.get::<D>(CacheKind::Lists, &enterprise_key(t)) in a comment
-    }";
+fn the_index_key_rule_sees_a_wrapped_per_object_key() {
+    let builder = "pub(crate) fn sp_index_key(\n    tenant_id: &str,\n) -> IndexKey<Vec<Sp>> {\n    \
+                   IndexKey::new(CacheKind::Lists, format!(\"{tenant_id}|sp_index\"))\n}\n";
+    assert_eq!(index_key_constructions(builder), 1);
+    assert!(takes_only_a_tenant(builder, "sp_index_key"));
+
+    let per_object = "fn sp_index_key(tenant_id: &str, id: &str) -> IndexKey<Sp> {\n    \
+                      IndexKey::<Sp>::new(CacheKind::Lists, format!(\"{tenant_id}|{id}\"))\n}\n";
+    assert_eq!(index_key_constructions(per_object), 1, "a turbofish counts");
+    assert!(
+        !takes_only_a_tenant(per_object, "sp_index_key"),
+        "a known builder that gains an object id is no longer tenant-wide"
+    );
+
+    let prose = "// IndexKey::new(kind, key)\nlet s = \"IndexKey::new(\";\n\
+                 fn f(k: IndexKey<Sp>) {}\n";
+    assert_eq!(index_key_constructions(prose), 0);
+}
+
+/// The unguarded pinned store is called once, by the static gallery corpus.
+///
+/// Every other pinned index is built from a live scan that takes seconds under
+/// no lock, so a mutation can land mid-flight and `invalidate_app_lists` drops
+/// the key — and an unconditional store then re-pins the *pre-mutation*
+/// snapshot. Pinned means LRU cannot evict it, so the list shows a deleted app,
+/// or misses a new one, until the 60-minute TTL. The three list caches all had
+/// this. The gallery is a static, tenant-independent catalog that no mutation
+/// in this app can invalidate, so it has no race to lose.
+///
+/// The method's name says so, but a name does not stop another caller.
+#[test]
+fn pinned_index_writes_are_guarded_except_the_static_gallery_corpus() {
+    let mut callers: Vec<String> = Vec::new();
+    for (name, src) in super::sources::backend_modules()
+        .into_iter()
+        .chain(graph_client_modules())
+    {
+        if mounted_test_only(&name) {
+            continue;
+        }
+        let calls = flat_code(&src).matches("put_static_index").count();
+        callers.extend(std::iter::repeat_n(name, calls));
+    }
     assert_eq!(
-        cache_get_keys(body),
-        vec![
-            (false, Some("mi_key(")),
-            (true, Some("apps_pairing_key(")),
-            (false, Some("credential_expirations_key(")),
-            (false, None),
-            (false, None),
-        ]
+        callers,
+        ["commands/gallery.rs"],
+        "`put_static_index` is the UNGUARDED pinned store, for the static application gallery \
+         alone. Capture `cache.watch_index(&key)` BEFORE the fetch and store through \
+         `put_index_if_current`, so a snapshot that raced a mutation is dropped instead of \
+         re-pinned for the full TTL."
     );
 }
 
@@ -1155,11 +673,15 @@ fn cached_scan_reads_are_async_commands() {
     );
 }
 
+/// The calls that start a watch: on a plain key, and on a pinned index.
+const WATCH_CAPTURES: &[&str] = &["generation_for(", "watch_index("];
+
 /// The guard is only a guard if the watch is taken **before** the fetch it is
 /// meant to cover.
 ///
-/// Its sibling above pins the *shape* — that a pinned write goes through
-/// `put_*_if_current` rather than `put_index` — and that is what let the real
+/// The types (and `pinned_index_writes_are_guarded_except_the_static_gallery_corpus`)
+/// pin the *shape* — that a pinned write goes through `put_index_if_current`
+/// rather than the unguarded store — and that is what let the real
 /// bug through: a call site can use the guarded form and still capture the
 /// generation *after* the awaited scan, at which point the window being checked
 /// is empty and the guard cannot ever fire. Two production sites (the App
@@ -1194,9 +716,13 @@ fn a_watch_is_captured_before_the_fetch_it_guards_not_after() {
     for (name, src) in super::sources::command_modules() {
         let src = src.as_str();
         let mut from = 0usize;
-        while let Some(rel) = src[from..].find("generation_for(") {
+        while let Some((rel, form)) = WATCH_CAPTURES
+            .iter()
+            .filter_map(|form| src[from..].find(form).map(|at| (at, form)))
+            .min()
+        {
             let capture = from + rel;
-            from = capture + "generation_for(".len();
+            from = capture + form.len();
             if !in_async_fn(src, capture) {
                 continue;
             }
@@ -1220,13 +746,14 @@ fn a_watch_is_captured_before_the_fetch_it_guards_not_after() {
     assert!(
         checked > 0,
         "no watch captures found in any async fn — this test is checking nothing. \
-         Did `generation_for` get renamed?"
+         Did `generation_for` or `watch_index` get renamed?"
     );
     assert!(
         bad.is_empty(),
         "cache watch(es) captured AFTER the fetch they are supposed to guard: {bad:#?}\n\
-         Capture `cache.generation_for(kind, &key)` BEFORE the awaited scan and hand the \
-         returned `IndexWatch` to `put_*_if_current`. Captured after, the guarded window is \
+         Capture `cache.watch_index(&key)` (or `cache.generation_for(kind, &key)` for an \
+         unpinned entry) BEFORE the awaited scan and hand the returned watch to \
+         `put_*_if_current`. Captured after, the guarded window is \
          empty: the store can never detect the mutation it raced, and re-pins a pre-mutation \
          snapshot that LRU cannot evict for the full TTL."
     );
@@ -1387,10 +914,8 @@ const UNPINNED_GUARDED_WRITES: &[&str] = &["put_if_current(", "put_typed_if_curr
 const PLAIN_OR_PINNED_WRITES: &[&str] = &[
     ".put(",
     ".put_typed(",
-    ".put_index(",
-    ".put_typed_index(",
+    ".put_static_index(",
     "put_index_if_current(",
-    "put_typed_index_if_current(",
 ];
 
 /// Whether the command module `name` (`commands/…/x.rs`) is mounted by a
@@ -1655,197 +1180,6 @@ fn the_list_tier_doc_names_every_key_invalidate_app_lists_drops() {
     }
 }
 
-/// The walk this rule depends on, on the two shapes that used to slip past it.
-///
-/// Both were found by re-reading the rule rather than the code it guards: it
-/// had been written against top-level `pub async fn` command handlers and
-/// tested only against a tree that happened to have no counter-example, so it
-/// passed while excusing exactly what it exists to catch.
-#[test]
-fn the_pinnable_key_back_walk_stops_at_the_function_it_is_in() {
-    let indented = vec![
-        "impl Foo {",
-        "    fn earlier(&self) {",
-        "        let key = sp_index_key(tenant);",
-        "    }",
-        "",
-        "    fn offender(&self) {",
-        "        cache.put_index(kind, per_object_key(id), &v);",
-    ];
-    assert!(
-        !back_walk_names_a_pinnable_key(&indented, 6),
-        "an INDENTED `fn` must end the walk — otherwise the key named in the previous \
-         function excuses this pinned write, which is how a pinned per-object key passes"
-    );
-
-    let documented = vec![
-        "fn offender() {",
-        "    /// Mirrors [`sp_index_key`] for the per-object case.",
-        "    cache.put_index(kind, per_object_key(id), &v);",
-    ];
-    assert!(
-        !back_walk_names_a_pinnable_key(&documented, 2),
-        "a doc comment naming a pinnable key is prose, not a key — it must not excuse the write"
-    );
-
-    let genuine = vec![
-        "pub async fn real_index_write() {",
-        "    let key = sp_index_key(tenant);",
-        "    cache.put_index(kind, key, &v);",
-    ];
-    assert!(
-        back_walk_names_a_pinnable_key(&genuine, 2),
-        "the rule must still accept a genuine tenant-wide index write"
-    );
-}
-
-/// The guarded pinned forms name no key at the store, so the rule reads it off
-/// the watch's capture. These used to be skipped outright, which let a pinned
-/// per-object key through as long as an `.await` sat between capture and store.
-#[test]
-fn a_guarded_pinned_store_is_checked_against_its_watchs_key() {
-    let inline = vec![
-        "pub async fn offender() {",
-        "    let watch = cache.generation_for(CacheKind::Lists, &app_detail_key(t, id));",
-        "    let v = fetch().await?;",
-        "    cache.put_index_if_current(watch, &v);",
-    ];
-    assert!(
-        !guarded_pin_watches_a_pinnable_key(&inline, 3),
-        "a guarded pinned store whose watch is on a PER-OBJECT key must be reported"
-    );
-
-    // A pinnable key elsewhere in the function must not excuse it: a bare
-    // back-walk from the capture would find `sp_index_key` and pass.
-    let bound = vec![
-        "async fn offender() {",
-        "    let index = sp_index_key(t);",
-        "    let key = app_detail_key(t, id);",
-        "    let watch = state",
-        "        .cache",
-        "        .generation_for(CacheKind::Lists, &key);",
-        "    let v = fetch().await?;",
-        "    state",
-        "        .cache",
-        "        .put_typed_index_if_current(watch, Arc::clone(&v));",
-    ];
-    assert!(
-        !guarded_pin_watches_a_pinnable_key(&bound, 9),
-        "a per-object key bound to a variable must be resolved, not excused by a nearby index key"
-    );
-
-    // The production shapes: a bound key, and several watches in one function,
-    // each store resolved to its OWN capture.
-    let genuine = vec![
-        "pub async fn list() {",
-        "    let key = mi_key(&tenant_id);",
-        "    let watch = state.cache.generation_for(CacheKind::Lists, &key);",
-        "    let rows = scan().await?;",
-        "    state.cache.put_index_if_current(watch, &rows);",
-    ];
-    assert!(
-        guarded_pin_watches_a_pinnable_key(&genuine, 4),
-        "a guarded store on a tenant-wide index key must pass"
-    );
-    let several = vec![
-        "async fn scan() {",
-        "    let rows_watch = state",
-        "        .cache",
-        "        .generation_for(CacheKind::Lists, &apps_pairing_key(tenant_id));",
-        "    let detail_watch = state",
-        "        .cache",
-        "        .generation_for(CacheKind::Lists, &app_detail_key(tenant_id, id));",
-        "    let rows = fetch().await?;",
-        "    state.cache.put_index_if_current(rows_watch, &rows);",
-        "    state.cache.put_index_if_current(detail_watch, &rows);",
-    ];
-    assert!(
-        guarded_pin_watches_a_pinnable_key(&several, 8),
-        "the store must resolve its own watch, not the nearest capture"
-    );
-    assert!(
-        !guarded_pin_watches_a_pinnable_key(&several, 9),
-        "the per-object watch's store must be reported even beside a pinnable capture"
-    );
-}
-
-/// A store helper takes its watch as a parameter, so its key is decided by its
-/// callers — which the line scan never sees, as the call names neither a pinned
-/// write nor a key.
-#[test]
-fn a_pinned_store_helper_is_checked_through_its_callers() {
-    let helper = "\
-pub(crate) fn sp_index_store_if_current(
-    cache: &Cache,
-    sps: Vec<ServicePrincipal>,
-    watch: IndexWatch<'_>,
-) -> Arc<Vec<ServicePrincipal>> {
-    let shared = Arc::new(sps);
-    cache.put_typed_index_if_current(watch, Arc::clone(&shared));
-    shared
-}
-";
-    let lines: Vec<&str> = helper.lines().collect();
-    assert_eq!(
-        resolve_watch(&lines, 6, &watch_at_store(&lines, 6)),
-        WatchSource::Param {
-            helper: "sp_index_store_if_current".into(),
-            index: 2
-        },
-        "a watch taken as a parameter must resolve to the helper and its argument position"
-    );
-    let helpers = [(
-        "commands/a.rs:7".to_string(),
-        "sp_index_store_if_current".to_string(),
-        2,
-    )];
-    let caller = |key: &str| {
-        format!(
-            "pub async fn reader() {{\n    let watch = state\n        .cache\n        \
-             .generation_for(CacheKind::Lists, &{key});\n    let sps = scan().await?;\n    \
-             Ok(sp_index_store_if_current(&state.cache, sps, watch))\n}}\n"
-        )
-    };
-    let module = |name: &str, src: String| (name.to_string(), src);
-
-    let good = [
-        module("commands/a.rs", helper.to_string()),
-        module("commands/b.rs", caller("sp_index_key(t)")),
-    ];
-    assert_eq!(
-        store_helper_offenders(&good, &helpers),
-        Vec::<String>::new()
-    );
-
-    let per_object = [
-        module("commands/a.rs", helper.to_string()),
-        module("commands/b.rs", caller("app_detail_key(t, id)")),
-    ];
-    assert_eq!(
-        store_helper_offenders(&per_object, &helpers).len(),
-        1,
-        "a caller handing the helper a per-object watch must be reported"
-    );
-
-    let mixed = [
-        module("commands/a.rs", helper.to_string()),
-        module("commands/b.rs", caller("sp_index_key(t)")),
-        module("commands/c.rs", caller("app_name_index_key(t)")),
-    ];
-    assert_eq!(
-        store_helper_offenders(&mixed, &helpers).len(),
-        1,
-        "callers handing one helper watches on different keys must be reported"
-    );
-
-    let uncalled = [module("commands/a.rs", helper.to_string())];
-    assert_eq!(
-        store_helper_offenders(&uncalled, &helpers).len(),
-        1,
-        "a helper with no caller cannot be resolved and must be reported"
-    );
-}
-
 #[test]
 fn a_function_header_is_recognised_at_any_depth_or_visibility() {
     for header in [
@@ -2037,7 +1371,7 @@ const CACHED_ACCESSORS: [&str; 27] = [
 ];
 
 /// First cache read in flattened text: a direct `…cache.get(`,
-/// `…cache.get_typed(` or `…cache.get::<T>(` ([`first_direct_cache_read`]), or
+/// `…cache.get_typed(`, `…cache.get_index(` or `…cache.get::<T>(` ([`first_direct_cache_read`]), or
 /// a call to one of the [`CACHED_ACCESSORS`] that reads the cache on the
 /// caller's behalf.
 fn first_cache_read(flat: &str) -> Option<usize> {
@@ -2050,7 +1384,7 @@ fn first_cache_read(flat: &str) -> Option<usize> {
 }
 
 /// First direct cache read in flattened text: `…cache.get(`,
-/// `…cache.get_typed(` or `…cache.get::<T>(`. A scan rather than a substring
+/// `…cache.get_typed(`, `…cache.get_index(` or `…cache.get::<T>(`. A scan rather than a substring
 /// list because the turbofish carries an arbitrary type between `::<` and `(`
 /// — including nested generics like `Vec<MailScopeEntry>`, whose `>>` defeats
 /// a naive pattern.
@@ -2059,7 +1393,10 @@ fn first_direct_cache_read(flat: &str) -> Option<usize> {
     while let Some(hit) = flat[from..].find("cache.get") {
         let at = from + hit;
         let rest = &flat[at + "cache.get".len()..];
-        if rest.starts_with('(') || rest.starts_with("_typed") || rest.starts_with("::<") {
+        if ["(", "_typed", "_index", "::<"]
+            .iter()
+            .any(|form| rest.starts_with(form))
+        {
             return Some(at);
         }
         from = at + "cache.get".len();
@@ -2155,6 +1492,7 @@ fn the_cache_read_detector_sees_the_forms_rustfmt_actually_produces() {
     // in the tree while the old literal scan reported zero.
     assert!(first_cache_read("state.cache.get(CacheKind::Audit,&k)").is_some());
     assert!(first_cache_read("state.cache.get_typed(CacheKind::Lists,&k)").is_some());
+    assert!(first_cache_read("state.cache.get_index(&k)").is_some());
     assert!(
         first_cache_read("state.cache.get::<Vec<MailScopeEntry>>(CacheKind::Lists,&k)").is_some(),
         "nested generics in the turbofish must not defeat the matcher"
@@ -2508,7 +1846,7 @@ fn the_audit_uses_the_index_only_once_it_is_current() {
 /// &audit_cache_key(…))` → `…_if_current(<w>,`).
 #[test]
 fn the_audit_run_is_cached_only_behind_run_is_cacheable() {
-    const WRITES: [&str; 3] = [".put(", ".put_typed(", ".put_index("];
+    const WRITES: [&str; 3] = [".put(", ".put_typed(", ".put_static_index("];
     const KEY_ARG: &str = "CacheKind::Audit,audit_cache_key(";
     const WATCH: &str = "generation_for(CacheKind::Audit,&audit_cache_key(";
     let mut sites = 0usize;
