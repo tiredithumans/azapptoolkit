@@ -158,6 +158,7 @@ pub fn AuthConfigForm(
             <Input value=tenant_id placeholder="00000000-0000-0000-0000-000000000000" />
         </Field>
         <Button
+            class="auth-config__save"
             appearance=Signal::derive(|| ButtonAppearance::Primary)
             on_click=Box::new(on_submit)
             disabled=Signal::derive(move || busy.get())

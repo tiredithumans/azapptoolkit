@@ -279,7 +279,12 @@ pub fn FederatedTab(#[prop(into)] detail: Signal<Arc<ApplicationDetail>>) -> imp
     };
 
     let preview_line = move |label: &'static str, value: String| {
-        view! { <span class="ui-text row-meta mono">{format!("{label}: {value}")}</span> }
+        view! {
+            <div class="read-grid__item read-grid__item--wide">
+                <dt>{label}</dt>
+                <dd class="mono">{value}</dd>
+            </div>
+        }
     };
 
     view! {
@@ -287,7 +292,13 @@ pub fn FederatedTab(#[prop(into)] detail: Signal<Arc<ApplicationDetail>>) -> imp
             <header class="row-between">
                 <strong>"Federated credentials"</strong>
                 <Button
-                    appearance=Signal::derive(|| ButtonAppearance::Primary)
+                    appearance=Signal::derive(move || {
+                        if add_open.get() {
+                            ButtonAppearance::Secondary
+                        } else {
+                            ButtonAppearance::Primary
+                        }
+                    })
                     on_click=Box::new(move |_| {
                         editing.set(None);
                         add_open.update(|v| *v = !*v);
@@ -429,6 +440,7 @@ pub fn FederatedTab(#[prop(into)] detail: Signal<Arc<ApplicationDetail>>) -> imp
                     // Read-only preview of what will be written — the portal
                     // shows the same auto-populated issuer/subject/audience.
                     <Show when=move || scenario.get() != "other" fallback=|| view! { <></> }>
+                        <dl class="read-grid">
                         {move || preview_line("Issuer", {
                             let v = derived_issuer.get();
                             if v.is_empty() { "—".into() } else { v }
@@ -438,6 +450,7 @@ pub fn FederatedTab(#[prop(into)] detail: Signal<Arc<ApplicationDetail>>) -> imp
                             if v.is_empty() { "—".into() } else { v }
                         })}
                         {move || preview_line("Audience", DEFAULT_AUDIENCE.to_string())}
+                        </dl>
                     </Show>
 
                     <div class="actions-row">

@@ -16,7 +16,7 @@ use leptos::prelude::*;
 
 use crate::bindings::consent::{self, AppPermissionGrantDto};
 use crate::components::audit_dashboard::AuditDashboard;
-use crate::components::ui::{Badge, BadgeTone, Button, ButtonAppearance, Callout};
+use crate::components::ui::{Badge, BadgeTone, Button, ButtonAppearance, Callout, breakable};
 use crate::state::use_session;
 use crate::util::{contains_ignore_case, count_noun};
 
@@ -96,7 +96,7 @@ fn grant_row(session: crate::state::Session, r: AppPermissionGrantDto) -> impl I
                 <div class="permissions-cell__primary">{r.client_display_name.clone()}</div>
             </td>
             <td>
-                <span class="mono">{r.permission.clone()}</span>
+                <span class="mono mono--words">{breakable(&r.permission)}</span>
             </td>
             <td>{r.resource_display_name.clone()}</td>
             <td>

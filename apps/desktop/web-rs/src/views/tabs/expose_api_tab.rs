@@ -24,7 +24,7 @@ use crate::components::directory_search::{DirectoryScope, DirectorySearch};
 use crate::components::modal_shell::ModalShell;
 use crate::components::ui::{
     Badge, BadgeTone, Button, ButtonAppearance, DataTable, DetailLoadError, DetailSkeleton, Field,
-    FormError, Input, Select, Spinner, Textarea,
+    FormError, Input, Select, Spinner, Textarea, breakable,
 };
 use crate::hooks::use_command::use_command;
 use crate::state::use_session;
@@ -455,7 +455,7 @@ fn ExposeApiLoaded(
                         let delete_label = format!("Delete scope {}", s.value);
                         view! {
                             <tr>
-                                <td class="mono">{s.value.clone()}</td>
+                                <td class="mono mono--words">{breakable(&s.value)}</td>
                                 <td>{consent_label(s.r#type.as_deref())}</td>
                                 <td>
                                     {s.admin_consent_display_name.clone().unwrap_or_else(|| "—".into())}

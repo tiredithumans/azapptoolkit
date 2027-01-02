@@ -983,7 +983,8 @@ fn render_group(
                     // that changes the destination count re-labels these rows in the
                     // same tick `flatten_hits` re-indexes them.
                     let idx = move || goto_n.get() + offset + i;
-                    let app_id = hit.app_id.clone();
+                    let app_id = hit.app_id.clone().unwrap_or_default();
+                    let full_id = app_id.clone();
                     let display = hit.display_name.clone();
                     let hit_for_pick = hit.clone();
                     view! {
@@ -999,8 +1000,8 @@ fn render_group(
                         >
                             <TypeChip kind=chip_kind compact=true />
                             <span class="global-search__row-title">{display}</span>
-                            <span class="global-search__row-appid">
-                                {app_id.unwrap_or_default()}
+                            <span class="global-search__row-appid" title=full_id>
+                                {app_id}
                             </span>
                         </button>
                     }

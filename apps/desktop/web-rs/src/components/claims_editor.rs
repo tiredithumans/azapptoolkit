@@ -17,7 +17,7 @@ use crate::bindings::sso::{
     ClaimSchemaEntryDto, ClaimsPolicyDto, ClaimsTransformationDto, DEFAULT_NAME_ID_ATTRIBUTE,
     DEFAULT_SAML_CLAIMS, TransformInputClaimDto, TransformOutputClaimDto, TransformParamDto,
 };
-use crate::components::ui::{Button, ButtonAppearance, Callout, Input, Select};
+use crate::components::ui::{Button, ButtonAppearance, Callout, Input, Select, breakable};
 
 /// The directory `Source` values plus the UI-only `constant` sentinel (a claim
 /// with no source, just a static `Value`).
@@ -591,9 +591,9 @@ pub fn ClaimsEditor(state: ClaimsEditorState) -> impl IntoView {
                             };
                             view! {
                                 <span class="claims-editor__basic-ref-name">{name}</span>
-                                <span class="claims-editor__basic-ref-uri">{uri}</span>
+                                <span class="claims-editor__basic-ref-uri">{breakable(uri)}</span>
                                 <span class="claims-editor__basic-ref-src">
-                                    {format!("user.{src}")}
+                                    {breakable(&format!("user.{src}"))}
                                 </span>
                                 <span class="claims-editor__basic-ref-actions">{action}</span>
                             }

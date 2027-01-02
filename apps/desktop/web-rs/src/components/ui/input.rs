@@ -38,6 +38,9 @@ pub fn Input(
     /// The accessible name, for an input no `<label>` names.
     #[prop(optional, into)]
     aria_label: Option<String>,
+    /// The `autocomplete` attribute, for a box that must not offer past entries.
+    #[prop(optional, into)]
+    autocomplete: Option<String>,
     /// Content drawn inside the box, after the text (a clear button).
     #[prop(optional)]
     suffix: Option<Children>,
@@ -69,6 +72,7 @@ pub fn Input(
                 class="ui-input__input"
                 id=id
                 aria-label=aria_label
+                autocomplete=autocomplete
                 placeholder=move || placeholder.get()
                 node_ref=input_ref
                 prop:value=move || value.get()

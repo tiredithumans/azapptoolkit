@@ -728,7 +728,7 @@ async fn filter_drawer_fields_have_accessible_names() {
         .iter()
         .map(|el| el.get_attribute("aria-label").unwrap_or_default())
         .collect();
-    assert_eq!(names, ["Created before", "Created after"]);
+    assert_eq!(names, ["Created after", "Created before"]);
 
     ts::click_button_labelled("+ Save view");
     ts::wait_for(|| ts::query(".saved-views__input").is_some()).await;
@@ -873,7 +873,7 @@ async fn saved_views_carry_the_date_range_and_clear_it() {
     clear_dates();
     ts::wait_for(|| dates().iter().all(|v| v.is_empty())).await;
     ts::click(".saved-view-chip__apply");
-    ts::wait_for(|| dates() == ["2026-01-10", "2026-01-02"]).await;
+    ts::wait_for(|| dates() == ["2026-01-02", "2026-01-10"]).await;
 
     // A view saved WITHOUT a range clears an active one on apply.
     clear_dates();
@@ -884,7 +884,7 @@ async fn saved_views_carry_the_date_range_and_clear_it() {
     ts::wait_for(|| ts::body_contains("All time")).await;
 
     ts::set_input_value("input[aria-label=\"Created after\"]", "2026-01-02");
-    ts::wait_for(|| dates()[1] == "2026-01-02").await;
+    ts::wait_for(|| dates()[0] == "2026-01-02").await;
     ts::click(".saved-view-chip__apply[aria-label=\"Apply saved view All time\"]");
     ts::wait_for(|| dates().iter().all(|v| v.is_empty())).await;
 }

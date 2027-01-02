@@ -11,7 +11,7 @@ use azapptoolkit_core::audit::{
 use azapptoolkit_core::conditional_access::{LockIneligible, NetworkLock};
 use leptos::prelude::*;
 
-use crate::components::ui::Badge;
+use crate::components::ui::{Badge, breakable};
 use crate::state::use_session;
 use crate::util::fmt_day;
 use crate::views::tabs::app_tab::AppTab;
@@ -259,7 +259,7 @@ pub(super) fn UnscopableChecklist(item: AuditItem) -> impl IntoView {
             let mechanism = g.microsoft_mechanism.map(mechanism_line);
             view! {
                 <li>
-                    <span class="mono">{g.permission.value.clone()}</span>
+                    <span class="mono mono--words">{breakable(&g.permission.value)}</span>
                     " "
                     <Badge label=g.risk.as_str() tone=risk_tone(&g.risk) />
                     <div>{format!("{mark} Network lock: {lock}")} {lock_tail}</div>
