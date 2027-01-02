@@ -191,6 +191,20 @@ a fixpoint, and no `async fn`, `#[tauri::command(async)]`, `async` block or sync
 a writer outside a `spawn_blocking(…)` argument list. Wrappers are followed by name, not type, and
 the `.setup(…)` closure in `lib.rs`, which also runs on the main thread, is not scanned.
 
+**An unreadable file is refused, never overwritten.** `mutate` fails with a typed
+`SettingsUnreadable` inside the `io::Error` (`SettingsUnreadable::find`) when `settings.json` exists
+but can't be read or parsed. `commands::config::settings_write_error` maps it to the code
+`settings_unreadable`, naming the path: damaged JSON (`is_parse_error`) is not retryable, a file that
+couldn't be read is, and the two get different hints. `stored` / `load` are the lenient readers, for
+display only. `AppState::new` reads through `stored_reporting`, so a damaged file is reported
+(`AuthConfigStatus.settings_error`: path, line and column only, because serde's own message quotes
+values) instead of silently read as empty. `save_locked` is private and the only serializer.
+
+**Operator defaults** (`UserSettings.tenant_defaults`, types in `azapptoolkit-core::defaults`, also
+the IPC payload) are saved with `apply_tenant_defaults`, which writes only the operator-editable
+fields and preserves `default_vault` / `app_vaults`: the credential rotation owns those. It
+destructures `TenantDefaults` exhaustively, so a new field doesn't compile until it is decided there.
+
 ### TTL sweeps have slack
 
 `Bucket::evict_if_needed` sweeps expired entries only once the oldest is past `ttl + ttl/8`
@@ -467,7 +481,9 @@ pins both tiers lexically: a command body with an in-place mutation call and no 
 must not name `invalidate_app_lists`. An SP PATCH is in place too: `appRoleAssignmentRequired` and
 the SAML signing-key thumbprint are on no list row, so they take the detail tier, while
 `accountEnabled` is selected into the SP index and shown on the Enterprise list, so it busts the
-list tier. `tags` are selected into the SP index too (the audit reads grant expiries from it), so a
+list tier. Two SP writes need less than the detail tier: the preferred SAML signing key drops only
+the SSO certificate board (a rotate's detail bust is for the key credential it adds), and `notes`
+drops nothing, because no cached surface shows them. `tags` are selected into the SP index too (the audit reads grant expiries from it), so a
 tag write — hiding an app from My Apps, a grant expiry — patches that one row through
 `record_sp_tags` and drops the enterprise projection, never rescanning — the pin reads the indexed fields from the graph
 client's `SP_INDEX_SELECT` rather than listing them by hand. Removing an app's Exchange mailbox
@@ -838,6 +854,61 @@ the stop caught before its first `removePassword`) and the bar says "Checked X o
 tail a Cancel or a dead session never attempted. An app the stop caught part-way is a row coded
 `interrupted` (`dto::bulk::INTERRUPTED`, never re-auth-fatal) unless it already carries a failure,
 and the summary counts those as "stopped part-way".
+
+## HTTP clients: one definition per policy
+
+The Graph, Exchange, ARM and Key Vault clients share these, and a client supplies only what is
+genuinely its own (`ui_hint`, extra variants):
+
+- **Errors.** `core::http_error_enum!` generates the Graph, ARM and Key Vault taxonomy.
+  `ExchangeError` is hand-written, because its `Forbidden { detail, had_diagnostics }` is a struct
+  variant the macro can't express; `azapptoolkit-exchange/tests/error_conformance.rs` pins its
+  `ui_code`, `is_retryable` and `Display` to an instance of the macro. ARM and Key Vault map a status
+  to a variant through `core::http_error::failed_response` (over the `HttpStatusError` the macro
+  emits); Graph keeps its own mapping for the CAE re-mint and the throttle observer. Network errors
+  are worded by `describe_error_chain`, a throttled wait by `ThrottleWait`, error bodies by
+  `sanitize_error_body`.
+- **Retries.** Budget, backoff and loop are `core::http_retry` (`RetryBudget`, `with_retries`), for
+  `$batch` sub-requests and the scoped (explicit-token) writes too; only the one-shot `scoped_get`
+  skips it. Every transport derives its `RetryClass` in a `retry_class_for` helper, and Exchange
+  derives it from the cmdlet verb, since every cmdlet is a POST. Naming a schedule primitive
+  (`MAX_RETRIES`, `next_backoff_ms`, `sleep_before_retry`) outside `http_retry.rs` fails
+  `trust.rs::no_client_open_codes_the_retry_schedule`.
+- **Connect budget.** Every `reqwest::Client::builder()` sets
+  `.connect_timeout(core::http_retry::CONNECT_TIMEOUT)` and `.expect`s its build, never
+  `unwrap_or_default()` or a bare `Client::new()`, which would drop the budget
+  (`trust.rs::every_http_client_has_a_connect_budget`).
+- **Body caps.** `core::http_body::BodyCap`; sizes and reasons are in
+  [DEVELOPMENT.md](../DEVELOPMENT.md#token--secret-security-model).
+- **Ids in paths.** Every id a client splices into a request path, a `$batch` sub-URL or an
+  `@odata.id` is shape-checked in that function first: `validate::require_path_segment` in Graph (one
+  segment, not a GUID check, because assignment, grant, drive and site ids are not GUIDs), and
+  `require_guid` / `require_arm_path` / `validate_*` in ARM and Key Vault. A `$batch` helper checks
+  inside its `checked_sub_urls` closure, so a malformed id is its own `Err(Protocol)` row.
+  `trust.rs::every_client_path_splice_is_shape_checked` sees `/{name}` placeholders in `format!`
+  literals and names each exempt one in its table.
+- **Re-auth-fatal codes.** `core::reauth::REAUTH_FATAL_CODES` is read by both
+  `UiError::is_reauth_fatal()` and `TokenError::is_reauth_fatal()`; adding a code means editing that
+  slice, and every long-running loop stops on it.
+
+## The IPC boundary
+
+`repo_invariants/ipc.rs` pins the registry, the command name, the argument keys and the return type of
+every binding. What else to know:
+
+- A binding calls `invoke_result` from `bindings::ipc`, never `bindings::tauri_bridge` directly: the
+  bridge returns the raw rejection, and the wrapper maps one that is not a `UiError` to the code `ipc`.
+- Event names come only from `azapptoolkit_dto::events` (`crate::dto::events::…` at every emitter,
+  `names::…` in `bindings/events.rs` and the GUI tests).
+  `ipc.rs::event_names_are_never_spelled_by_hand` also fails a name nobody emits or nobody listens to.
+- A `*_not_found` code comes only from `UiError::not_found("<resource>", …)`: never spelled by hand in
+  `validation` / `new`, never on a resource that already ends in `not_found`
+  (`repo_invariants/commands.rs`).
+- Common argument shapes (`TenantArg`, `ObjectIdArgs`, `AppIdArgs`, …) live in `bindings/common.rs`.
+- The `commands/` subdirectories (`applications/`, `audit/`, `exchange/`, `permissions/`, `sso/`)
+  re-export flat, and `restore/` keeps its commands in `restore.rs`, so a `commands::<domain>::name`
+  path doesn't change when a file is split.
+- Exposed app roles round-trip as raw JSON, so the `value: null` SAML default survives byte for byte.
 
 ## The site-sweep cache invalidates on site-permission mutations
 
