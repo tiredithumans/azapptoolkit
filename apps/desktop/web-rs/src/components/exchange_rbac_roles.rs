@@ -28,8 +28,8 @@ pub const RBAC_ONLY_EMPTY_MESSAGE: &str = "No Microsoft Entra application permis
 /// through PowerShell outside the app. A `LocalResource` fetches when it is
 /// created, so call this inside the Permissions tab body — the read then costs
 /// one Exchange call on the first visit to that tab, not on every pane open.
-/// Pass the PANE's reload signal (never the scoping section's own): a pane
-/// reload rebuilds the section anyway, while a section-local refresh must not.
+/// Pass the TAB's reload signal (never the scoping section's own): a tab reload
+/// rebuilds the section anyway, while a section-local refresh must not.
 ///
 /// A principal Exchange has never seen answers `Ok(vec![])` (the client reads
 /// "couldn't be found" as empty), so a never-scoped one renders nothing extra.
