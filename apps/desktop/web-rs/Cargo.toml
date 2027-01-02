@@ -9,6 +9,10 @@ publish = false
 
 # Excluded from the root workspace because it targets `wasm32-unknown-unknown`
 # only and depends on git-only crates (see `/Cargo.toml` `exclude`).
+# The empty table makes it a workspace of its own. Without it Cargo looks on past
+# that `exclude`, and in a git worktree under `.claude/worktrees/` it then finds
+# the outer clone's workspace and refuses to build.
+[workspace]
 
 # The workspace exclusion is a BUILD-target decision, not a security-posture one.
 # `[workspace.lints.rust] unsafe_code = "deny"` in `/Cargo.toml` is described

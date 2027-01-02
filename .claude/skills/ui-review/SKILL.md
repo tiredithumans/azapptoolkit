@@ -44,9 +44,6 @@ many states has several pages), every picture at full size in `shots/`, and `cut
 that are cut off. A picture and `cut.txt` end where the window does; the "tall" size shows what is
 further down. The blue demo banner on top is not in the app.
 
-In a worktree under `.claude/worktrees/` this build stops with "believes it's in a workspace": Cargo
-finds the clone around it. Build the branch in a worktree outside the clone and draw that `dist`.
-
 The demo starts signed in, so the screens before sign-in are never in it; use `just dev` for those.
 
 The sample answers come from `apps/desktop/web-rs/src/demo/`. A state they cannot show is made with
