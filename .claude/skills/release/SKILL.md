@@ -107,7 +107,8 @@ release with ONE aggregated `latest.json` + `SHA256SUMS`.
 ## 6. Verify the draft
 
 Wait until the whole `release.yml` run is green, `update-test` included: the draft can be there
-before that job has shown that the new version can still update itself. A macOS job `cancelled` with
+before that job has shown that the new version can still update itself. `update-test-macos` is
+`skipped` when the macOS build passed that test itself. A macOS job `cancelled` with
 "not acquired by Runner" makes the run red, but nothing failed: `retry-macos.yml` asks again, up to
 five times. After that, `gh run rerun <run> --failed`. Then:
 
@@ -115,7 +116,8 @@ five times. After that, `gh run rerun <run> --failed`. Then:
 just verify-draft vX.Y.Z    # prints ok or FAIL for each check
 ```
 
-Any `FAIL` means the draft is not published.
+Any `FAIL` means the draft is not published. `no macOS test result` is the one that a re-run can
+clear: re-run that job on the tag's commit as in step 5, then check again.
 
 ## 7. Pre-publish checklist (human gates — surface, never skip silently)
 

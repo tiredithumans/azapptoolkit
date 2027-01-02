@@ -242,5 +242,19 @@ else
     bad "still building for this tag: run ${going//$'\n'/, }"
 fi
 
+# No pull request waits for the macOS tests, and GitHub often has no machine for
+# them: v0.37.1 went out without a result. A commit can have several, from a
+# push and from the weekly run. One has to have passed and none may have failed.
+macos=$(gh api -X GET "repos/$REPO/commits/$commit/check-runs" \
+    -f check_name='Rust workspace (macos-latest)' -F per_page=100 \
+    --jq '.check_runs[] | select(.app.slug == "github-actions") | "\(.status) \(.conclusion)"')
+if grep -qE '^completed (failure|timed_out)$' <<< "$macos"; then
+    bad "the macOS tests failed on that commit"
+elif grep -qx 'completed success' <<< "$macos"; then
+    ok "the macOS tests passed on that commit"
+else
+    bad "no macOS test result on that commit yet: ${macos:-never started}"
+fi
+
 if [ "$failed" = 0 ]; then echo "verify-draft OK: $tag"; else echo "verify-draft FAILED: $tag"; fi
 exit "$failed"

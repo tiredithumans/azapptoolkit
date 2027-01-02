@@ -400,7 +400,7 @@ re-set the secrets:
    GitHub Actions as secrets — see table below.
 4. Tag the release; the workflow in `.github/workflows/release.yml`
    produces signed artifacts and a **draft** release. The draft appears
-   before `update-test` ends, so wait until the whole run is green.
+   before the update tests end, so wait until the whole run is green.
    Review the generated notes (paste the matching `CHANGELOG.md` entry),
    run `just verify-draft vX.Y.Z`, then publish — nothing reaches the
    updater endpoint until you do.

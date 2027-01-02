@@ -3,8 +3,8 @@ name: Retry lost macOS jobs
 # GitHub regularly has no macOS machine free. It then cancels the job after 15
 # minutes with the annotation "The job was not acquired by Runner", and nothing
 # asks again: 27 of 211 macOS jobs in six weeks, five times in a row on #488.
-# This re-runs such a job, up to five times. The release build waits for a Mac
-# twice, to build and to test the update: v0.40.0 lost one at each.
+# This re-runs such a job, up to five times. The release build needs a Mac
+# to build, and a second one only when that one could not test the update.
 #
 # Only that annotation counts. A job that failed, timed out or was superseded is
 # never re-run here, so this cannot hide a flaky or a broken test.
