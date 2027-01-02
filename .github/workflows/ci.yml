@@ -52,12 +52,22 @@ jobs:
   #     It runs on every OS and skips per step instead.
   # Non-PR/push events (schedule, manual dispatch) always report code=true so
   # audit/deny still run.
+  #
+  # A merge whose PR already passed on the identical tree also reports code=false:
+  # only what no PR had to pass still runs, the macOS leg (`rust_os`) and the
+  # secrets scan. scripts/pr-proved-push.sh decides, and any doubt is a full run.
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read # the PR's results
     outputs:
       code: ${{ steps.detect.outputs.code }}
+      # What the `rust` job builds on, and whether it builds at all.
+      rust: ${{ steps.detect.outputs.rust }}
+      rust_os: ${{ steps.detect.outputs.rust_os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,6 +77,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set -uo pipefail
           # Default to running the full suite. Only an event with a diff that we
@@ -97,8 +109,13 @@ jobs:
               echo "diff failed for range '${range[*]}' — running full CI"
             fi
           fi
-          echo "code=$code"
-          echo "code=$code" >> "$GITHUB_OUTPUT"
+          rust=$code
+          rust_os='["ubuntu-latest","windows-latest","macos-latest"]'
+          if [ "$EVENT" = "push" ] && [ "$code" = "true" ] && scripts/pr-proved-push.sh; then
+            code=false
+            rust_os='["macos-latest"]'
+          fi
+          printf '%s\n' "code=$code" "rust=$rust" "rust_os=$rust_os" | tee -a "$GITHUB_OUTPUT"
 
   rust:
     name: Rust workspace (${{ matrix.os }})
@@ -114,16 +131,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # All three, or macOS alone on a merge its PR already proved.
+        os: ${{ fromJSON(needs.changes.outputs.rust_os) }}
     steps:
       # Docs-only change: skip every step below (checkout included) but let the
       # job succeed, so the required "Rust workspace (...)" contexts still report.
       # Unlike the other jobs this is a matrix, so it cannot skip at job level
       # (see the `changes` job comment).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.rust == 'true'
       - name: Skip notice (docs-only change)
-        if: needs.changes.outputs.code != 'true'
+        if: needs.changes.outputs.rust != 'true'
         run: echo "Docs-only change — backend build/test skipped."
       # Match the pinned MSRV in rust-toolchain.toml (which rustup honors for the
       # actual build regardless of this line) so the installed toolchain is not
@@ -132,17 +150,17 @@ jobs:
       # when one is missing, pin the `X.Y.0` ref and rustup installs the exact
       # rust-toolchain.toml patch.
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.rust == 'true'
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.rust == 'true'
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.rust == 'true'
         with:
           tool: just
       - name: Install system deps (Linux)
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.code == 'true'
+        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
         # A stalled mirror once held this step for the job's whole 30 minutes: give
         # up on a silent connection, try it again, and bound the step.
         timeout-minutes: 10
@@ -152,18 +170,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
       - name: fmt
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.rust == 'true'
         run: just fmt-check
       - name: clippy
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.rust == 'true'
         run: just clippy
       # rustdoc is not covered by clippy, and the intra-doc deny in
       # [workspace.lints.rustdoc] only fires here (review F300).
       - name: doc
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.rust == 'true'
         run: just doc
       - name: test
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.rust == 'true'
         run: just test
 
   # The frontend gates run as three parallel jobs. In one job they were the whole
@@ -218,6 +236,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/desktop/web-rs
+          # The cache key does not see the justfile, where `web-test` sets its
+          # opt-level. Change this word when that build's settings change, or the
+          # old dependencies keep being restored and every run rebuilds them.
+          key: opt0
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: just
