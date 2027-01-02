@@ -6,6 +6,12 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+## [0.40.4] - 2027-01-02
+
+### Changed
+
+- Updated third-party dependencies.
+
 ### Fixed
 
 - On Linux, saving and loading your sign-in no longer fails after the desktop keyring restarts.
