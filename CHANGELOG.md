@@ -6,6 +6,10 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+### Changed
+
+- Opening a managed identity is faster: its Azure and Exchange data load when you open their tab.
+
 ## [0.40.4] - 2027-01-02
 
 ### Changed

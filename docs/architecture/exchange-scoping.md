@@ -154,7 +154,7 @@ reads a manifest). Those verdicts are keyed on what the principal still *holds*,
 service principal holds nothing: the scoped grant strips the org-wide Entra grant and there is no
 manifest to declare in. So the MI and enterprise Permissions tabs also read the principal's role
 assignments on first visit (`components::exchange_rbac_roles::use_exchange_role_assignments` →
-`list_exchange_role_assignments`, uncached, re-read on the pane's reload), list them in an
+`list_exchange_role_assignments`, uncached, re-read on the tab's reload), list them in an
 "Exchange RBAC roles" table, and show `ExchangeScopingSection` when a mail value is held **or** a
 role assignment exists. With no held mail value the section is in its RBAC-only mode: no grant
 controls (the backend refuses a grant with nothing to derive roles from, `no_scopable_permission`),

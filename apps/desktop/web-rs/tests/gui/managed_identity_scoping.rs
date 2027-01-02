@@ -16,6 +16,8 @@ use azapptoolkit_dto::managed_identity::{
 use azapptoolkit_web_rs::test_support::{self as ts, fixtures};
 use azapptoolkit_web_rs::views::managed_identities::ManagedIdentityDetailWindow;
 
+const REVOKE: &str = "[aria-label='Revoke permission User.Read.All on Microsoft Graph']";
+
 fn mi_grant_result() -> GrantManagedIdentityResult {
     GrantManagedIdentityResult {
         managed_identity_id: "mi-0".to_string(),
@@ -37,6 +39,24 @@ async fn mount_mi_permissions_with(
     grants: Vec<AppRoleGrantDto>,
     expiries: Vec<azapptoolkit_core::audit::GrantExpiry>,
 ) -> ts::Mounted {
+    mock_mi(grants, expiries);
+    let m = mount_window();
+    // Land the pane on its Permissions tab (consumed once on mount, before the
+    // window's resource resolves and mounts the pane).
+    m.session.last_mi_tab.set("permissions".to_string());
+    ts::wait_for(|| ts::body_contains("Current permissions")).await;
+    m
+}
+
+/// Mount the detail window for `mi-0`. The pane opens on Overview.
+fn mount_window() -> ts::Mounted {
+    ts::mount_view(|| {
+        view! { <ManagedIdentityDetailWindow mi_id=Signal::derive(|| "mi-0".to_string()) /> }
+    })
+}
+
+/// Reset, then mock everything the window and its tabs read.
+fn mock_mi(grants: Vec<AppRoleGrantDto>, expiries: Vec<azapptoolkit_core::audit::GrantExpiry>) {
     ts::reset();
     ts::mock_ok(
         "list_managed_identities",
@@ -68,15 +88,97 @@ async fn mount_mi_permissions_with(
         "list_resource_permissions",
         &fixtures::graph_resource_permissions(&["Mail.Read", "User.Read.All"]),
     );
+}
 
-    let m = ts::mount_view(|| {
-        view! { <ManagedIdentityDetailWindow mi_id=Signal::derive(|| "mi-0".to_string()) /> }
-    });
-    // Land the pane on its Permissions tab (consumed once on mount, before the
-    // window's resource resolves and mounts the pane).
-    m.session.last_mi_tab.set("permissions".to_string());
-    ts::wait_for(|| ts::body_contains("Current permissions")).await;
-    m
+/// What the Permissions and Azure tabs read when they mount.
+const TAB_READS: [&str; 4] = [
+    "list_held_app_role_grants",
+    "get_grant_expiries",
+    "list_exchange_role_assignments",
+    "list_managed_identity_azure_roles",
+];
+
+fn tab_reads() -> [usize; 4] {
+    TAB_READS.map(ts::call_count)
+}
+
+/// Opening an identity lands on Overview, which shows the identity alone. The
+/// Azure scan costs a call per subscription, so it waits for its tab.
+#[wasm_bindgen_test]
+async fn opening_an_identity_reads_only_its_overview() {
+    mock_mi(Vec::new(), Vec::new());
+    let _m = mount_window();
+    ts::wait_for(|| ts::body_contains("Object ID")).await;
+    ts::tick().await;
+    assert_eq!(tab_reads(), [0, 0, 0, 0]);
+
+    ts::click_button_labelled("Azure RBAC");
+    ts::wait_for(|| ts::body_contains("No Azure role assignments found")).await;
+    assert_eq!(tab_reads(), [0, 0, 0, 1]);
+
+    ts::click_button_labelled("Permissions");
+    ts::wait_for(|| ts::body_contains("This identity holds no application permissions.")).await;
+    assert_eq!(tab_reads(), [1, 1, 1, 1]);
+}
+
+/// A Refresh rebuilds the pane, and the open tab re-reads by mounting again: a
+/// tab resource that also tracked the window's reload would read twice.
+#[wasm_bindgen_test]
+async fn a_refresh_reads_the_open_tab_once() {
+    mock_mi(Vec::new(), Vec::new());
+    ts::mock_ok("invalidate_list_cache", &());
+    let _m = mount_window();
+    ts::wait_for(|| ts::body_contains("Object ID")).await;
+    ts::click_button_labelled("Azure RBAC");
+    ts::wait_for(|| ts::body_contains("No Azure role assignments found")).await;
+
+    ts::click("[aria-label='Refresh this application']");
+    ts::wait_for(|| ts::call_count("list_managed_identities") == 2).await;
+    ts::wait_for(|| ts::body_contains("No Azure role assignments found")).await;
+    for _ in 0..5 {
+        ts::tick().await;
+    }
+    assert_eq!(tab_reads(), [0, 0, 0, 2]);
+
+    ts::click_button_labelled("Permissions");
+    ts::wait_for(|| ts::body_contains("This identity holds no application permissions.")).await;
+    ts::click("[aria-label='Refresh this application']");
+    ts::wait_for(|| ts::call_count("list_managed_identities") == 3).await;
+    ts::wait_for(|| ts::body_contains("This identity holds no application permissions.")).await;
+    for _ in 0..5 {
+        ts::tick().await;
+    }
+    assert_eq!(tab_reads(), [2, 2, 2, 2]);
+}
+
+/// A revoke started while a Refresh is about to rebuild the pane would land on
+/// a disposed tab: no toast, and a list that may still show the grant.
+#[wasm_bindgen_test]
+async fn a_refresh_in_flight_holds_the_revoke_button() {
+    use wasm_bindgen::JsCast;
+    let revoke_disabled =
+        || ts::query(REVOKE).map(|b| b.unchecked_into::<web_sys::HtmlButtonElement>().disabled());
+    let _m =
+        mount_mi_permissions_with(vec![fixtures::held_grant("User.Read.All")], Vec::new()).await;
+    ts::wait_for(|| revoke_disabled() == Some(false)).await;
+    ts::mock_pending("invalidate_list_cache");
+    ts::click("[aria-label='Refresh this application']");
+    ts::wait_for(|| revoke_disabled() == Some(true)).await;
+    ts::resolve_pending("invalidate_list_cache", &());
+    ts::wait_for(|| revoke_disabled() == Some(false)).await;
+}
+
+/// The SharePoint section shows `Sites.Selected` reach only: an org-wide
+/// `Sites.*` grant has no per-site list, unlike on the enterprise tab.
+#[wasm_bindgen_test]
+async fn only_sites_selected_offers_the_sharepoint_section() {
+    let _m =
+        mount_mi_permissions_with(vec![fixtures::held_grant("Sites.Read.All")], Vec::new()).await;
+    ts::wait_for(|| ts::body_contains("Sites.Read.All")).await;
+    assert!(!ts::body_contains("SharePoint site access"));
+    let _m =
+        mount_mi_permissions_with(vec![fixtures::held_grant("Sites.Selected")], Vec::new()).await;
+    ts::wait_for(|| ts::body_contains("SharePoint site access")).await;
 }
 
 /// The button and the form replace each other, so whichever leaves takes the
@@ -190,4 +292,38 @@ async fn a_managed_identitys_held_grant_shows_and_edits_its_expiry() {
             .unchecked_into();
     button.click();
     ts::wait_for(|| ts::body_contains("Expiry for User.Read.All")).await;
+}
+
+/// Revoking a held grant names it, deletes that assignment, and re-reads the
+/// held list once.
+#[wasm_bindgen_test]
+async fn revoking_a_managed_identitys_grant_confirms_it_and_rereads_the_list() {
+    let grant = fixtures::held_grant("User.Read.All");
+    let m = mount_mi_permissions_with(vec![grant.clone()], Vec::new()).await;
+    ts::wait_for(|| ts::query(REVOKE).is_some()).await;
+    ts::mock_ok("revoke_app_role_assignment", &());
+
+    ts::click(REVOKE);
+    ts::wait_for(|| ts::body_contains("Revokes this managed identity's held app-role assignment"))
+        .await;
+    assert_eq!(ts::text(".confirm-dialog__subject"), "User.Read.All");
+    assert_eq!(ts::call_count("revoke_app_role_assignment"), 0);
+
+    ts::mock_ok("list_held_app_role_grants", &Vec::<AppRoleGrantDto>::new());
+    ts::click_button_labelled_in(".modal", "Revoke");
+    ts::wait_for(|| ts::body_contains("This identity holds no application permissions.")).await;
+
+    let call = ts::last_call("revoke_app_role_assignment").unwrap();
+    assert_eq!(call.arg_str("servicePrincipalId").as_deref(), Some("mi-0"));
+    assert_eq!(
+        call.arg_str("assignmentId").as_deref(),
+        Some(grant.assignment_id.as_str())
+    );
+    assert!(ts::query(".modal").is_none(), "the dialog closed");
+    assert!(
+        m.session
+            .toasts
+            .with_untracked(|t| t.iter().any(|t| t.message == "Revoked User.Read.All."))
+    );
+    assert_eq!(ts::call_count("list_held_app_role_grants"), 2);
 }

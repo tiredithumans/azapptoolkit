@@ -44,13 +44,14 @@ apps/desktop/src-tauri/gen/
 .opencode
 
 # Shared agent contract — committed and hand-tailored to this repo (see AGENTS.md).
-# Everything under .claude/ is ignored EXCEPT the shared hooks, skills, rules, and
-# settings; per-user overrides go in .claude/settings.local.json and stay ignored,
+# Everything under .claude/ is ignored EXCEPT the shared hooks, skills, rules,
+# agents and settings; per-user overrides go in .claude/settings.local.json and stay ignored,
 # as does the hooks' once-per-session scratch under .claude/.cache/.
 .claude/*
 !.claude/hooks/
 !.claude/skills/
 !.claude/rules/
+!.claude/agents/
 !.claude/settings.json
 
 # Local multi-agent review scratch artifacts (comprehensive-review skill)

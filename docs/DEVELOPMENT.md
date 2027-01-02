@@ -185,8 +185,8 @@ deliberately:
    nothing in either tree. The fallback when a bump must land before an upstream fix is a
    `[patch.crates-io]` to a fixed fork, which also needs a `deny.toml` `allow-git` entry.
 2. Advance `rust-toolchain.toml`, the `rust-version` in `/Cargo.toml` and
-   `apps/desktop/web-rs/Cargo.toml` (when the MSRV moves), and the six `dtolnay/rust-toolchain`
-   SHA pins across `.github/workflows/` together (precedent: the 0.30.2 "Changed" entry).
+   `apps/desktop/web-rs/Cargo.toml` (when the MSRV moves), and every `dtolnay/rust-toolchain`
+   SHA pin across `.github/workflows/` together (precedent: the 0.30.2 "Changed" entry).
 3. Run `just verify-full`.
 
 ## Packaging installers
@@ -470,12 +470,34 @@ same recipes you run locally, so CI and local builds can't drift:
   the frontend's own lockfile), `just deny` + `just web-deny` (license/source/bans for both trees)
   and `just machete` (declared-but-unused dependencies, both trees). A daily run on `main` repeats
   this group, so a new advisory shows up there before it turns an unrelated PR red
+- CodeQL (`codeql.yml`) is separate and not required: it scans `main` once a week, or by hand from the
+  Actions tab
 
 Every one of these is required to merge except `Rust workspace (macos-latest)`. GitHub regularly has
 no macOS machine and cancels that job after 15 minutes, which blocked #488 for over an hour. It still
 runs on every PR and push, `retry-macos.yml` asks again for a machine (up to five times, and only for
 that error), and a release is tagged only once it has passed on `main` (`.claude/skills/release` §5).
 A macOS-only break can therefore reach `main`; `just verify` on a Mac is what catches it earlier.
+
+On a push to `main` whose PR passed on the identical tree, only the macOS leg and the secrets scan run
+again. `scripts/pr-proved-push.sh` decides, and anything it cannot prove gets the full run, as does a
+change to a manifest, a lockfile, the toolchain or `ci.yml`: `main`'s runs fill the caches every PR
+restores. To refill them by hand, start the CI workflow on `main` from the Actions tab.
+
+How the runs are gated (each rule pinned by the named test in `repo_invariants/release.rs`):
+
+- **Docs-only changes skip the compile jobs** (`*.md`, `docs/`, `.claude/`), and every required check
+  still reports. A file that a test reads with `include_str!` counts as code, because a change to it
+  can break `just test`: those are the exceptions arm of the change detector in `ci.yml`
+  (`docs_only_ci_detector_runs_the_tests_that_pin_docs`).
+- **Only a PR's runs share a concurrency group** (`a_newer_run_cancels_only_a_pull_requests_run`).
+  Re-running an old run cancels a newer one that is still going, so re-run one only when nothing newer
+  on that PR is queued or running. On `main` no run cancels another.
+- **The required frontend check needs every `web-*` job** (`the_frontend_check_covers_every_frontend_job`).
+- **`just verify-full` runs every recipe `ci.yml` runs** (`verify_full_runs_every_gate_ci_runs`).
+
+`just machete` fails on a dependency that is declared but not used. One that only a macro names goes in
+`[package.metadata.cargo-machete] ignored`, with a comment naming the macro.
 
 `.github/workflows/release.yml` runs on `v*` tags: a `guard` job (tag ⇔ manifests, updater pubkey,
 RustSec) → a 3-OS build matrix (Windows NSIS + MSI, macOS Apple Silicon `.dmg` + `.app.tar.gz`,
