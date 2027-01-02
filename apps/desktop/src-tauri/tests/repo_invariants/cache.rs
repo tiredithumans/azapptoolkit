@@ -1325,7 +1325,7 @@ fn flatten_out_whitespace(body: &str) -> (String, Vec<usize>) {
 /// the accessor definitions: a new `*_cached` / `*_hit` accessor, or a new Graph
 /// client read-through, that is missing here would make every command reading
 /// through it invisible to this rule.
-const CACHED_ACCESSORS: [&str; 27] = [
+const CACHED_ACCESSORS: [&str; 28] = [
     "sp_index_cached(",
     "app_name_index_cached(",
     "apps_pairing_cached(",
@@ -1348,6 +1348,8 @@ const CACHED_ACCESSORS: [&str; 27] = [
     // command and its Home counts command (`enterprise_application.rs`,
     // `managed_identity.rs`).
     "enterprise_rows_cached(",
+    // The scan behind `list_app_permission_grants` (`consent.rs`).
+    "app_permission_rows_cached(",
     "managed_identity_rows_cached(",
     // The Graph client's read-throughs, whatever their names: each hit returns
     // before any token is minted, so a command answering through one answers
