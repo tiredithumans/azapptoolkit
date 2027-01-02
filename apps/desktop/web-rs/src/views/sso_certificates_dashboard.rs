@@ -24,7 +24,9 @@ use crate::bindings::sso::{self, RolloverPhase, SsoCertificateRowDto};
 use crate::components::audit_dashboard::AuditDashboard;
 use crate::components::bulk_action_bar::{BulkAction, BulkActionBar};
 use crate::components::select_all_bar::RowCheck;
-use crate::components::ui::{Badge, BadgeTone, Button, ButtonAppearance, Callout, CopyableId};
+use crate::components::ui::{
+    Badge, BadgeTone, Button, ButtonAppearance, Callout, CopyableId, RowOpenButton,
+};
 use crate::state::use_session;
 use crate::util::{
     EXPIRY_CRITICAL_DAYS as CRITICAL_DAYS, contains_ignore_case, credential_status_badge,
@@ -268,14 +270,11 @@ fn sso_cert_row(
                 }}
             </td>
             <td class="cell-mid">
-                <Button
-                    appearance=Signal::derive(|| ButtonAppearance::Subtle)
+                <RowOpenButton
                     on_click=Box::new(move |_| {
                         session.open_enterprise_on_tab(sp_id.clone(), "sso")
                     })
-                >
-                    "Open"
-                </Button>
+                />
             </td>
         </tr>
     }

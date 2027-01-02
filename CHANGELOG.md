@@ -9,6 +9,12 @@ After 0.34.1, each change is one line written for the person using the app.
 ### Changed
 
 - Opening a managed identity is faster: its Azure and Exchange data load when you open their tab.
+- Every Fix dialog on the Security tab now names the app it will change.
+
+### Fixed
+
+- Application permissions shows an error when Microsoft Graph can't be read, not "No permissions yet".
+- Pressing Enter on a row of the Security tables opens the app instead of copying its ID.
 
 ## [0.40.4] - 2027-01-02
 

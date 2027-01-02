@@ -24,7 +24,7 @@ use azapptoolkit_core::models::AdminConsentRequestPolicy;
 use azapptoolkit_core::scoping::{
     MICROSOFT_GRAPH_APP_ID, OFFICE365_EXCHANGE_ONLINE_APP_ID, OFFICE365_SHAREPOINT_ONLINE_APP_ID,
 };
-use azapptoolkit_graph::GraphError;
+use azapptoolkit_graph::{GraphClient, GraphError};
 
 use crate::commands::applications::sp_index_cached;
 use crate::commands::export::csv_field;
@@ -185,43 +185,37 @@ pub async fn list_app_permission_grants(
     // resource SP and `list_app_role_assigned_to_cached`) without a token, and
     // `graph_for` only builds token adapters, so it is not a session proof.
     crate::commands::session::prove_tenant_session(&state, &tenant_id)?;
-    let client = state.graph_for(&tenant_id);
+    app_permission_rows_cached(&state.graph_for(&tenant_id)).await
+}
 
+/// The scan behind [`list_app_permission_grants`].
+async fn app_permission_rows_cached(
+    client: &GraphClient,
+) -> Result<Vec<AppPermissionGrantDto>, UiError> {
     // Scan the resources concurrently — one appRoleAssignedTo call each. A
-    // resource absent from the tenant (or a failed call) yields no rows, never
-    // a hard error.
-    let per_resource = futures_util::future::join_all(SCANNED_RESOURCE_APP_IDS.iter().map(
-        |&resource_app_id| {
-            let client = client.clone();
-            async move {
-                let resource = match client.resolve_resource_sp(resource_app_id).await {
-                    Ok(Some(sp)) => sp,
-                    Ok(None) => return Vec::new(),
-                    Err(err) => {
-                        tracing::warn!(?err, resource = %resource_app_id, "app-permission scan: resource resolve failed; skipping");
-                        return Vec::new();
-                    }
-                };
-                let role_map: HashMap<String, String> = resource
-                    .app_roles
-                    .iter()
-                    .map(|r| (r.id.clone(), r.value.clone()))
-                    .collect();
-                let resource_display_name = resource.display_name.clone();
-                let assignments = match client.list_app_role_assigned_to_cached(&resource.id).await {
-                    Ok(a) => a,
-                    Err(err) => {
-                        tracing::warn!(?err, resource = %resource_app_id, "app-permission scan: appRoleAssignedTo failed; skipping");
-                        return Vec::new();
-                    }
-                };
+    // resource absent from the tenant yields no rows. One that could not be
+    // read fails the scan: a list without its rows would read as "nobody holds
+    // anything there".
+    let per_resource = futures_util::future::try_join_all(SCANNED_RESOURCE_APP_IDS.iter().map(
+        |&resource_app_id| async move {
+            let Some(resource) = client.resolve_resource_sp(resource_app_id).await? else {
+                return Ok(Vec::new());
+            };
+            let role_map: HashMap<&str, &str> = resource
+                .app_roles
+                .iter()
+                .map(|r| (r.id.as_str(), r.value.as_str()))
+                .collect();
+            let assignments = client
+                .list_app_role_assigned_to_cached(&resource.id)
+                .await?;
+            Ok::<_, GraphError>(
                 assignments
                     .into_iter()
                     .map(|a| {
                         let permission = role_map
-                            .get(&a.app_role_id)
-                            .cloned()
-                            .unwrap_or_else(|| a.app_role_id.clone());
+                            .get(a.app_role_id.as_str())
+                            .map_or_else(|| a.app_role_id.clone(), |v| (*v).to_string());
                         let risk = permission_risk(&permission).to_string();
                         let pid = a.principal_id;
                         let name = a.principal_display_name.unwrap_or_else(|| pid.clone());
@@ -229,15 +223,15 @@ pub async fn list_app_permission_grants(
                             client_sp_id: pid,
                             client_display_name: name,
                             permission,
-                            resource_display_name: resource_display_name.clone(),
+                            resource_display_name: resource.display_name.clone(),
                             risk,
                         }
                     })
-                    .collect::<Vec<_>>()
-            }
+                    .collect::<Vec<_>>(),
+            )
         },
     ))
-    .await;
+    .await?;
 
     let mut rows: Vec<AppPermissionGrantDto> = per_resource.into_iter().flatten().collect();
     rows.sort_by(|a, b| {
@@ -361,7 +355,12 @@ fn consent_posture_from(
 
 #[cfg(test)]
 mod tests {
+    use azapptoolkit_core::cache::Cache;
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
     use super::*;
+    use crate::commands::test_support::{dead_token, mock_graph, mock_graph_with};
 
     fn row(client: &str, risky: &[&str]) -> OAuth2GrantDto {
         OAuth2GrantDto {
@@ -411,6 +410,138 @@ mod tests {
             permission_risk("00000000-0000-0000-0000-000000000000"),
             "low"
         );
+    }
+
+    /// The resource API a scan asks for, answering as the service principal `id`.
+    async fn mount_resource(server: &MockServer, app_id: &str, id: &str, name: &str) {
+        Mock::given(method("GET"))
+            .and(path("/v1.0/servicePrincipals"))
+            .and(query_param("$filter", format!("appId eq '{app_id}'")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "value": [{
+                    "id": id, "appId": app_id, "displayName": name,
+                    "appRoles": [{
+                        "id": format!("role-{id}"), "value": "Directory.ReadWrite.All",
+                        "displayName": "x", "isEnabled": true,
+                        "allowedMemberTypes": ["Application"]
+                    }]
+                }]
+            })))
+            .mount(server)
+            .await;
+    }
+
+    /// Who holds a permission on the service principal `id`.
+    async fn mount_holders(server: &MockServer, id: &str, answer: ResponseTemplate) {
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1.0/servicePrincipals/{id}/appRoleAssignedTo"
+            )))
+            .respond_with(answer)
+            .mount(server)
+            .await;
+    }
+
+    fn one_holder(id: &str) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "value": [{
+                "id": format!("grant-{id}"), "appRoleId": format!("role-{id}"),
+                "principalId": "sp-crm", "principalDisplayName": "Contoso CRM",
+                "principalType": "ServicePrincipal", "resourceId": id
+            }]
+        }))
+    }
+
+    fn refused() -> ResponseTemplate {
+        ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "error": { "code": "Authorization_RequestDenied", "message": "Insufficient privileges" }
+        }))
+    }
+
+    async fn mount_all_resources(server: &MockServer) {
+        mount_resource(
+            server,
+            MICROSOFT_GRAPH_APP_ID,
+            "sp-graph",
+            "Microsoft Graph",
+        )
+        .await;
+        mount_resource(
+            server,
+            OFFICE365_EXCHANGE_ONLINE_APP_ID,
+            "sp-exo",
+            "Exchange",
+        )
+        .await;
+        mount_resource(
+            server,
+            OFFICE365_SHAREPOINT_ONLINE_APP_ID,
+            "sp-spo",
+            "SharePoint",
+        )
+        .await;
+    }
+
+    /// An empty list reads as "this tenant has none", so a refused read is an
+    /// error, even when the other resources answered.
+    #[tokio::test]
+    async fn a_resource_whose_holders_cannot_be_read_fails_the_scan() {
+        let server = MockServer::start().await;
+        mount_all_resources(&server).await;
+        mount_holders(&server, "sp-graph", refused()).await;
+        mount_holders(&server, "sp-exo", one_holder("sp-exo")).await;
+        mount_holders(&server, "sp-spo", one_holder("sp-spo")).await;
+        let scan = app_permission_rows_cached(&mock_graph(&server)).await;
+        assert_eq!(scan.unwrap_err().code, "forbidden");
+    }
+
+    #[tokio::test]
+    async fn a_resource_that_cannot_be_looked_up_fails_the_scan() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/servicePrincipals"))
+            .respond_with(refused())
+            .mount(&server)
+            .await;
+        let scan = app_permission_rows_cached(&mock_graph(&server)).await;
+        assert_eq!(scan.unwrap_err().code, "forbidden");
+    }
+
+    /// The code is what raises the re-authenticate prompt.
+    #[tokio::test]
+    async fn a_dead_session_reaches_the_screen() {
+        let server = MockServer::start().await;
+        let client = mock_graph_with(&server, dead_token(), Cache::new());
+        let scan = app_permission_rows_cached(&client).await;
+        assert!(scan.unwrap_err().is_reauth_fatal());
+    }
+
+    /// A tenant without SharePoint has no service principal for it: nothing to
+    /// read there, and no reason to hide the rest.
+    #[tokio::test]
+    async fn a_resource_the_tenant_does_not_have_adds_no_rows() {
+        let server = MockServer::start().await;
+        mount_resource(
+            &server,
+            MICROSOFT_GRAPH_APP_ID,
+            "sp-graph",
+            "Microsoft Graph",
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/servicePrincipals"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "value": [] })),
+            )
+            .mount(&server)
+            .await;
+        mount_holders(&server, "sp-graph", one_holder("sp-graph")).await;
+        let rows = app_permission_rows_cached(&mock_graph(&server))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].client_display_name, "Contoso CRM");
+        assert_eq!(rows[0].risk, "high");
     }
 
     #[test]

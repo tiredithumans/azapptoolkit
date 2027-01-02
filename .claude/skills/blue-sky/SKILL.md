@@ -35,8 +35,9 @@ Three `dreamer` agents in one message, the same brief, a different start each:
 3. **From zero.** The app does not exist. Build it today: what is it, what runs where, and what do
    you leave out? At least three of these ideas are ways to build the whole thing, not features.
 
-If no `dreamer` is listed, say so and stop: any other agent reads the rules when it starts. If one
-says the web was refused, tell the user: its ideas then rest on memory, "The world" most of all.
+If no `dreamer` is listed, stop and say that Claude Code has to be started in this repo's folder: any
+other agent reads the rules when it starts. If one says the web was refused, tell the user: its ideas
+then rest on memory, "The world" most of all.
 
 ## 3. Collect, and keep everything
 

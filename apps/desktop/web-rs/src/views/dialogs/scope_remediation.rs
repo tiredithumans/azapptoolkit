@@ -51,6 +51,7 @@ impl ScopeFixTarget {
 #[component]
 pub fn ScopeMailboxButton(
     target: ScopeFixTarget,
+    app_name: String,
     action: RemediationAction,
     #[prop(into)] on_done: Callback<String>,
 ) -> impl IntoView {
@@ -214,6 +215,7 @@ pub fn ScopeMailboxButton(
                 <span class="ui-text">
                     "Confine these permissions to members of specific mail-enabled groups via Exchange RBAC for Applications. With these permissions the app then reaches only those mailboxes; their org-wide grants are removed once the scoped roles are in place. If the app holds another mail permission that Exchange can scope, that one stays organization-wide and the result names it. You must be an Exchange administrator."
                 </span>
+                <p class="confirm-dialog__subject">{app_name.clone()}</p>
                 <p class="muted">{action.detail.clone()}</p>
                 <MailboxGroupsField value=groups_text />
                 {move || {
@@ -294,6 +296,7 @@ pub fn ScopeMailboxButton(
 #[component]
 pub fn ScopeSharePointButton(
     target: ScopeFixTarget,
+    app_name: String,
     action: RemediationAction,
     #[prop(into)] on_done: Callback<String>,
 ) -> impl IntoView {
@@ -457,6 +460,7 @@ pub fn ScopeSharePointButton(
                 <span class="ui-text">
                     "Convert this app's org-wide SharePoint access to the Sites.Selected model — access only to the sites you list below. The org-wide grant is removed once at least one site grant lands. You must be a SharePoint administrator or site owner."
                 </span>
+                <p class="confirm-dialog__subject">{app_name.clone()}</p>
                 <p class="muted">{action.detail.clone()}</p>
                 <label>
                     <span class="visually-hidden">"Site URLs, one per line"</span>
@@ -561,6 +565,7 @@ pub fn ScopeDirectoryWriteButton(
     /// The audit row's appId: an app registration's service principal is
     /// resolved from it.
     app_id: String,
+    app_name: String,
     action: RemediationAction,
     /// One write was limited: `(row, value)`. The audit view drops it from
     /// this row's Fix (and the Fix once none is left), so a remount keeps it.
@@ -709,6 +714,7 @@ pub fn ScopeDirectoryWriteButton(
                 busy=cmd.busy
                 on_close=close
             >
+                <p class="confirm-dialog__subject">{app_name.clone()}</p>
                 {(targets.len() > 1)
                     .then(|| {
                         let options = targets.clone();

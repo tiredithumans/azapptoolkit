@@ -2,9 +2,10 @@
 //!
 //! Applies the WAI-ARIA grid pattern: exactly one row is in the tab order at a
 //! time, Arrow Up/Down move focus between rows, Home/End jump to the ends, and
-//! Enter on a focused row activates its first `<button>` (the row's "Open"
-//! deep-link). Tab still reaches the in-row buttons natively, and Enter on a
-//! button is left to the browser so activation never double-fires.
+//! Enter on a focused row activates its "Open" button (`RowOpenButton`), or its
+//! first `<button>` if it has none. Tab still reaches the in-row buttons
+//! natively, and Enter on a button is left to the browser so activation never
+//! double-fires.
 //!
 //! Two shapes of row set exist, and they differ in exactly one place — whether
 //! the row you are navigating *to* is in the DOM yet:
@@ -66,6 +67,13 @@ const SAME_PX: f64 = 0.5;
 
 fn rows_of(root: &Element, selector: &str) -> Option<NodeList> {
     root.query_selector_all(selector).ok()
+}
+
+/// The button Enter presses: the row's `RowOpenButton`, else its first one.
+fn row_action(row: &Element) -> Option<Element> {
+    ["button[data-row-open]", "button"]
+        .iter()
+        .find_map(|selector| row.query_selector(selector).ok().flatten())
 }
 
 fn row_at(rows: &NodeList, i: u32) -> Option<HtmlElement> {
@@ -351,7 +359,7 @@ pub fn use_row_keynav(
                 // its native Enter so activation can't fire twice.
                 if let Some(c) = exact
                     && let Some(row) = row_at(&rows, c)
-                    && let Ok(Some(btn)) = row.query_selector("button")
+                    && let Some(btn) = row_action(&row)
                     && let Ok(btn) = btn.dyn_into::<HtmlElement>()
                 {
                     ev.prevent_default();

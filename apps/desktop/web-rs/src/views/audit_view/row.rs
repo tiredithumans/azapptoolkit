@@ -12,7 +12,7 @@ use web_sys::HtmlElement;
 
 use crate::bindings::remediation::{RedundantPermissionsOutcome, RevokeExpiredResult};
 use crate::bindings::{enterprise_application, remediation};
-use crate::components::ui::{Button, ButtonAppearance};
+use crate::components::ui::{Button, ButtonAppearance, RowOpenButton};
 use crate::state::{Session, use_session};
 use crate::util::plural;
 use crate::views::dialogs::add_owner::AddOwnerButton;
@@ -191,10 +191,8 @@ pub(super) fn AuditRowActions(
     // audit row's object id so `on_done` clears the right row.
     let app_id_migrate = item.app_id.clone();
     let oid_migrate = object_id.clone();
-    // Disabling sign-in changes the app itself, so its confirm dialog names the
-    // app rather than a credential or permission list (see `DisableSignInAction`).
-    let app_name_disable = item.application_name.clone();
-    let app_name_revoke = item.application_name.clone();
+    // Every Fix dialog covers the row it was opened from, so each names the app.
+    let app_name = StoredValue::new(item.application_name.clone());
     let oid_revoke = object_id.clone();
     let grants_revoke: Vec<GrantRef> = item
         .expired_grants
@@ -246,8 +244,7 @@ pub(super) fn AuditRowActions(
     });
     view! {
         <div class="audit-actions-stack" node_ref=stack_ref>
-            <Button
-                appearance=Signal::derive(|| ButtonAppearance::Subtle)
+            <RowOpenButton
                 on_click=Box::new(move |_| match kind {
                     AuditPrincipalKind::Application => {
                         session.open_app_on_tab(oid_open.clone(), tab)
@@ -259,14 +256,13 @@ pub(super) fn AuditRowActions(
                         session.open_managed_identity_on_tab(oid_open.clone(), tab)
                     }
                 })
-            >
-                "Open"
-            </Button>
+            />
             {expired
                 .map(|action| {
                     view! {
                         <ExpiredCredsAction
                             object_id=object_id.clone()
+                            app_name=app_name.get_value()
                             action=action
                             on_done=done(RemediationKind::RemoveExpiredCredentials)
                         />
@@ -277,6 +273,7 @@ pub(super) fn AuditRowActions(
                     view! {
                         <RedundantPermsAction
                             object_id=oid_r.clone()
+                            app_name=app_name.get_value()
                             action=action
                             on_done=done(RemediationKind::RemoveRedundantPermissions)
                         />
@@ -287,6 +284,7 @@ pub(super) fn AuditRowActions(
                     view! {
                         <ScopeMailboxButton
                             target=target_m.clone()
+                            app_name=app_name.get_value()
                             action=action
                             on_done=done(RemediationKind::ScopeMailboxAccess)
                         />
@@ -298,6 +296,7 @@ pub(super) fn AuditRowActions(
                         <MigrateLegacyScopeButton
                             app_id=app_id_migrate.clone()
                             row_id=oid_migrate.clone()
+                            app_name=app_name.get_value()
                             action=action
                             on_done=done(RemediationKind::MigrateApplicationAccessPolicy)
                         />
@@ -308,6 +307,7 @@ pub(super) fn AuditRowActions(
                     view! {
                         <ScopeSharePointButton
                             target=target_s.clone()
+                            app_name=app_name.get_value()
                             action=action
                             on_done=done(RemediationKind::ScopeSharePointAccess)
                         />
@@ -318,6 +318,7 @@ pub(super) fn AuditRowActions(
                     view! {
                         <AddOwnerButton
                             object_id=oid_owner.clone()
+                            app_name=app_name.get_value()
                             action=action
                             on_done=done(RemediationKind::AddOwner)
                         />
@@ -329,7 +330,7 @@ pub(super) fn AuditRowActions(
                         <DisableSignInAction
                             object_id=oid_disable.clone()
                             principal_kind=kind
-                            app_name=app_name_disable.clone()
+                            app_name=app_name.get_value()
                             action=action
                             on_done=done(RemediationKind::DisableSignIn)
                         />
@@ -341,6 +342,7 @@ pub(super) fn AuditRowActions(
                         <ScopeDirectoryWriteButton
                             target=target_d.clone()
                             app_id=app_id_directory.clone()
+                            app_name=app_name.get_value()
                             action=action
                             on_limited=ctrl.directory_write_limited
                         />
@@ -353,7 +355,7 @@ pub(super) fn AuditRowActions(
                             object_id=oid_revoke.clone()
                             principal_kind=kind
                             grants=grants_revoke.clone()
-                            app_name=app_name_revoke.clone()
+                            app_name=app_name.get_value()
                             action=action
                             on_done=done(RemediationKind::RevokeExpiredGrants)
                         />
@@ -652,6 +654,7 @@ fn redundant_outcome_report(o: &RedundantPermissionsOutcome) -> (String, bool) {
 #[component]
 fn RedundantPermsAction(
     object_id: String,
+    app_name: String,
     action: RemediationAction,
     #[prop(into)] on_done: Callback<String>,
 ) -> impl IntoView {
@@ -704,9 +707,9 @@ fn RedundantPermsAction(
 
     let label = action.label.clone();
     let detail = action.detail.clone();
-    // The modal covers the row it was opened from, so it names the permissions
-    // itself rather than pointing at a column it is sitting on top of.
-    let subject = action.detail.clone();
+    // The modal covers the row it was opened from, so it names the app and the
+    // permissions itself rather than pointing at a column it is sitting on top of.
+    let subject = format!("{app_name}: {}", action.detail);
 
     view! {
         <div class="audit-actions">
@@ -739,6 +742,7 @@ fn RedundantPermsAction(
 #[component]
 fn ExpiredCredsAction(
     object_id: String,
+    app_name: String,
     action: RemediationAction,
     #[prop(into)] on_done: Callback<String>,
 ) -> impl IntoView {
@@ -791,10 +795,9 @@ fn ExpiredCredsAction(
 
     let label = action.label.clone();
     let detail = action.detail.clone();
-    // The modal covers the in-row preview naming these credentials, so it
-    // restates them: without it an app with six expired secrets showed six
-    // identical dialogs.
-    let subject = action.detail.clone();
+    // The modal covers the row and its preview, so it restates both: without
+    // them an app with six expired secrets showed six identical dialogs.
+    let subject = format!("{app_name}: {}", action.detail);
 
     view! {
         <div class="audit-actions">

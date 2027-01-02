@@ -118,6 +118,7 @@ pub(crate) async fn add_default_owners(
 #[component]
 pub fn AddOwnerButton(
     object_id: String,
+    app_name: String,
     action: RemediationAction,
     #[prop(into)] on_done: Callback<String>,
 ) -> impl IntoView {
@@ -244,6 +245,7 @@ pub fn AddOwnerButton(
                 <span class="ui-text">
                     "Search the directory and add an owner so this application has clear accountability. Adding an owner is purely additive — it can't disrupt the app's sign-in or permissions."
                 </span>
+                <p class="confirm-dialog__subject">{app_name.clone()}</p>
                 <div class="actions-row">
                     <Button
                         appearance=Signal::derive(|| ButtonAppearance::Primary)

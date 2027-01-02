@@ -20,7 +20,7 @@ use azapptoolkit_dto::audit::{AuditCoverageGap, AuditProgress, AuditRunResult};
 use azapptoolkit_dto::events as names;
 use azapptoolkit_dto::exchange::ExchangeAccessResult;
 use azapptoolkit_dto::sharepoint::{SiteGrantDto, SitePermissionDto, SiteScopeResult};
-use azapptoolkit_web_rs::state::SecurityTab;
+use azapptoolkit_web_rs::state::{SecurityTab, use_session};
 use azapptoolkit_web_rs::test_support::{self as ts, fixtures};
 use azapptoolkit_web_rs::views::security_view::SecurityView;
 
@@ -69,6 +69,14 @@ async fn mount_security() -> ts::Mounted {
     // The Findings pane (default tab) renders group headers once hydrated.
     ts::wait_for(|| ts::body_contains("Org-wide mailbox access")).await;
     m
+}
+
+/// Mounts the view on one tab, so no other pane is in the document.
+fn mount_tab(tab: SecurityTab) -> ts::Mounted {
+    ts::mount_view(move || {
+        use_session().security_tab.set(tab.value().to_string());
+        view! { <SecurityView /> }
+    })
 }
 
 #[wasm_bindgen_test]
@@ -569,4 +577,94 @@ async fn a_degraded_run_exports_its_own_items() {
         Some(2),
         "an uncached run ships its own items instead of exporting by reference"
     );
+}
+
+/// Every Fix dialog covers the row it was opened from, so it names the app it
+/// will change.
+#[wasm_bindgen_test]
+async fn every_fix_dialog_names_its_app() {
+    use RemediationKind::*;
+    ts::reset();
+    let kinds = [
+        RemoveExpiredCredentials,
+        RemoveRedundantPermissions,
+        ScopeMailboxAccess,
+        MigrateApplicationAccessPolicy,
+        ScopeSharePointAccess,
+        AddOwner,
+        DisableSignIn,
+        ScopeDirectoryWrite,
+        RevokeExpiredGrants,
+    ];
+    let label = |kind: RemediationKind| format!("Fix {kind:?}");
+    let mut run = cached_run();
+    let mut app = fixtures::audit_item("Vendor Sync", RiskLevel::High, &[]);
+    app.remediations = kinds
+        .map(|kind| RemediationAction {
+            kind,
+            label: label(kind),
+            detail: "what it changes".to_string(),
+            targets: vec!["Group.ReadWrite.All".to_string()],
+        })
+        .to_vec();
+    run.items = vec![app];
+    ts::mock_ok("get_cached_audit", &run);
+    let _m = mount_tab(SecurityTab::Apps);
+    ts::wait_for(|| ts::has_button_labelled(&label(AddOwner))).await;
+    let dialog = "[role='dialog']";
+    let mut unnamed = Vec::new();
+    for kind in kinds {
+        ts::click_button_labelled(&label(kind));
+        ts::wait_until(&label(kind), || ts::query(dialog).is_some()).await;
+        if !ts::text(dialog).contains("Vendor Sync") {
+            unnamed.push(kind);
+        }
+        // A dialog that is still working stays open; the migration plans first.
+        ts::wait_until("the dialog to close", || {
+            ts::press_key(dialog, "Escape");
+            ts::query(dialog).is_none()
+        })
+        .await;
+    }
+    assert!(unnamed.is_empty(), "these never name the app: {unnamed:?}");
+}
+
+/// The first button in these rows is often the one that copies the app id.
+#[wasm_bindgen_test]
+async fn enter_on_a_row_opens_its_app_in_every_table() {
+    for tab in [
+        SecurityTab::Apps,
+        SecurityTab::Credentials,
+        SecurityTab::SsoCertificates,
+        SecurityTab::Grants,
+        SecurityTab::AppPermissions,
+    ] {
+        ts::reset();
+        ts::mock_ok("get_cached_audit", &cached_run());
+        ts::mock_ok(
+            "list_credential_expirations",
+            &fixtures::credential_expirations(),
+        );
+        ts::mock_ok(
+            "list_sso_certificate_expirations",
+            &fixtures::sso_certificate_rows(),
+        );
+        ts::mock_ok("list_oauth2_grants_audit", &fixtures::oauth2_grants());
+        ts::mock_ok(
+            "list_app_permission_grants",
+            &fixtures::app_permission_grants(),
+        );
+        let m = mount_tab(tab);
+        let row = "tbody tr[tabindex='0']";
+        ts::wait_until(tab.label(), || ts::query(row).is_some()).await;
+        ts::focus(row);
+        ts::press_key(row, "Enter");
+        ts::tick().await;
+        assert_eq!(
+            m.session.open_items.with_untracked(Vec::len),
+            1,
+            "{}: Enter did not open the row's app",
+            tab.label()
+        );
+    }
 }
