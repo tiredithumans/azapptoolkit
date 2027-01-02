@@ -15,7 +15,7 @@ use tauri::{AppHandle, State};
 
 use azapptoolkit_arm::{ArmError, RoleAssignment};
 use azapptoolkit_core::azure_roles::{RoleContext, is_high_privilege_role};
-use azapptoolkit_core::cache::CacheKind;
+use azapptoolkit_core::cache::{CacheKind, IndexKey};
 
 use crate::commands::arm_roles::{resolve_role_names_cached, role_display_name};
 use crate::commands::dispatch::ARM_CONCURRENCY;
@@ -28,8 +28,8 @@ use crate::dto::managed_identity::{
 };
 use crate::state::AppState;
 
-pub(crate) fn mi_key(tenant_id: &str) -> String {
-    format!("{tenant_id}|mi")
+pub(crate) fn mi_key(tenant_id: &str) -> IndexKey<Vec<ManagedIdentityDto>> {
+    IndexKey::new(CacheKind::Lists, format!("{tenant_id}|mi"))
 }
 
 /// Lists managed-identity service principals in the tenant.
@@ -64,15 +64,12 @@ pub(crate) async fn managed_identity_rows_cached(
     tenant_id: &str,
 ) -> Result<Arc<Vec<ManagedIdentityDto>>, UiError> {
     let key = mi_key(tenant_id);
-    // Typed + pinned: read only through `get_typed` (an untyped `get` misses).
-    if let Some(cached) = state
-        .cache
-        .get_typed::<Vec<ManagedIdentityDto>>(CacheKind::Lists, &key)
-    {
-        tracing::debug!(target: "azapptoolkit::cache", kind = "Lists", key = %key, "hit");
+    // Typed + pinned: read only through `get_index` (an untyped `get` misses).
+    if let Some(cached) = state.cache.get_index(&key) {
+        tracing::debug!(target: "azapptoolkit::cache", kind = "Lists", key = key.as_str(), "hit");
         return Ok(cached);
     }
-    tracing::debug!(target: "azapptoolkit::cache", kind = "Lists", key = %key, "miss");
+    tracing::debug!(target: "azapptoolkit::cache", kind = "Lists", key = key.as_str(), "miss");
 
     // Filter the SHARED service-principal index rather than running a second,
     // near-identical `/servicePrincipals` scan of our own. That index is
@@ -84,7 +81,7 @@ pub(crate) async fn managed_identity_rows_cached(
     // Captured BEFORE the scan the index accessor may run — this list is
     // PINNED, so a snapshot that loses the race to a mutation would sit out of
     // LRU's reach for the full TTL.
-    let watch = state.cache.generation_for(CacheKind::Lists, &key);
+    let watch = state.cache.watch_index(&key);
     let sps = crate::commands::applications::sp_index_cached(state, &client, tenant_id).await?;
     let rows: Arc<Vec<ManagedIdentityDto>> = Arc::new(
         sps.iter()
@@ -101,9 +98,7 @@ pub(crate) async fn managed_identity_rows_cached(
 
     // Guarded like its source index: a mutation that landed mid-scan already
     // dropped this key, and re-pinning the pre-mutation rows would outlive it.
-    state
-        .cache
-        .put_typed_index_if_current(watch, Arc::clone(&rows));
+    state.cache.put_index_if_current(watch, Arc::clone(&rows));
     Ok(rows)
 }
 

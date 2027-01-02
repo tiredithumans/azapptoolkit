@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use tauri::State;
 
-use azapptoolkit_core::cache::CacheKind;
+use azapptoolkit_core::cache::{CacheKind, IndexKey};
 use azapptoolkit_core::models::ApplicationTemplate;
 
 use crate::commands::applications::{CreatedApp, record_created_apps};
@@ -42,8 +42,8 @@ const GALLERY_MIN_QUERY_CHARS: usize = 2;
 /// it like everything else. Rides `CacheKind::Lists` (60-min TTL); no mutation
 /// in this app can change the gallery, so no invalidation path needs to name it,
 /// and the LRU bounds it to one entry per tenant.
-fn gallery_corpus_key(tenant_id: &str) -> String {
-    format!("{tenant_id}|gallery_corpus")
+fn gallery_corpus_key(tenant_id: &str) -> IndexKey<Vec<GalleryRow>> {
+    IndexKey::new(CacheKind::Lists, format!("{tenant_id}|gallery_corpus"))
 }
 
 /// One pre-lowercased gallery row: the DTO the picker renders plus the
@@ -99,23 +99,17 @@ async fn load_gallery_corpus(
     tenant_id: &str,
 ) -> Result<Arc<Vec<GalleryRow>>, UiError> {
     let key = gallery_corpus_key(tenant_id);
-    if let Some(hit) = state
-        .cache
-        .get_typed::<Vec<GalleryRow>>(CacheKind::Lists, &key)
-    {
+    if let Some(hit) = state.cache.get_index(&key) {
         return Ok(hit);
     }
     // Single-flight. The dialog fires `prefetch_application_gallery` on open
     // while the first debounced keystroke calls in here too; without the gate
     // both miss and both fetch the whole ~39 000-row catalog, so the prewarm
     // *doubled* the very cost it exists to hide.
-    let gate = state.single_flight(&key);
+    let gate = state.single_flight(key.as_str());
     let _held = gate.lock().await;
     // Re-check: the fetch we were queued behind has already populated the cache.
-    if let Some(hit) = state
-        .cache
-        .get_typed::<Vec<GalleryRow>>(CacheKind::Lists, &key)
-    {
+    if let Some(hit) = state.cache.get_index(&key) {
         return Ok(hit);
     }
     let templates = state
@@ -127,7 +121,7 @@ async fn load_gallery_corpus(
     // Pinned: the catalog is tens of thousands of rows and one fetch backs every
     // subsequent keystroke.
     //
-    // Deliberately the UNGUARDED `put_typed_index`, and the only one left in the
+    // Deliberately the UNGUARDED `put_static_index`, and the only one left in the
     // tree: the store-after-invalidate race this codebase guards everywhere else
     // needs an invalidation to race, and nothing invalidates this key. The
     // gallery is a static, tenant-INDEPENDENT Microsoft catalog that no mutation
@@ -135,11 +129,9 @@ async fn load_gallery_corpus(
     // could go stale mid-flight. `repo_invariants::
     // pinned_index_writes_are_guarded_except_the_static_gallery_corpus` encodes
     // that exemption by name — if this ever becomes tenant-scoped or
-    // invalidatable, move it onto `put_typed_index_if_current` and drop the
-    // allowlist entry.
-    state
-        .cache
-        .put_typed_index(CacheKind::Lists, key, Arc::clone(&rows));
+    // invalidatable, move it onto `put_index_if_current` and drop the
+    // exemption.
+    state.cache.put_static_index(&key, Arc::clone(&rows));
     Ok(rows)
 }
 
