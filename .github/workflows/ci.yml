@@ -236,6 +236,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/desktop/web-rs
+          # The cache key does not see the justfile, where `web-test` sets its
+          # opt-level. Change this word when that build's settings change, or the
+          # old dependencies keep being restored and every run rebuilds them.
+          key: opt0
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: just

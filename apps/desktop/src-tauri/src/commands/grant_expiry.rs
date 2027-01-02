@@ -956,9 +956,8 @@ mod tests {
             tags: tags.iter().map(|t| t.to_string()).collect(),
             ..Default::default()
         };
-        cache.put_typed_index(
-            CacheKind::Lists,
-            sp_index_key(T),
+        cache.put_static_index(
+            &sp_index_key(T),
             std::sync::Arc::new(vec![sp("sp-1", &["HideApp"]), sp("sp-2", &[])]),
         );
         let tags = vec![
@@ -967,17 +966,13 @@ mod tests {
         ];
         record_sp_tags(&cache, T, "sp-1", &tags);
         let index = cache
-            .get_typed::<Vec<ServicePrincipal>>(CacheKind::Lists, &sp_index_key(T))
+            .get_index(&sp_index_key(T))
             .expect("the index is patched, not dropped");
         assert_eq!(index[0].tags, tags);
         assert!(index[1].tags.is_empty());
         // An SP the index doesn't hold leaves it alone.
         record_sp_tags(&cache, T, "sp-9", &tags);
-        assert!(
-            cache
-                .get_typed::<Vec<ServicePrincipal>>(CacheKind::Lists, &sp_index_key(T))
-                .is_some()
-        );
+        assert!(cache.get_index(&sp_index_key(T)).is_some());
     }
 
     // ---- the Fix and the writers against a mock Graph ---------------------

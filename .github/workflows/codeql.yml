@@ -1,30 +1,20 @@
 name: CodeQL
 
 on:
-  push:
-    branches: [main]
-    # Docs-only pushes have no code to analyze; skip them. Safe to path-filter
-    # here (unlike ci.yml) because CodeQL is not a required status check, so a
-    # skipped run can't leave a required check pending.
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "LICENSE"
-      - "LICENSE.*"
-      - ".claude/**"
-  # PRs no longer trigger CodeQL: it's not a required check, and the Rust
-  # extractor doesn't expand macros (~39% call-target resolution, measured on
-  # bundle 2.25.6; not re-measured on the pinned 2.27.0), so PR-level alerts
-  # add little. Default-branch coverage (push) + the weekly
-  # re-scan below keep the Security tab current.
+  # Weekly, not on every merge: a run takes about 14 minutes, it is not a
+  # required check, and the Rust extractor doesn't expand macros (~39%
+  # call-target resolution, measured on bundle 2.25.6; not re-measured on the
+  # pinned 2.27.0), so per-commit alerts add little. The weekly scan covers the
+  # week's merges and brings new query/extractor releases to old code; a new
+  # alert can be up to 7 days late. ci.yml's daily cron shares the hour, but runs
+  # only its two small audit/deny jobs.
   schedule:
-    # Weekly re-scan so new CodeQL query/extractor releases reach old code.
-    # ci.yml's daily cron shares the hour, but runs only its two small
-    # audit/deny jobs.
     - cron: "0 6 * * 3"
+  # By hand: after a change worth scanning at once, or to close a fixed alert.
+  workflow_dispatch:
 
-# A new push to main supersedes the in-flight run, unlike in ci.yml: the Security
-# tab shows the newest analysis, and that one covers the older commit's code too.
+# A run started by hand supersedes one still going on the same branch: the
+# Security tab shows the newest analysis.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
