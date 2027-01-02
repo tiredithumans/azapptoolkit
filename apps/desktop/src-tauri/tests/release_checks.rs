@@ -124,6 +124,12 @@ jobs:
 const GH: &str = r#"#!/bin/sh
 case "$1 $2" in
     "run list") cat "$GH_DIR/runs" ;;
+    "api -X")
+        asked=${4#repos/tiredithumans/azapptoolkit/commits/}
+        [ "${asked#*/} $6" = "check-runs check_name=Rust workspace (macos-latest)" ] ||
+            { echo "unexpected: gh $*" >&2; exit 64; }
+        # Another commit has no result.
+        [ "${asked%%/*}" != "$(cat "$GH_DIR/commit")" ] || cat "$GH_DIR/macos" ;;
     "api --paginate") cat "$GH_DIR/releases" ;;
     "release view")
         case " $* " in
@@ -246,6 +252,7 @@ impl Repo {
         let commit = self.git(&["rev-parse", "v1.0.1^{commit}"]);
         self.serve("commit", &commit);
         self.serve("runs", &format!("push 7 completed success {commit}\n"));
+        self.serve("macos", "completed success\n");
         self.serve("releases", "draft\n");
         for name in INSTALLERS.into_iter().chain([APP]) {
             self.serve(&format!("assets/{name}"), "a");
@@ -951,6 +958,33 @@ fn a_page_with_another_title_or_flag_fails() {
         repo.serve("release.json", &page.replace(from, to));
         fails_naming(&repo.verify_draft(), "title and pre-release flag");
     }
+}
+
+/// A lost machine reads `cancelled`, and a commit can have more than one result.
+#[test]
+fn a_commit_without_a_macos_pass_fails() {
+    let repo = Repo::draft("macos");
+    let pass = "completed success\n";
+    for (results, reason) in [
+        ("", "no macOS test result on that commit yet: never started"),
+        ("completed cancelled\n", "no macOS test result"),
+        ("completed skipped\n", "no macOS test result"),
+        ("queued null\n", "no macOS test result"),
+        ("completed failure\n", "the macOS tests failed"),
+        (
+            "completed success\ncompleted failure\n",
+            "the macOS tests failed",
+        ),
+        (
+            "completed success\ncompleted timed_out\n",
+            "the macOS tests failed",
+        ),
+    ] {
+        repo.serve("macos", results);
+        fails_naming(&repo.verify_draft(), reason);
+    }
+    repo.serve("macos", &format!("completed cancelled\n{pass}"));
+    passes(&repo.verify_draft());
 }
 
 #[test]
