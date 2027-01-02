@@ -101,7 +101,7 @@ pub(crate) fn invalidate_list_cache_in(cache: &Cache, tenant_id: &str, kind: Lis
             cache.invalidate_prefix(CacheKind::Lists, &format!("{tenant_id}|apps_pairing"));
             cache.invalidate(
                 CacheKind::Lists,
-                &crate::commands::applications::sp_index_key(tenant_id),
+                crate::commands::applications::sp_index_key(tenant_id).as_str(),
             );
             // The global-search corpus is derived from the SP index + the
             // app-name index; an app create/rename only reaches search once both
@@ -109,31 +109,31 @@ pub(crate) fn invalidate_list_cache_in(cache: &Cache, tenant_id: &str, kind: Lis
             // the mutation paths do via `invalidate_app_lists`).
             cache.invalidate(
                 CacheKind::Lists,
-                &crate::commands::applications::app_name_index_key(tenant_id),
+                crate::commands::applications::app_name_index_key(tenant_id).as_str(),
             );
             cache.invalidate(
                 CacheKind::Lists,
-                &crate::commands::applications::search_corpus_key(tenant_id),
+                crate::commands::applications::search_corpus_key(tenant_id).as_str(),
             );
         }
         ListCacheKindDto::Enterprise => {
             cache.invalidate_prefix(CacheKind::Lists, &format!("{tenant_id}|enterprise"));
             cache.invalidate(
                 CacheKind::Lists,
-                &crate::commands::applications::sp_index_key(tenant_id),
+                crate::commands::applications::sp_index_key(tenant_id).as_str(),
             );
             // Dropping the shared SP index leaves the search corpus (built from
             // it) stale; bust it so the next global search rebuilds.
             cache.invalidate(
                 CacheKind::Lists,
-                &crate::commands::applications::search_corpus_key(tenant_id),
+                crate::commands::applications::search_corpus_key(tenant_id).as_str(),
             );
         }
         ListCacheKindDto::ManagedIdentities => {
             // The exact key: a prefix would also catch any future `|mi…` key.
             cache.invalidate(
                 CacheKind::Lists,
-                &crate::commands::managed_identity::mi_key(tenant_id),
+                crate::commands::managed_identity::mi_key(tenant_id).as_str(),
             );
             // The MI list is a filtered projection of the shared SP index
             // (`list_managed_identities` reads `sp_index_cached`), so dropping
@@ -142,11 +142,11 @@ pub(crate) fn invalidate_list_cache_in(cache: &Cache, tenant_id: &str, kind: Lis
             // the search corpus built from it — mirroring the Enterprise arm.
             cache.invalidate(
                 CacheKind::Lists,
-                &crate::commands::applications::sp_index_key(tenant_id),
+                crate::commands::applications::sp_index_key(tenant_id).as_str(),
             );
             cache.invalidate(
                 CacheKind::Lists,
-                &crate::commands::applications::search_corpus_key(tenant_id),
+                crate::commands::applications::search_corpus_key(tenant_id).as_str(),
             );
         }
         // The roll-up alone: a miss on it runs the shared app scan, which
@@ -155,7 +155,7 @@ pub(crate) fn invalidate_list_cache_in(cache: &Cache, tenant_id: &str, kind: Lis
         ListCacheKindDto::Credentials => {
             cache.invalidate(
                 CacheKind::Lists,
-                &crate::commands::applications::credential_expirations_key(tenant_id),
+                crate::commands::applications::credential_expirations_key(tenant_id).as_str(),
             );
         }
         // The board is its own scan of the tenant's SAML service principals.
@@ -200,12 +200,16 @@ pub(crate) fn list_cache_age_in(
     tenant_id: &str,
     kind: ListCacheKindDto,
 ) -> Option<u64> {
-    let prefix = match kind {
-        ListCacheKindDto::Apps => crate::commands::applications::apps_pairing_key(tenant_id),
-        ListCacheKindDto::Enterprise => crate::commands::applications::enterprise_key(tenant_id),
-        ListCacheKindDto::ManagedIdentities => crate::commands::managed_identity::mi_key(tenant_id),
+    let prefix: String = match kind {
+        ListCacheKindDto::Apps => crate::commands::applications::apps_pairing_key(tenant_id).into(),
+        ListCacheKindDto::Enterprise => {
+            crate::commands::applications::enterprise_key(tenant_id).into()
+        }
+        ListCacheKindDto::ManagedIdentities => {
+            crate::commands::managed_identity::mi_key(tenant_id).into()
+        }
         ListCacheKindDto::Credentials => {
-            crate::commands::applications::credential_expirations_key(tenant_id)
+            crate::commands::applications::credential_expirations_key(tenant_id).into()
         }
         ListCacheKindDto::SsoCertificates => {
             crate::commands::sso::sso_certificate_expirations_key(tenant_id)
@@ -308,7 +312,7 @@ mod tests {
             let cache = Cache::new();
             sp_index_store(&cache, "t1", Vec::new());
             sp_index_store(&cache, "t2", Vec::new());
-            cache.put(CacheKind::Lists, search_corpus_key("t1"), &1u32);
+            cache.put(CacheKind::Lists, search_corpus_key("t1").into(), &1u32);
 
             invalidate_list_cache_in(&cache, "t1", kind);
 
@@ -318,7 +322,7 @@ mod tests {
             );
             assert!(
                 cache
-                    .get::<u32>(CacheKind::Lists, &search_corpus_key("t1"))
+                    .get::<u32>(CacheKind::Lists, search_corpus_key("t1").as_str())
                     .is_none(),
                 "{label}: search corpus kept"
             );
@@ -354,7 +358,7 @@ mod tests {
         for (kind, key) in [
             (
                 ListCacheKindDto::Credentials,
-                credential_expirations_key("t1"),
+                credential_expirations_key("t1").into(),
             ),
             (
                 ListCacheKindDto::SsoCertificates,
@@ -394,12 +398,12 @@ mod tests {
     fn a_list_age_is_read_from_the_entry_its_page_shows() {
         let cache = Cache::new();
         for (kind, key) in [
-            (ListCacheKindDto::Apps, apps_pairing_key("t1")),
-            (ListCacheKindDto::Enterprise, enterprise_key("t1")),
-            (ListCacheKindDto::ManagedIdentities, mi_key("t1")),
+            (ListCacheKindDto::Apps, String::from(apps_pairing_key("t1"))),
+            (ListCacheKindDto::Enterprise, enterprise_key("t1").into()),
+            (ListCacheKindDto::ManagedIdentities, mi_key("t1").into()),
             (
                 ListCacheKindDto::Credentials,
-                credential_expirations_key("t1"),
+                credential_expirations_key("t1").into(),
             ),
             (
                 ListCacheKindDto::SsoCertificates,
@@ -429,8 +433,12 @@ mod tests {
     #[test]
     fn managed_identity_refresh_drops_its_own_list() {
         let cache = Cache::new();
-        cache.put(CacheKind::Lists, mi_key("t1"), &1u32);
+        cache.put(CacheKind::Lists, mi_key("t1").into(), &1u32);
         invalidate_list_cache_in(&cache, "t1", ListCacheKindDto::ManagedIdentities);
-        assert!(cache.get::<u32>(CacheKind::Lists, &mi_key("t1")).is_none());
+        assert!(
+            cache
+                .get::<u32>(CacheKind::Lists, mi_key("t1").as_str())
+                .is_none()
+        );
     }
 }

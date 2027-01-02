@@ -151,4 +151,5 @@ strip = "debuginfo"
 # Behaviour is unchanged (tests assert on panic *messages*, kept by
 # `console_error_panic_hook`) and `strip = "debuginfo"` still preserves the
 # `name` section, so traces stay symbolicated.
+# `just web-test` (host tests, no wasm) overrides this to 0.
 opt-level = 1
