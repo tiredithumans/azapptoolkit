@@ -201,6 +201,37 @@ const EXPIRES_PRESETS: &[(&str, &str)] = &[
 
 const CUSTOM_PRESET: &str = "custom";
 
+/// What the Expires dropdown starts on: the recommended lifetime, or the longest
+/// preset the app's policy allows when that is shorter. A cap below every preset
+/// starts on Custom (the caller sets its end date). Only a starting value: every
+/// option stays on offer, and one over the cap is warned about, never blocked.
+fn starting_preset(cap: Option<i64>) -> &'static str {
+    let recommended = i64::from(DEFAULT_SECRET_LIFETIME_DAYS);
+    let limit = cap.map_or(recommended, |cap| cap.min(recommended));
+    EXPIRES_PRESETS
+        .iter()
+        .filter_map(|(value, _)| Some((value.parse::<i64>().ok()?, *value)))
+        .filter(|(days, _)| *days <= limit)
+        .max_by_key(|(days, _)| *days)
+        .map_or(CUSTOM_PRESET, |(_, value)| value)
+}
+
+/// The rotate dialog's starting lifetime in days, by the same rule.
+fn starting_days(cap: Option<i64>) -> i64 {
+    let recommended = i64::from(DEFAULT_SECRET_LIFETIME_DAYS);
+    cap.map_or(recommended, |cap| cap.min(recommended))
+}
+
+/// The warning under a lifetime the app's policy would refuse, or `None` when it
+/// fits or no cap is known.
+fn over_cap_warning(chosen: i64, cap: Option<i64>) -> Option<String> {
+    let cap = cap.filter(|cap| chosen > *cap)?;
+    Some(format!(
+        "A {chosen}-day secret exceeds the {cap}-day secret-lifetime policy on this app; the add \
+         would be rejected. Pick a shorter expiry, or a certificate instead."
+    ))
+}
+
 /// Parses a typed lifetime in whole days, rejecting anything outside
 /// `min..=max` instead of coercing it. The rotate and generate-certificate
 /// dialogs used to turn garbage into a default (180/365) and clamp an
@@ -454,6 +485,25 @@ pub fn CredentialsTab(
     let rotate_vault = RwSignal::new(String::new());
     let rotate_secret_name = RwSignal::new(String::new());
     let rotate_lifetime = RwSignal::new(DEFAULT_SECRET_LIFETIME_DAYS.to_string());
+    let cap_days = Signal::derive(move || policy_ctx.get().map(|(cap, _, _)| cap));
+    // Start both dialogs at a lifetime the app's policy accepts. Runs when the
+    // policy lands (or changes), and leaves a value the operator already moved.
+    Effect::new(move |last: Option<Option<i64>>| {
+        let cap = cap_days.get();
+        let last = last.flatten();
+        if cap != last {
+            if expires_preset.get_untracked() == starting_preset(last) {
+                expires_preset.set(starting_preset(cap).to_string());
+                custom_end.set(Some(
+                    today + SignedDuration::from_hours(starting_days(cap) * 24),
+                ));
+            }
+            if rotate_lifetime.get_untracked() == starting_days(last).to_string() {
+                rotate_lifetime.set(starting_days(cap).to_string());
+            }
+        }
+        cap
+    });
     let cmd_rotate = use_command();
 
     let app_name = Signal::derive(move || detail.with(|d| d.application.display_name.clone()));
@@ -1192,7 +1242,7 @@ pub fn CredentialsTab(
                     // lifetime. Warn, never clamp or block — the tenant
                     // policy decides whether the add lands, and only Graph
                     // gets the final answer.
-                    let cap = policy_ctx.get().map(|(cap, _, _)| cap)?;
+                    let cap = cap_days.get();
                     let chosen = match expires_preset.get().as_str() {
                         CUSTOM_PRESET => {
                             let end = custom_end.get()?;
@@ -1201,17 +1251,8 @@ pub fn CredentialsTab(
                         }
                         p => p.parse::<i64>().ok()?,
                     };
-                    (chosen > cap).then(|| {
-                        view! {
-                            <Callout tone="warn" role="alert">
-                                {format!(
-                                    "A {chosen}-day secret exceeds the {cap}-day secret-lifetime \
-                                     policy on this app; the add would be rejected. Pick a shorter \
-                                     expiry, or a certificate instead."
-                                )}
-                            </Callout>
-                        }
-                    })
+                    over_cap_warning(chosen, cap)
+                        .map(|w| view! { <Callout tone="warn" role="alert">{w}</Callout> })
                 }}
                 <Show
                     when=move || expires_preset.get() == CUSTOM_PRESET
@@ -1484,6 +1525,11 @@ pub fn CredentialsTab(
                 <Field label="New secret expires in (days)">
                     <Input value=rotate_lifetime />
                 </Field>
+                {move || {
+                    let chosen = rotate_lifetime.get().trim().parse::<i64>().ok()?;
+                    over_cap_warning(chosen, cap_days.get())
+                        .map(|w| view! { <Callout tone="warn" role="alert">{w}</Callout> })
+                }}
                 <div class="actions-row">
                     <Button
                         appearance=Signal::derive(|| ButtonAppearance::Secondary)

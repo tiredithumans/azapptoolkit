@@ -9,6 +9,22 @@ After 0.34.1, each change is one line written for the person using the app.
 ### Changed
 
 - Opening a managed identity is faster: its Azure and Exchange data load when you open their tab.
+- In small windows, an opened app's header is tighter, so more of the app fits on screen.
+- New secret and Rotate into Key Vault start at a lifetime your policy allows, and both warn above it.
+- Security counts expired credentials ("1 of 3 expired") when an app still has a live one.
+- The access wizard waits for a mailbox, site or other target before you can go on.
+
+### Fixed
+
+- A managed identity's Permissions tab keeps its tab bar, and tab bars no longer show a tiny scrollbar.
+- Search shows app names in full in small windows instead of squeezing them beside a whole ID.
+- Restore and Delete forever no longer touch in Recently deleted.
+- Security's one-click fixes name the app they are about to change.
+- When the last audit, a site scan or your vault list can't be read, the app says so and offers Retry.
+- Closing an opened app with Esc or Back returns you to the same row in the list.
+- Permission names break at their dots instead of in the middle of a word.
+- The federated credential preview lists each value on its own line.
+- Failed scans look the same everywhere and have a Retry button.
 
 ## [0.40.4] - 2027-01-02
 

@@ -95,6 +95,18 @@ enum ScopeMode {
     OrgWide,
 }
 
+/// Why "Next" is off on the choose-access step: what `mode` still needs.
+fn missing_target(mode: ScopeMode) -> &'static str {
+    match mode {
+        ScopeMode::Managed => "Add at least one mailbox to continue.",
+        ScopeMode::Existing => "Enter at least one group to continue.",
+        ScopeMode::Sites => "Choose at least one site to continue.",
+        ScopeMode::Items => "Enter at least one library, folder or file to continue.",
+        ScopeMode::AdminUnit => "Pick an admin unit to continue.",
+        ScopeMode::OrgWide => "",
+    }
+}
+
 /// The scoped options step 2 offers for a mechanism, recommended first. Org-wide
 /// is appended by the view for EVERY mechanism, so no choice is a one-way door.
 ///
@@ -1346,7 +1358,11 @@ pub fn ScopeWizard(
                         .then(|| {
                             view! {
                                 <span class="ui-text hint">
-                                    "These permissions can't be scoped together — they'll be granted org-wide. To scope instead, select only mailbox permissions, only SharePoint site permissions, or only one Selected permission for libraries/folders/files, in one pass."
+                                    {if selected.with(Vec::len) == 1 {
+                                        "This permission can't be scoped here, so it will be granted org-wide."
+                                    } else {
+                                        "These permissions can't be scoped together — they'll be granted org-wide. To scope instead, select only mailbox permissions, only SharePoint site permissions, or only one Selected permission for libraries/folders/files, in one pass."
+                                    }}
                                 </span>
                             }
                         })
@@ -1544,6 +1560,15 @@ pub fn ScopeWizard(
                     })
             }}
 
+            // The same for the choose-access step: a scoped mode with no target
+            // has nothing to review.
+            {move || {
+                let resolving = active_mode.get() == ScopeMode::Managed
+                    && group_state.with(Option::is_none);
+                (step.get() == 1 && !targets_ready() && !resolving)
+                    .then(|| view! { <span class="ui-text hint">{missing_target(active_mode.get())}</span> })
+            }}
+
             // ---- Footer ----
             <div class="actions-row">
                 <Button
@@ -1601,7 +1626,10 @@ pub fn ScopeWizard(
                     <Button
                         appearance=Signal::derive(|| ButtonAppearance::Primary)
                         on_click=Box::new(move |_| step.update(|s| *s += 1))
-                        disabled=Signal::derive(move || step.get() == 0 && !step0_ready())
+                        disabled=Signal::derive(move || match step.get() {
+                            0 => !step0_ready(),
+                            _ => !targets_ready(),
+                        })
                     >
                         "Next"
                     </Button>
