@@ -204,3 +204,22 @@ fn lifetime_inputs_are_validated_not_coerced() {
         Err("Enter a whole number of days between 1 and 1095.".to_string())
     );
 }
+
+/// Both dialogs start on a lifetime the app's policy accepts, and the
+/// recommended one where no cap is known or the cap is longer.
+#[test]
+fn dialogs_start_within_the_policy_cap() {
+    for (cap, preset, days) in [
+        (None, "180", 180),
+        (Some(365), "180", 180),
+        (Some(90), "90", 90),
+        (Some(100), "90", 100),
+        (Some(1), CUSTOM_PRESET, 1),
+    ] {
+        assert_eq!(starting_preset(cap), preset, "{cap:?}");
+        assert_eq!(starting_days(cap), days, "{cap:?}");
+        assert_eq!(over_cap_warning(starting_days(cap), cap), None, "{cap:?}");
+    }
+    assert!(over_cap_warning(91, Some(90)).is_some());
+    assert_eq!(over_cap_warning(730, None), None);
+}

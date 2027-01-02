@@ -19,6 +19,7 @@
 use std::sync::Arc;
 
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
 
 use azapptoolkit_core::models::PasswordCredential;
@@ -194,7 +195,11 @@ async fn the_add_dialog_flags_a_lifetime_the_policy_would_reject() {
     ts::click_button_labelled("+ New secret");
     ts::wait_for(|| ts::body_contains("New client secret")).await;
 
-    // The default preset is 180 days — over the tenant's 90-day cap.
+    // It starts on the longest lifetime the cap allows, so nothing to warn about.
+    ts::tick().await;
+    assert!(!ts::body_contains("would be rejected"));
+
+    choose_option(".modal select", "180");
     ts::wait_for(|| ts::body_contains("would be rejected")).await;
     let in_modal = ts::query_all(".modal .alert--warn").iter().any(|e| {
         e.text_content()
@@ -209,6 +214,15 @@ async fn the_add_dialog_flags_a_lifetime_the_policy_would_reject() {
         ts::button_labelled_enabled("Create"),
         "the policy decides rejection — the dialog only warns, it never blocks"
     );
+}
+
+/// Picks `value` in the `<select>` matching `selector`.
+fn choose_option(selector: &str, value: &str) {
+    let select: web_sys::HtmlSelectElement = ts::query(selector).unwrap().unchecked_into();
+    select.set_value(value);
+    select
+        .dispatch_event(&web_sys::Event::new("change").unwrap())
+        .unwrap();
 }
 
 /// Mirror case: with a cap the chosen lifetime satisfies, the dialog shows

@@ -82,6 +82,25 @@ pub fn OpenItemsWorkspace() -> impl IntoView {
         None => false,
     };
 
+    let set_covered = |covered: bool| {
+        if let Some(content) = document().query_selector(".shell__content").ok().flatten() {
+            if covered {
+                let _ = content.set_attribute("inert", "");
+            } else {
+                let _ = content.remove_attribute("inert");
+            }
+        }
+    };
+    // Uncover the page BEFORE `use_focus_return` hands focus back: an element
+    // inside an `inert` container refuses focus, so with the one `inert` effect
+    // below the row was focused while still covered, and the operator's place in
+    // the list was lost to `<body>`.
+    Effect::new(move |_| {
+        if session.shown_items.with(|s| s.is_empty()) {
+            set_covered(false);
+        }
+    });
+
     // MUST be created before the `inert` effect below: `inert` blurs whatever is
     // focused inside the covered content, and the element worth restoring is the
     // row button that opened this, not the `<body>` the browser falls back to.
@@ -98,13 +117,8 @@ pub fn OpenItemsWorkspace() -> impl IntoView {
     // and a keyboard or screen-reader user tabs into content they cannot see.
     // `inert` does both in one attribute.
     Effect::new(move |_| {
-        let covered = session.shown_items.with(|s| !s.is_empty());
-        if let Some(content) = document().query_selector(".shell__content").ok().flatten() {
-            if covered {
-                let _ = content.set_attribute("inert", "");
-            } else {
-                let _ = content.remove_attribute("inert");
-            }
+        if session.shown_items.with(|s| !s.is_empty()) {
+            set_covered(true);
         }
     });
 

@@ -19,6 +19,15 @@ use azapptoolkit_dto::UiError;
 /// The message renders through `FormError` (`role="alert"`), so a load that
 /// fails after the pane is already on screen is announced; the muted `[code]`
 /// and the Retry button sit outside the live region on purpose.
+/// `error` with what was being read in front ("Couldn't read the last audit:
+/// …"), for a stored result whose failed read must not pass for "never run".
+pub fn read_failed(what: &str, error: UiError) -> UiError {
+    UiError {
+        message: format!("Couldn't read {what}: {}", error.message),
+        ..error
+    }
+}
+
 #[component]
 pub fn DetailLoadError(
     error: UiError,

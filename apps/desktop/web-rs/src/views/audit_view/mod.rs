@@ -22,14 +22,15 @@ pub(crate) use groups::{ranked_actionable_findings, tone};
 
 use std::sync::Arc;
 
-use azapptoolkit_core::audit::{AuditItem, AuditPrincipalKind, RiskLevel};
+use azapptoolkit_core::audit::{AuditItem, AuditPrincipalKind, CredentialStatus, RiskLevel};
 use leptos::prelude::*;
 
 use crate::components::bulk_action_bar::{BulkAction, BulkActionBar};
 use crate::components::icon::IconName;
 use crate::components::select_all_bar::{RowCheck, SelectAllBar};
 use crate::components::ui::{
-    Badge, BadgeTone, CopyableId, EmptyState, SearchInput, ShowMore, TabBar, TabBarItem,
+    Badge, BadgeTone, Button, ButtonAppearance, CopyableId, DetailLoadError, EmptyState,
+    SearchInput, ShowMore, TabBar, TabBarItem, breakable,
 };
 use crate::constants::*;
 use crate::hooks::use_debounced::use_debounced;
@@ -233,20 +234,7 @@ pub fn AuditAppsPane() -> impl IntoView {
             <SearchInput value=search placeholder="Filter by name or appId…" />
             {move || {
                 if total_items.get().is_none() {
-                    // The empty state carries the action it asks for; the
-                    // posture strip's own button is a scroll away.
-                    return view! {
-                        <span class="ui-text">"Run an audit to populate this view."</span>
-                        <button
-                            type="button"
-                            class="link-btn"
-                            disabled=move || ctrl.scanning.get()
-                            on:click=move |_| ctrl.run()
-                        >
-                            {move || if ctrl.scanning.get() { "Audit running…" } else { "Run audit now" }}
-                        </button>
-                    }
-                        .into_any();
+                    return no_run_state(ctrl, "Run an audit to populate this view.").into_any();
                 }
                 // The table shell renders once per scan; the count line and the
                 // keyed <For> below react to filter changes on their own, so a
@@ -442,7 +430,7 @@ pub fn AuditAppsPane() -> impl IntoView {
                                                 <td>{i.risk_score}</td>
                                                 <td>
                                                     {if is_app_reg {
-                                                        view! { {i.credential_status.as_str()} }.into_any()
+                                                        view! { {credential_state(&i)} }.into_any()
                                                     } else {
                                                         view! {
                                                             <span
@@ -461,7 +449,7 @@ pub fn AuditAppsPane() -> impl IntoView {
                                                         {i.issues
                                                             .iter()
                                                             .take(ISSUES_INLINE)
-                                                            .map(|issue| view! { <li>{issue.clone()}</li> })
+                                                            .map(|issue| view! { <li>{breakable(issue)}</li> })
                                                             .collect_view()}
                                                         {(i.issues.len() > ISSUES_INLINE)
                                                             .then(|| {
@@ -508,6 +496,48 @@ pub fn AuditAppsPane() -> impl IntoView {
                     .into_any()
             }}
         </div>
+    }
+}
+
+/// What either pane shows before it has a run: the failed read of the last one
+/// with its Retry, or the empty state carrying the action it asks for (the
+/// posture strip's own button is a scroll away).
+fn no_run_state(ctrl: AuditController, body: &'static str) -> impl IntoView {
+    move || {
+        if let Some(e) = ctrl.hydrate_error.get().filter(|_| !ctrl.scanning.get()) {
+            return view! {
+                <DetailLoadError error=e on_retry=Callback::new(move |()| ctrl.rehydrate()) />
+            }
+            .into_any();
+        }
+        view! {
+            <EmptyState title="No audit run in this session" body=body>
+                <Button
+                    appearance=Signal::derive(|| ButtonAppearance::Secondary)
+                    disabled=ctrl.scanning
+                    on_click=Box::new(move |_| ctrl.run())
+                >
+                    {move || if ctrl.scanning.get() { "Audit running…" } else { "Run audit now" }}
+                </Button>
+            </EmptyState>
+        }
+        .into_any()
+    }
+}
+
+/// The All apps "Credentials" cell. The audit flags an app once ANY credential
+/// has expired, while the app list says "Expired" only when none is left, so
+/// the same app read "Expired" here and "Active" there. Say how many.
+fn credential_state(item: &AuditItem) -> String {
+    let all = item.secrets.iter().chain(&item.certificates);
+    let total = all.clone().count();
+    let expired = all
+        .filter(|c| c.status == CredentialStatus::Expired)
+        .count();
+    if expired > 0 && expired < total {
+        format!("{expired} of {total} expired")
+    } else {
+        item.credential_status.as_str().to_string()
     }
 }
 

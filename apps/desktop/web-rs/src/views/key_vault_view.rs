@@ -45,6 +45,7 @@ pub fn KeyVaultView() -> impl IntoView {
     // drives the per-row spinner / disabled state.
     let revealing: RwSignal<Option<String>> = RwSignal::new(None);
     let error: RwSignal<Option<String>> = RwSignal::new(None);
+    let has_list = RwSignal::new(false);
 
     // Wipe the revealed secret (and any error) whenever the active view leaves
     // Key Vault. The page stays mounted (keep-alive), so this is the page
@@ -180,7 +181,7 @@ pub fn KeyVaultView() -> impl IntoView {
             <RequiresRole capability_key="keyvault_secrets" />
             <div class="key-vault__pick">
                 <Field label="Vault name">
-                    <VaultPicker value=vault_name on_pick=load>
+                    <VaultPicker value=vault_name on_pick=load has_list=has_list>
                         <Button
                             appearance=Signal::derive(|| ButtonAppearance::Primary)
                             on_click=Box::new(move |_| load.run(()))
@@ -214,14 +215,21 @@ pub fn KeyVaultView() -> impl IntoView {
                     })
             }}
             {move || {
+                // A refused vault: the error below is the answer, and "Enter a
+                // vault name" beside it read as if nothing had been asked.
+                if !loaded.get() && error.with(Option::is_some) {
+                    return ().into_any();
+                }
                 view! {
                     <DataTable
                         headers=vec!["Name", "Content type", "Expires", ""]
                         rows=listed.get()
                         empty_message=if loaded.get() {
                             "No secrets in this vault.".to_string()
-                        } else {
+                        } else if has_list.get() {
                             "Enter a vault name and choose List secrets, or click a vault in the list.".to_string()
+                        } else {
+                            "Enter a vault name and choose List secrets.".to_string()
                         }
                         row=move |item: KvSecretItemDto| {
                             let name = item.name.clone();
@@ -315,6 +323,7 @@ pub fn KeyVaultView() -> impl IntoView {
                         }
                     />
                 }
+                    .into_any()
             }}
             {move || error.get().map(|e| view! { <FormError>{e}</FormError> })}
         </main>

@@ -17,7 +17,7 @@ use crate::bindings::{
 };
 use crate::components::icon::{Icon, IconName};
 use crate::components::ui::{
-    Button, ButtonAppearance, Callout, DetailLoadError, SectionHeader, SkeletonCard,
+    Button, ButtonAppearance, Callout, DetailLoadError, SectionHeader, SkeletonCard, read_failed,
 };
 use crate::state::{ActiveView, SecurityTab, Session, use_session};
 use crate::util::{TimeAgo, count_noun, time_ago};
@@ -99,20 +99,10 @@ pub fn HomeDashboard() -> impl IntoView {
         let _ = session.audit_reload.get();
         async move {
             match tenant {
-                // A failed read renders as "no audit yet", as before the
-                // command became fallible, but says so in the console.
-                Some(t) => match audit::get_cached_audit_summary(&t.tenant_id).await {
-                    Ok(summary) => summary,
-                    Err(err) => {
-                        leptos::logging::warn!(
-                            "get_cached_audit_summary failed ({}): {}",
-                            err.code,
-                            err.message
-                        );
-                        None
-                    }
-                },
-                None => None,
+                Some(t) => audit::get_cached_audit_summary(&t.tenant_id)
+                    .await
+                    .map_err(|e| read_failed("the last audit", e)),
+                None => Ok(None),
             }
         }
     });
@@ -454,7 +444,18 @@ pub fn HomeDashboard() -> impl IntoView {
                     <Suspense fallback=card_skeleton>
                         {move || Suspend::new(async move {
                             match cached_audit.await {
-                                Some(r) => {
+                                // Not "No audit run": whether there is one is
+                                // what the failed read could not tell.
+                                Err(e) => {
+                                    view! {
+                                        <DetailLoadError
+                                            error=e
+                                            on_retry=Callback::new(move |()| cached_audit.refetch())
+                                        />
+                                    }
+                                        .into_any()
+                                }
+                                Ok(Some(r)) => {
                                     // Counted by the backend with core's
                                     // `posture_counts` — the function the
                                     // Security workbench's posture strip runs
@@ -606,7 +607,7 @@ pub fn HomeDashboard() -> impl IntoView {
                                     }
                                         .into_any()
                                 }
-                                None => {
+                                Ok(None) => {
                                     view! {
                                         // NOT "no audit has been run yet": the
                                         // run cache is in-process with a 60-minute

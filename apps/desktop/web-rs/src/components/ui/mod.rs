@@ -3,6 +3,7 @@
 //! `styles.css` under the "UI primitives" section.
 
 mod badge;
+mod breakable;
 mod button;
 mod callout;
 mod card;
@@ -31,6 +32,7 @@ mod tab_bar;
 mod textarea;
 
 pub use badge::{Badge, BadgeTone};
+pub use breakable::breakable;
 pub use button::{Button, ButtonAppearance};
 pub use callout::Callout;
 pub use card::Card;
@@ -40,7 +42,7 @@ pub use copyable_id::CopyableId;
 pub use data_age::{DataAge, stamp_data_age};
 pub use data_table::DataTable;
 pub use date_input::DateInput;
-pub use detail_load_error::DetailLoadError;
+pub use detail_load_error::{DetailLoadError, read_failed};
 pub use empty_state::EmptyState;
 pub use field::Field;
 pub use form_error::FormError;

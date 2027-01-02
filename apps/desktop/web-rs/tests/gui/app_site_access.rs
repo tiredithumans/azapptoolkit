@@ -14,7 +14,7 @@ use wasm_bindgen_test::*;
 
 use azapptoolkit_dto::sharepoint::{AppSiteAccessDto, SiteAppGrantRow};
 use azapptoolkit_web_rs::components::sharepoint_sites_section::SharePointSitesSection;
-use azapptoolkit_web_rs::test_support as ts;
+use azapptoolkit_web_rs::test_support::{self as ts, fixtures};
 
 const APP_ID: &str = "11111111-2222-3333-4444-555555555555";
 
@@ -33,11 +33,13 @@ fn row(site: &str, roles: &[&str]) -> SiteAppGrantRow {
 /// Mounts the section (collapsed by default) and expands it, with
 /// `get_app_site_access` answering `access`.
 async fn mount_with(access: Option<AppSiteAccessDto>) -> ts::Mounted {
+    mount_answering(|| ts::mock_ok("get_app_site_access", &access)).await
+}
+
+/// The same, with `answer` mocking `get_app_site_access`.
+async fn mount_answering(answer: impl FnOnce()) -> ts::Mounted {
     ts::reset();
-    match access {
-        Some(a) => ts::mock_ok("get_app_site_access", &Some(a)),
-        None => ts::mock_ok("get_app_site_access", &Option::<AppSiteAccessDto>::None),
-    }
+    answer();
     ts::mock_ok("list_site_permissions", &Vec::<serde_json::Value>::new());
     let m = ts::mount_view(|| {
         view! {
@@ -138,6 +140,24 @@ async fn a_capped_sweep_never_reports_no_access() {
         "the cap itself must be named"
     );
     assert!(!ts::body_contains("This app reaches no site"));
+}
+
+/// A failed read must not claim that no scan has run.
+#[wasm_bindgen_test]
+async fn a_failed_read_offers_retry_instead_of_a_scan_prompt() {
+    let _m = mount_answering(|| {
+        ts::mock_err(
+            "get_app_site_access",
+            &fixtures::ui_error("network", "The cache did not answer"),
+        );
+    })
+    .await;
+    ts::wait_for(|| ts::body_contains("Couldn't read this app's site access")).await;
+    assert!(!ts::body_contains("No site scan has run"));
+
+    ts::mock_ok("get_app_site_access", &Option::<AppSiteAccessDto>::None);
+    ts::click_button_labelled("Retry");
+    ts::wait_for(|| ts::body_contains("No site scan has run for this tenant yet")).await;
 }
 
 #[wasm_bindgen_test]

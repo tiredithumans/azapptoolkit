@@ -264,6 +264,36 @@ async fn focus_moves_into_the_pane_and_returns_on_collapse() {
     ts::wait_for(|| ts::focused_matches(".probe-row")).await;
 }
 
+/// In the shell the list sits in `.shell__content`, which is `inert` while an
+/// item covers it, and an element inside `inert` refuses focus: closing the
+/// workspace must uncover the list before it hands the focus back.
+#[wasm_bindgen_test]
+async fn focus_returns_to_a_row_inside_the_covered_page() {
+    mock_details();
+    let m = ts::mount_view(|| {
+        use_shortcuts(use_session(), RwSignal::new(false));
+        view! {
+            <div class="shell__content">
+                <button class="probe-row" type="button">"Open Contoso API"</button>
+            </div>
+            <OpenItemsWorkspace />
+            <OpenItemsDock />
+        }
+    });
+    ts::focus(".probe-row");
+    m.session.open_item(
+        OpenItemKind::AppReg,
+        "app-1".to_string(),
+        "Contoso API".to_string(),
+    );
+    ts::wait_for(|| ts::focused_matches(".workspace__pane")).await;
+    assert!(ts::query(".shell__content[inert]").is_some());
+
+    ts::press_key("body", "Escape");
+    ts::wait_for(|| ts::focused_matches(".probe-row")).await;
+    assert!(ts::query(".shell__content[inert]").is_none());
+}
+
 #[wasm_bindgen_test]
 async fn accelerators_step_the_dock_and_close_the_focused_item() {
     let m = mount_with_shortcuts();

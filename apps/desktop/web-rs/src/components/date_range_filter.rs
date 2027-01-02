@@ -1,7 +1,8 @@
 //! Shared "created on" date-range filter for the App Registration and
 //! Enterprise Application lists: two day-granular **native** date inputs (an
 //! inclusive `[after, before]` window), a per-input clear button, and an
-//! inverted-range hint. Rendered "Created before" first, then "Created after".
+//! inverted-range hint. Rendered in time order: "Created after", then
+//! "Created before".
 //!
 //! Uses native `<input type="date">` rather than a component-library date
 //! picker. The Tauri webview renders it natively, it needs no popup/teleport,
@@ -29,9 +30,8 @@ pub fn DateRangeFilter(
     );
     view! {
         <div class="app-list__filters">
-            // "Created before" first, then "Created after".
-            {date_field("Created before", "Clear created-before date", before)}
             {date_field("Created after", "Clear created-after date", after)}
+            {date_field("Created before", "Clear created-before date", before)}
             {move || {
                 let inverted = matches!(
                     (after.get(), before.get()),

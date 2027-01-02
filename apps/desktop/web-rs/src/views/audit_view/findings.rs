@@ -30,7 +30,7 @@ use super::filter::issue_lines_for;
 use super::groups::{FindingGroup, GroupSection, group_bulk_actions, group_findings, tone};
 use super::row::AuditRowActions;
 use super::unscopable_checklist::UnscopableChecklist;
-use super::{last_sign_in_cell, risk_tone};
+use super::{last_sign_in_cell, no_run_state, risk_tone};
 
 /// The revealed "Healthy configuration" groups' container — the target of the
 /// section header's `aria-controls`. The pane mounts once, so it is unique.
@@ -70,10 +70,7 @@ pub(crate) fn FindingsPane() -> impl IntoView {
         <div class="findings-pane">
             {move || {
                 let Some(gs) = groups.get() else {
-                    return view! {
-                        <span class="ui-text">"Run an audit to populate the findings."</span>
-                    }
-                        .into_any();
+                    return no_run_state(ctrl, "Run an audit to populate the findings.").into_any();
                 };
                 let (actionable, healthy): (Vec<FindingGroup>, Vec<FindingGroup>) = gs
                     .into_iter()

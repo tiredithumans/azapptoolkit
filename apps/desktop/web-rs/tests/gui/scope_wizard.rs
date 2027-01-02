@@ -164,6 +164,12 @@ fn mount_wizard(preseed: Option<PickerSelection>) -> ts::Mounted {
     })
 }
 
+/// Clicks Next once the step allows it.
+async fn click_next() {
+    ts::wait_until("Next to be enabled", || ts::button_labelled_enabled("Next")).await;
+    ts::click_button_labelled("Next");
+}
+
 #[wasm_bindgen_test]
 async fn step1_hint_explains_disabled_next_until_a_permission_is_picked() {
     let _m = mount_wizard(None);
@@ -197,12 +203,11 @@ async fn exchange_scoped_path_declares_then_scopes_without_orgwide() {
     ts::select_picker_permission("Mail.Read");
     ts::select_picker_permission("Mail.ReadWrite");
     ts::select_picker_permission("Mail.Send");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     // Step 2 — managed mailboxes (default); wait for the group to resolve.
     ts::wait_for(|| ts::body_contains("alice@contoso.com")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     // Step 3 — review, then grant.
     ts::wait_for(|| ts::body_contains("Any other org-wide mail permission this app holds stays"))
@@ -232,6 +237,19 @@ async fn exchange_scoped_path_declares_then_scopes_without_orgwide() {
     );
 }
 
+/// A scoped choice with no target has nothing to review: Next waits, and the
+/// step says what is missing.
+#[wasm_bindgen_test]
+async fn the_choose_access_step_waits_for_a_target() {
+    let _m = mount_wizard(None);
+    ts::wait_for(|| ts::body_contains("Sites.Read.All")).await;
+    ts::select_picker_permission("Sites.Read.All");
+    click_next().await;
+
+    ts::wait_for(|| ts::body_contains("Choose at least one site to continue.")).await;
+    assert!(!ts::button_labelled_enabled("Next"));
+}
+
 #[wasm_bindgen_test]
 async fn managed_group_panel_flags_a_not_yet_created_group() {
     // Step 2's managed-mailbox panel must clearly distinguish a group that will be
@@ -241,8 +259,7 @@ async fn managed_group_panel_flags_a_not_yet_created_group() {
 
     ts::wait_for(|| ts::body_contains("Mail.Read")).await;
     ts::select_picker_permission("Mail.Read");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     // The panel resolves the (missing) group and announces it will be created.
     ts::wait_for(|| ts::body_contains("Will be created")).await;
@@ -258,8 +275,7 @@ async fn managed_group_panel_marks_an_existing_group_and_lists_members() {
 
     ts::wait_for(|| ts::body_contains("Mail.Read")).await;
     ts::select_picker_permission("Mail.Read");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     ts::wait_for(|| ts::body_contains("alice@contoso.com")).await;
     assert!(ts::body_contains("Exists"));
@@ -275,8 +291,7 @@ async fn orgwide_option_grants_without_scoping() {
 
     ts::wait_for(|| ts::body_contains("Mail.Read")).await;
     ts::select_picker_permission("Mail.Read");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     // Step 2 — the org-wide radio is the last of the three Exchange mode options.
     ts::wait_for(|| ts::query_all(".radio-row input").len() == 3).await;
@@ -284,7 +299,7 @@ async fn orgwide_option_grants_without_scoping() {
     let orgwide: web_sys::HtmlElement = radios[radios.len() - 1].clone().unchecked_into();
     orgwide.click();
     ts::tick().await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     ts::wait_for(|| ts::body_contains("EVERY resource")).await;
     ts::click_button_labelled("Grant access");
@@ -307,8 +322,7 @@ async fn sharepoint_path_converts_to_sites_selected() {
     // Step 1 — pick Sites.Read.All from the catalog.
     ts::wait_for(|| ts::body_contains("Sites.Read.All")).await;
     ts::select_picker_permission("Sites.Read.All");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     // Step 2 — SharePoint site selection.
     ts::wait_for(|| ts::query(".modal textarea").is_some()).await;
@@ -316,7 +330,7 @@ async fn sharepoint_path_converts_to_sites_selected() {
         ".modal textarea",
         "https://contoso.sharepoint.com/sites/Marketing",
     );
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     // Step 3 — review, then grant.
     ts::wait_for(|| ts::body_contains("not have org-wide site access")).await;
@@ -375,14 +389,13 @@ async fn a_warned_site_conversion_stays_open_and_lists_its_warnings() {
 
     ts::wait_for(|| ts::body_contains("Sites.Read.All")).await;
     ts::select_picker_permission("Sites.Read.All");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::query(".modal textarea").is_some()).await;
     ts::set_textarea_value(
         ".modal textarea",
         "https://contoso.sharepoint.com/sites/Marketing",
     );
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::body_contains("not have org-wide site access")).await;
     ts::click_button_labelled("Grant access");
 
@@ -452,7 +465,7 @@ async fn a_warned_result_does_not_carry_into_the_next_run() {
             ".modal textarea",
             "https://contoso.sharepoint.com/sites/Marketing",
         );
-        ts::click_button_labelled("Next");
+        click_next().await;
         ts::wait_for(|| ts::body_contains("not have org-wide site access")).await;
     };
 
@@ -526,7 +539,7 @@ async fn a_landed_apply_holds_the_hosts_reload_until_the_wizard_closes() {
             ".modal textarea",
             "https://contoso.sharepoint.com/sites/Marketing",
         );
-        ts::click_button_labelled("Next");
+        click_next().await;
         ts::wait_for(|| ts::body_contains("not have org-wide site access")).await;
         ts::click_button_labelled("Grant access");
     };
@@ -572,12 +585,11 @@ async fn mixed_selection_grants_org_wide_only() {
     ts::wait_for(|| ts::body_contains("Sites.Read.All")).await;
     ts::select_picker_permission("Mail.Read");
     ts::select_picker_permission("Sites.Read.All");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     // Step 2 — no scoped targets; the note explains why, and org-wide is forced.
     ts::wait_for(|| ts::body_contains("can't be scoped together")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     ts::wait_for(|| ts::body_contains("EVERY resource")).await;
     ts::click_button_labelled("Grant access");
@@ -613,8 +625,7 @@ async fn selected_item_path_grants_against_the_resolved_folder() {
 
     ts::wait_for(|| ts::body_contains("Files.SelectedOperations.Selected")).await;
     ts::select_picker_permission("Files.SelectedOperations.Selected");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     // Step 2 offers the item panel, NOT the "can't be scoped" fallback.
     ts::wait_for(|| ts::body_contains("Library, folder or file URLs")).await;
@@ -635,7 +646,7 @@ async fn selected_item_path_grants_against_the_resolved_folder() {
         "a folder reads as a folder, not a file"
     );
 
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::body_contains("permission inheritance is broken")).await;
     assert!(
         ts::body_contains("any wider SharePoint access this app already holds stays"),
@@ -684,8 +695,7 @@ async fn a_target_the_permission_cannot_reach_is_flagged_before_granting() {
 
     ts::wait_for(|| ts::body_contains("Files.SelectedOperations.Selected")).await;
     ts::select_picker_permission("Files.SelectedOperations.Selected");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     ts::wait_for(|| ts::body_contains("Library, folder or file URLs")).await;
     ts::set_textarea_value(
@@ -717,8 +727,7 @@ async fn two_selected_levels_in_one_cart_fall_back_to_org_wide() {
     ts::wait_for(|| ts::body_contains("Lists.SelectedOperations.Selected")).await;
     ts::select_picker_permission("Files.SelectedOperations.Selected");
     ts::select_picker_permission("Lists.SelectedOperations.Selected");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     ts::wait_for(|| ts::body_contains("can't be scoped together")).await;
     assert!(
@@ -740,15 +749,14 @@ async fn the_review_step_names_the_principal_the_targets_and_what_gets_removed()
 
     ts::wait_for(|| ts::body_contains("Sites.Read.All")).await;
     ts::select_picker_permission("Sites.Read.All");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     ts::wait_for(|| ts::query(".modal textarea").is_some()).await;
     ts::set_textarea_value(
         ".modal textarea",
         "https://contoso.sharepoint.com/sites/Marketing",
     );
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     ts::wait_for(|| ts::body_contains("not have org-wide site access")).await;
     // The principal, by appId — two apps can share a display name, and this is
@@ -781,8 +789,7 @@ async fn orgwide_is_reversible_on_a_sharepoint_cart() {
 
     ts::wait_for(|| ts::body_contains("Sites.Read.All")).await;
     ts::select_picker_permission("Sites.Read.All");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     ts::wait_for(|| ts::body_contains("Site URLs")).await;
     assert_eq!(scope_mode_radios().len(), 2);
@@ -799,7 +806,7 @@ async fn orgwide_is_reversible_on_a_sharepoint_cart() {
         ".modal textarea",
         "https://contoso.sharepoint.com/sites/Marketing",
     );
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::body_contains("not have org-wide site access")).await;
 }
 
@@ -809,8 +816,7 @@ async fn orgwide_is_reversible_on_an_item_cart() {
 
     ts::wait_for(|| ts::body_contains("Files.SelectedOperations.Selected")).await;
     ts::select_picker_permission("Files.SelectedOperations.Selected");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     ts::wait_for(|| ts::body_contains("Library, folder or file URLs")).await;
     assert_eq!(scope_mode_radios().len(), 2);
@@ -840,9 +846,9 @@ async fn a_preseed_the_wizard_cannot_scope_is_granted_org_wide() {
     ts::mock_ok("grant_single_permission", &fixtures::grant_result());
 
     ts::wait_for(|| ts::body_contains("Step 2 of 3")).await;
-    assert!(ts::body_contains("can't be scoped together"));
+    assert!(ts::body_contains("This permission can't be scoped here"));
     assert!(!ts::body_contains("Site URLs"));
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     ts::wait_for(|| ts::body_contains("EVERY resource")).await;
     assert!(
@@ -872,13 +878,12 @@ async fn a_consent_retry_does_not_apply_to_a_tenant_switched_to_meanwhile() {
 
     ts::wait_for(|| ts::body_contains("Mail.Read")).await;
     ts::select_picker_permission("Mail.Read");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| scope_mode_radios().len() == 3).await;
     let radios = scope_mode_radios();
     radios[radios.len() - 1].click();
     ts::tick().await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::body_contains("EVERY resource")).await;
     ts::click_button_labelled("Grant access");
     ts::wait_for(|| ts::has_button_labelled("Grant consent & retry")).await;
@@ -920,7 +925,7 @@ async fn a_consent_retry_does_not_apply_to_a_tenant_switched_to_meanwhile() {
 async fn the_review_step_warns_about_a_permission_with_no_built_in_scoping() {
     let _m = mount_wizard(Some(graph_app_selection("CallRecords.Read.All")));
     ts::wait_for(|| ts::body_contains("Step 2 of 3")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::body_contains("EVERY resource")).await;
     assert!(
         ts::body_contains(
@@ -947,7 +952,7 @@ async fn orgwide_with_expiry_sets_it_after_granting() {
         .dispatch_event(&web_sys::Event::new("change").unwrap())
         .unwrap();
     ts::tick().await;
-    ts::click_button_labelled("Next");
+    click_next().await;
 
     ts::wait_for(|| ts::body_contains("EVERY resource")).await;
     let expected = jiff::tz::Offset::UTC
@@ -997,7 +1002,7 @@ async fn an_error_mid_cart_still_dates_the_grants_that_landed() {
         .unchecked_into();
     check.click();
     ts::tick().await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::query(".scope-wizard__expiry select").is_some()).await;
     let select: web_sys::HtmlSelectElement = ts::query(".scope-wizard__expiry select")
         .unwrap()
@@ -1007,7 +1012,7 @@ async fn an_error_mid_cart_still_dates_the_grants_that_landed() {
         .dispatch_event(&web_sys::Event::new("change").unwrap())
         .unwrap();
     ts::tick().await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::has_button_labelled("Grant access")).await;
     ts::click_button_labelled("Grant access");
     ts::wait_for(|| ts::call_count("set_grant_expiry") == 1).await;
@@ -1126,7 +1131,7 @@ async fn admin_unit_path_assigns_then_reports_kept_or_removed() {
     ts::wait_for(|| ts::query(".admin-unit-panel label").is_some()).await;
     admin_unit_radio("Sales").click();
     ts::tick().await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::body_contains("User Administrator")).await;
     assert!(
         ts::body_contains("Reset the passwords of users in the unit"),
@@ -1172,7 +1177,7 @@ async fn a_limit_the_app_can_lift_stays_on_screen_as_a_warning() {
     ts::wait_for(|| ts::query(".admin-unit-panel label").is_some()).await;
     admin_unit_radio("Sales").click();
     ts::tick().await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::body_contains("unless something else it holds")).await;
     ts::click_button_labelled("Grant access");
     ts::wait_for(|| {
@@ -1221,8 +1226,7 @@ async fn create_by_rule_builds_the_rule_and_keeps_tenant_wide() {
     let args = ts::last_call("create_admin_unit_by_rule").unwrap().args;
     assert_eq!(args["displayName"], "Finance");
     assert_eq!(args["membershipRule"], "(user.department -eq \"Finance\")");
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::has_button_labelled("Grant access")).await;
     ts::click_button_labelled("Grant access");
     ts::wait_for(|| ts::call_count("scope_directory_write") == 1).await;
@@ -1267,8 +1271,7 @@ async fn re_picking_a_just_created_unit_keeps_it_just_created() {
     ts::click_button_labelled("Create admin unit");
     ts::wait_for(|| ts::call_count("create_admin_unit_by_rule") == 1).await;
     // A step away and back remounts the panel: it still knows (review M1).
-    ts::wait_for(|| ts::button_labelled_enabled("Next")).await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::has_button_labelled("Back")).await;
     ts::click_button_labelled("Back");
     ts::wait_until("the new unit in the list", || {
@@ -1281,7 +1284,7 @@ async fn re_picking_a_just_created_unit_keeps_it_just_created() {
     ts::tick().await;
     admin_unit_radio("New EU").click();
     ts::tick().await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::has_button_labelled("Grant access")).await;
     ts::click_button_labelled("Grant access");
     ts::wait_for(|| ts::call_count("scope_directory_write") == 1).await;
@@ -1308,7 +1311,7 @@ async fn a_paused_unit_review_says_the_write_stays() {
     ts::wait_for(|| ts::query(".admin-unit-panel label").is_some()).await;
     admin_unit_radio("Paused EU").click();
     ts::tick().await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::has_button_labelled("Grant access")).await;
     assert!(ts::body_contains("paused"), "{}", ts::body_text());
     assert!(
@@ -1326,7 +1329,7 @@ async fn the_strip_warning_says_the_declaration_goes_too() {
     ts::wait_for(|| ts::query(".admin-unit-panel label").is_some()).await;
     admin_unit_radio("Sales").click();
     ts::tick().await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::body_contains("REMOVES any org-wide")).await;
     assert!(ts::body_contains("API permissions"), "{}", ts::body_text());
     // What it can no longer do is what follows the strip, not a fact today.
@@ -1368,7 +1371,7 @@ async fn a_service_principal_strip_warning_leaves_out_the_declaration() {
     ts::wait_for(|| ts::query(".admin-unit-panel label").is_some()).await;
     admin_unit_radio("Sales").click();
     ts::tick().await;
-    ts::click_button_labelled("Next");
+    click_next().await;
     ts::wait_for(|| ts::body_contains("REMOVES any org-wide")).await;
     assert!(!ts::body_contains("API permissions"), "{}", ts::body_text());
 }

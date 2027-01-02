@@ -16,7 +16,9 @@ use crate::bindings::keyvault_rbac::{
 };
 use crate::components::export_menu::ExportMenu;
 use crate::components::toast::ToastKind;
-use crate::components::ui::{Badge, BadgeTone, Button, ButtonAppearance, Callout, ShowMore};
+use crate::components::ui::{
+    Badge, BadgeTone, Button, ButtonAppearance, Callout, DetailLoadError, ShowMore, read_failed,
+};
 use crate::components::ui::{ProgressBar, SearchInput};
 use crate::components::verify_identity_button::{VERIFY_IDENTITY_MESSAGE, VerifyIdentityButton};
 use crate::hooks::use_grid_keynav::use_grid_keynav;
@@ -24,6 +26,7 @@ use crate::hooks::use_list_export::use_list_export;
 use crate::hooks::use_progress_stream::use_progress_stream;
 use crate::state::{BackgroundWork, use_session};
 use crate::util::plural;
+use azapptoolkit_dto::UiError;
 
 /// Lowercased haystack of a row's vault + principal + role facets, newline-joined
 /// so one search box serves both lookup directions. Built once per sweep result.
@@ -72,7 +75,10 @@ pub(super) fn KeyVaultPanel() -> impl IntoView {
         session.set_background_work(BackgroundWork::VaultSweep, scanning.get());
     });
     let progress: RwSignal<Option<KeyVaultSweepProgress>> = RwSignal::new(None);
-    let error: RwSignal<Option<String>> = RwSignal::new(None);
+    let error: RwSignal<Option<UiError>> = RwSignal::new(None);
+    // The stored scan could not be read: "No scan yet" would be a guess.
+    let read_error: RwSignal<Option<UiError>> = RwSignal::new(None);
+    let reread = RwSignal::new(0u32);
     let consent_required = RwSignal::new(false);
     // A Conditional Access step-up for Azure management (`interaction_required`).
     let step_up_required = RwSignal::new(false);
@@ -159,20 +165,22 @@ pub(super) fn KeyVaultPanel() -> impl IntoView {
     // against a tenant switch.
     Effect::new(move |_| {
         let t = tenant.get();
+        reread.track();
         result.set(None);
         error.set(None);
+        read_error.set(None);
         progress.set(None);
         consent_required.set(false);
         step_up_required.set(false);
         let Some(t) = t else { return };
         let tenant_id = t.tenant_id.clone();
         leptos::task::spawn_local(async move {
-            let cached = keyvault_rbac::get_cached_key_vault_access(&tenant_id)
-                .await
-                .ok()
-                .flatten();
+            let cached = keyvault_rbac::get_cached_key_vault_access(&tenant_id).await;
             if session.is_active_tenant(&tenant_id) {
-                result.set(cached);
+                match cached {
+                    Ok(cached) => result.set(cached),
+                    Err(e) => read_error.set(Some(read_failed("the last Key Vault scan", e))),
+                }
             }
         });
     });
@@ -228,9 +236,12 @@ pub(super) fn KeyVaultPanel() -> impl IntoView {
                     // buttons.
                     if !session.report_if_session_lost(&e) {
                         error.set(Some(if e.is_interaction_required() {
-                            VERIFY_IDENTITY_MESSAGE.to_string()
+                            UiError {
+                                message: VERIFY_IDENTITY_MESSAGE.to_string(),
+                                ..e
+                            }
                         } else {
-                            e.message
+                            e
                         }));
                     }
                 }
@@ -258,7 +269,7 @@ pub(super) fn KeyVaultPanel() -> impl IntoView {
                 Ok(()) => do_run(),
                 Err(e) => {
                     if !session.report_if_session_lost(&e) {
-                        error.set(Some(e.message));
+                        error.set(Some(e));
                     }
                 }
             }
@@ -340,9 +351,18 @@ pub(super) fn KeyVaultPanel() -> impl IntoView {
             error
                 .get()
                 .map(|e| {
+                    if !consent_required.get() && !step_up_required.get() {
+                        return view! {
+                            <DetailLoadError
+                                error=e
+                                on_retry=Callback::new(move |()| do_run())
+                            />
+                        }
+                            .into_any();
+                    }
                     view! {
                         <Callout tone="warn">
-                            <span class="ui-text">{e}</span>
+                            <span class="ui-text">{e.message}</span>
                             {consent_required
                                 .get()
                                 .then(|| {
@@ -369,10 +389,20 @@ pub(super) fn KeyVaultPanel() -> impl IntoView {
                                 })}
                         </Callout>
                     }
+                        .into_any()
                 })
         }}
         {move || {
             if result.with(|r| r.is_none()) {
+                if let Some(e) = read_error.get().filter(|_| !scanning.get()) {
+                    return view! {
+                        <DetailLoadError
+                            error=e
+                            on_retry=Callback::new(move |()| reread.update(|n| *n += 1))
+                        />
+                    }
+                        .into_any();
+                }
                 return if !scanning.get() {
                     view! {
                         <span class="ui-text">

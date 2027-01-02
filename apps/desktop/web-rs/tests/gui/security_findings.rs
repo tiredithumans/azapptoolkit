@@ -2059,3 +2059,22 @@ async fn reopening_the_directory_write_fix_starts_fresh() {
         "last run's notes are gone"
     );
 }
+
+/// A failed read of the last run is not "no audit yet": both panes say it
+/// failed, and Retry brings the run back.
+#[wasm_bindgen_test]
+async fn a_failed_hydrate_offers_retry_instead_of_an_empty_state() {
+    ts::reset();
+    ts::mock_err(
+        "get_cached_audit",
+        &fixtures::ui_error("network", "The cache did not answer"),
+    );
+    let _m = ts::mount_view(|| view! { <SecurityView /> });
+    ts::wait_for(|| ts::body_contains("Couldn't read the last audit")).await;
+    assert!(!ts::body_contains("Run an audit to populate the findings."));
+
+    ts::mock_ok("get_cached_audit", &cached_run());
+    ts::click_button_labelled("Retry");
+    ts::wait_for(|| ts::body_contains("Missing or single owner")).await;
+    assert!(!ts::body_contains("Couldn't read the last audit"));
+}

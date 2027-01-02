@@ -12,7 +12,7 @@ use leptos::prelude::*;
 use leptos::text_prop::TextProp;
 
 use crate::components::modal_shell::ModalShell;
-use crate::components::ui::{Button, ButtonAppearance, FormError, Spinner};
+use crate::components::ui::{Button, ButtonAppearance, FormError, Input, Spinner};
 
 #[component]
 pub fn ConfirmDialog(
@@ -74,13 +74,7 @@ pub fn ConfirmDialog(
                     view! {
                         <label class="confirm-dialog__keyword">
                             {format!("Type \"{require_keyword}\" to confirm:")}
-                            <input
-                                type="text"
-                                autocomplete="off"
-                                style="display:block;margin-top:4px;"
-                                prop:value=move || typed.get()
-                                on:input=move |ev| typed.set(event_target_value(&ev))
-                            />
+                            <Input value=typed autocomplete="off" />
                         </label>
                     }
                 })}

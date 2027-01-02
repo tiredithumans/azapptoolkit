@@ -24,7 +24,9 @@ use leptos::prelude::*;
 use azapptoolkit_dto::readiness::{ReadinessItem, ReadinessReport, Verdict};
 
 use crate::bindings::readiness;
-use crate::components::ui::{Badge, BadgeTone, Callout, SectionHeader, SkeletonList};
+use crate::components::ui::{
+    Badge, BadgeTone, Callout, DetailLoadError, SectionHeader, SkeletonList, read_failed,
+};
 use crate::components::verify_identity_button::{VERIFY_IDENTITY_MESSAGE, VerifyIdentityButton};
 use crate::state::{Session, use_session};
 
@@ -140,6 +142,22 @@ fn item_card(item: ReadinessItem, pim_url: Option<String>) -> impl IntoView {
     }
 }
 
+/// The page's headline while something is missing.
+fn gaps_line(gaps: usize, total: usize) -> String {
+    let (verb, rest) = if gaps == 1 {
+        (
+            "is",
+            "It is listed first below, with the step that clears it.",
+        )
+    } else {
+        (
+            "are",
+            "They are listed first below, each with the step that clears it.",
+        )
+    };
+    format!("{gaps} of {total} capabilities {verb} missing a role or a scope. {rest}")
+}
+
 fn render_report(rep: ReadinessReport, session: Session) -> impl IntoView {
     let indeterminate = rep.directory_roles_indeterminate;
     let pim_url = rep.pim_activation_url.clone();
@@ -198,10 +216,7 @@ fn render_report(rep: ReadinessReport, session: Session) -> impl IntoView {
             {if gaps == 0 {
                 format!("All {total} capabilities are satisfied — nothing to activate.")
             } else {
-                format!(
-                    "{gaps} of {total} capabilities are missing a role or a scope. They are listed \
-                     first below, each with the step that clears it.",
-                )
+                gaps_line(gaps, total)
             }}
         </Callout>
     };
@@ -295,23 +310,10 @@ pub fn ReadinessView() -> impl IntoView {
                             // the point and the operator otherwise has nothing
                             // to press.
                             view! {
-                                <Callout tone="warn">
-                                    {format!("Couldn't check readiness: {}", e.message)}
-                                    {(!e.code.is_empty())
-                                        .then(|| {
-                                            view! {
-                                                <span class="ui-load-error__code">
-                                                    {format!(" [{}]", e.code)}
-                                                </span>
-                                            }
-                                        })}
-                                    <button
-                                        class="link-btn readiness__retry"
-                                        on:click=move |_| session.bump_readiness_reload()
-                                    >
-                                        "Retry"
-                                    </button>
-                                </Callout>
+                                <DetailLoadError
+                                    error=read_failed("your access", e)
+                                    on_retry=Callback::new(move |()| session.bump_readiness_reload())
+                                />
                             }
                                 .into_any()
                         }
@@ -341,6 +343,12 @@ mod tests {
             scope_detail: String::new(),
             remediation: String::new(),
         }
+    }
+
+    #[test]
+    fn the_headline_agrees_with_its_count() {
+        assert!(gaps_line(1, 2).starts_with("1 of 2 capabilities is missing"));
+        assert!(gaps_line(2, 9).starts_with("2 of 9 capabilities are missing"));
     }
 
     #[test]

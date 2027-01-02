@@ -296,25 +296,27 @@ pub fn DeletedAppsDialog(
                                                 </td>
                                                 <td>{deleted_line}</td>
                                                 <td>
-                                                    <Button
-                                                        appearance=Signal::derive(|| ButtonAppearance::Primary)
-                                                        disabled=Signal::derive(move || pending)
-                                                        on_click=Box::new(move |_| {
-                                                            on_restore.run(id_for_restore.clone())
-                                                        })
-                                                    >
-                                                        "Restore"
-                                                    </Button>
-                                                    <Button
-                                                        class="button--danger"
-                                                        appearance=Signal::derive(|| ButtonAppearance::Secondary)
-                                                        disabled=Signal::derive(move || pending)
-                                                        on_click=Box::new(move |_| {
-                                                            purge_target.set(Some(id_for_purge.clone()))
-                                                        })
-                                                    >
-                                                        "Delete forever"
-                                                    </Button>
+                                                    <div class="cell-actions cell-actions--end">
+                                                        <Button
+                                                            appearance=Signal::derive(|| ButtonAppearance::Primary)
+                                                            disabled=Signal::derive(move || pending)
+                                                            on_click=Box::new(move |_| {
+                                                                on_restore.run(id_for_restore.clone())
+                                                            })
+                                                        >
+                                                            "Restore"
+                                                        </Button>
+                                                        <Button
+                                                            class="button--danger"
+                                                            appearance=Signal::derive(|| ButtonAppearance::Secondary)
+                                                            disabled=Signal::derive(move || pending)
+                                                            on_click=Box::new(move |_| {
+                                                                purge_target.set(Some(id_for_purge.clone()))
+                                                            })
+                                                        >
+                                                            "Delete forever"
+                                                        </Button>
+                                                    </div>
                                                 </td>
                                             </tr>
                                         }

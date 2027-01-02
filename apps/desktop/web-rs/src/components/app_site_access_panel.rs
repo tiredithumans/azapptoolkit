@@ -22,10 +22,14 @@ use leptos::prelude::*;
 
 use crate::bindings::events;
 use crate::bindings::sharepoint::{self, AppSiteAccessDto, SiteSweepProgress};
-use crate::components::ui::{Button, ButtonAppearance, Callout, DataTable, ProgressBar, Spinner};
+use crate::components::ui::{
+    Button, ButtonAppearance, Callout, DataTable, DetailLoadError, ProgressBar, Spinner,
+    read_failed,
+};
 use crate::hooks::use_progress_stream::use_progress_stream;
 use crate::state::use_session;
 use crate::util::plural;
+use azapptoolkit_dto::UiError;
 
 #[component]
 pub fn AppSiteAccessPanel(
@@ -49,7 +53,10 @@ pub fn AppSiteAccessPanel(
     let checked = RwSignal::new(false);
     let scanning = RwSignal::new(false);
     let progress: RwSignal<Option<SiteSweepProgress>> = RwSignal::new(None);
-    let error: RwSignal<Option<String>> = RwSignal::new(None);
+    let error: RwSignal<Option<UiError>> = RwSignal::new(None);
+    // The stored scan could not be read: "No scan yet" would be a guess.
+    let read_error: RwSignal<Option<UiError>> = RwSignal::new(None);
+    let reread = RwSignal::new(0u32);
     let consent_required = RwSignal::new(false);
 
     use_progress_stream(progress, events::site_sweep_progress);
@@ -64,23 +71,25 @@ pub fn AppSiteAccessPanel(
     Effect::new(move |_| {
         let t = tenant.get();
         let app = app_id.get();
+        reread.track();
         access.set(None);
         checked.set(false);
         error.set(None);
+        read_error.set(None);
         let Some(t) = t else { return };
         let tenant_id = t.tenant_id.clone();
         leptos::task::spawn_local(async move {
-            let found = sharepoint::get_app_site_access(&tenant_id, &app)
-                .await
-                .ok()
-                .flatten();
+            let found = sharepoint::get_app_site_access(&tenant_id, &app).await;
             // Same tenant AND still the same app: the panel is keep-alive
             // under a pane that can switch apps, and `try_` because the pane
             // can be gone by now.
             let still_active = session.is_active_tenant(&tenant_id)
                 && app_id.try_get_untracked().as_deref() == Some(app.as_str());
             if still_active {
-                access.set(found);
+                match found {
+                    Ok(found) => access.set(found),
+                    Err(e) => read_error.set(Some(read_failed("this app's site access", e))),
+                }
                 checked.set(true);
             }
         });
@@ -126,7 +135,7 @@ pub fn AppSiteAccessPanel(
                     // The panel's own button covers consent; a dead session or
                     // rejected token needs the sink's lever.
                     session.report_if_session_lost(&e);
-                    error.set(Some(e.message));
+                    error.set(Some(e));
                 }
             }
             scanning.set(false);
@@ -149,7 +158,7 @@ pub fn AppSiteAccessPanel(
             }
             match res {
                 Ok(()) => do_scan(),
-                Err(msg) => error.set(Some(msg)),
+                Err(e) => error.set(Some(e)),
             }
         });
     };
@@ -219,9 +228,18 @@ pub fn AppSiteAccessPanel(
             error
                 .get()
                 .map(|e| {
+                    if !consent_required.get() {
+                        return view! {
+                            <DetailLoadError
+                                error=e
+                                on_retry=Callback::new(move |()| do_scan())
+                            />
+                        }
+                            .into_any();
+                    }
                     view! {
                         <Callout tone="warn">
-                            <span class="ui-text">{e}</span>
+                            <span class="ui-text">{e.message}</span>
                             {consent_required
                                 .get()
                                 .then(|| {
@@ -238,11 +256,21 @@ pub fn AppSiteAccessPanel(
                                 })}
                         </Callout>
                     }
+                        .into_any()
                 })
         }}
         {move || {
             if scanning.get() {
                 return ().into_any();
+            }
+            if let Some(e) = read_error.get().filter(|_| access.with(Option::is_none)) {
+                return view! {
+                    <DetailLoadError
+                        error=e
+                        on_retry=Callback::new(move |()| reread.update(|n| *n += 1))
+                    />
+                }
+                    .into_any();
             }
             match access.get() {
                 // Looked, nothing cached: say what a scan costs before running it.
@@ -370,8 +398,6 @@ pub fn site_sweep_cap_message(cap: usize) -> String {
 
 /// Interactive consent for the SharePoint admin scope, flattened to a message
 /// so the caller's error signal stays a plain `String`.
-async fn auth_consent(tenant_id: &str) -> Result<(), String> {
-    crate::bindings::auth::request_scope_consent(tenant_id, "sharepoint")
-        .await
-        .map_err(|e| e.message)
+async fn auth_consent(tenant_id: &str) -> Result<(), UiError> {
+    crate::bindings::auth::request_scope_consent(tenant_id, "sharepoint").await
 }

@@ -112,6 +112,7 @@ a change to what the sample backend answers:
 - open (findings): Security
 - open (one finding opened): Security > High-risk application permissions
 - open (never scanned): set:get_cached_audit=null > Security
+- open (last audit unreadable): fail:get_cached_audit > Security
 - open (scan running): hang:run_audit > Security > Run audit
 - open (scan failed): fail:run_audit > Security > Run audit
 - open (scan cancelled): set:get_cached_audit.cancelled=true > Security
@@ -146,6 +147,9 @@ a change to what the sample backend answers:
 - open (mailboxes): Resource Access
 - open (sites): Resource Access > Sites
 - open (vault access): Resource Access > Vault access
+- open (last site scan unreadable): fail:get_cached_site_sweep > Resource Access > Sites
+- open (site scan failed): set:get_cached_site_sweep=null > fail:sweep_site_permissions > Resource Access > Sites > Scan sites
+- open (mailbox check failed): fail:find_mailbox_reachers > Resource Access > shared@contoso.com=sales@contoso.com > Check mailbox
 - by hand: a scan running, cancelled and incomplete, a mailbox checked
 - files: views/resource_access/
 
@@ -162,7 +166,9 @@ a change to what the sample backend answers:
 
 ## Key Vault
 - open (as opened): Key Vault
-- by hand: a vault opened, writing a secret, access refused
+- open (vault list failed): fail:list_available_key_vaults > Key Vault
+- open (vault refused): fail:kv_list_secrets > Key Vault > kv-contoso-prod
+- by hand: a vault opened, writing a secret
 - files: views/key_vault_view components/vault_picker
 
 ## Guides

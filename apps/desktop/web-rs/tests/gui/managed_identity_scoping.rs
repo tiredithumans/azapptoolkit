@@ -217,7 +217,7 @@ async fn granting_a_permission_orgwide_through_the_wizard() {
     ts::click_button_labelled_in(".modal", "Next");
 
     // Step 2 — not scopable: the note explains why, and org-wide is forced.
-    ts::wait_for(|| ts::body_contains("can't be scoped together")).await;
+    ts::wait_for(|| ts::body_contains("This permission can't be scoped here")).await;
     ts::click_button_labelled_in(".modal", "Next");
 
     // Step 3 — review, then grant.

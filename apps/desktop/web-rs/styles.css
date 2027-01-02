@@ -667,6 +667,13 @@ h3 {
   word-break: break-all;
 }
 
+/* A permission name or URI drawn with `ui::breakable`: it breaks at its dots
+   and slashes, and inside a word only when one alone is wider than the cell. */
+.mono--words {
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
 /* Text for assistive tech only: named, but takes no space and paints nothing.
    DataTable (and the hand-built tables) put "Actions" in an action column's
    otherwise empty <th> with it, so row buttons get a column name. */
@@ -801,7 +808,8 @@ h3 {
 }
 /* Nine columns of certificate in the smallest window. */
 @media (max-width: 999px) {
-  .credentials-tab .data-table :is(th, td) {
+  .credentials-tab .data-table :is(th, td),
+  .permissions-tab .data-table :is(th, td) {
     padding-inline: var(--space-1);
   }
 }
@@ -3121,8 +3129,9 @@ h3 {
   gap: var(--space-2);
 }
 .issues {
-  /* A permission name is one long word. */
-  overflow-wrap: anywhere;
+  /* A permission name breaks at its dots (`ui::breakable`). `break-word`, not
+     `anywhere`: `anywhere` lets the column shrink to one letter's width. */
+  overflow-wrap: break-word;
   list-style: disc;
   padding-left: 20px;
   margin: 0;
@@ -3435,12 +3444,22 @@ h3 {
 }
 .global-search__row-title {
   font-size: var(--text-base);
-  flex: 1;
+  /* The name takes the room it needs and the id gives way: at the 900px minimum
+     a whole GUID left the names as "Co…", "Fa…", "No…". The cap keeps room for
+     the kind icon and the start of the id beside a very long name. */
+  flex: 1 0 auto;
+  max-width: calc(100% - 130px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .global-search__row-appid {
+  margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: var(--text-caption);
   color: var(--text-muted);
@@ -3455,6 +3474,7 @@ h3 {
   color: var(--text-muted);
 }
 .global-search__row-hint {
+  margin-left: auto;
   font-size: var(--text-caption);
   color: var(--text-muted);
   white-space: nowrap;
@@ -4067,14 +4087,16 @@ h3 {
   /* Wrap, don't scroll: in a narrow window or a 2-up compare pane the detail
      strip (eight-plus tabs) ran past the edge, and a sideways-scrolling strip
      shows no sign that "Conditional Access" and the rest are there at all. A
-     second row of tabs is visible; the scroll stays only as the fallback for
-     a single label wider than the strip. */
+     second row of tabs is visible.
+     No `overflow` here: `overflow-x: auto` turns `overflow-y` to `auto` too, and
+     the active tab's underline sits 1px below its button, so every strip drew a
+     tiny scrollbar. It also let a flex column shrink the strip to nothing, which
+     left a managed identity's Permissions tab with no way to the other tabs. */
   flex-wrap: wrap;
+  flex-shrink: 0;
   gap: 0 var(--space-1);
   border-bottom: 1px solid var(--border);
   margin-bottom: var(--space-3);
-  overflow-x: auto;
-  scrollbar-width: thin;
 }
 .ui-tabs__btn {
   position: relative;
@@ -4114,6 +4136,43 @@ h3 {
   outline: none;
   box-shadow: inset 0 0 0 2px var(--accent);
   border-radius: var(--radius-sm);
+}
+/* A short window: an opened app's header, tabs and padding took 400 of the
+   600px minimum, which left about three rows of what the tab is for. */
+@media (max-height: 719px) {
+  .workspace__pane .app-detail {
+    padding: var(--space-2) var(--space-4);
+  }
+  .app-detail__body {
+    gap: var(--space-1);
+  }
+  .app-detail__header .detail-header > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--space-3);
+  }
+  .app-detail__title {
+    font-size: var(--text-lg);
+  }
+  .app-detail__body > .ui-tabs,
+  .permissions-tab > .ui-tabs {
+    margin-bottom: 0;
+  }
+  .app-detail__body > .ui-tabs .ui-tabs__btn {
+    padding: 6px 7px;
+    font-size: var(--text-sm);
+  }
+  .app-detail__body > .ui-tabs .ui-tabs__btn--active::after {
+    left: 7px;
+    right: 7px;
+  }
+  .permissions-tab {
+    gap: var(--space-2);
+  }
+  .permissions-tab > .ui-tabs .ui-tabs__btn {
+    padding-block: 6px;
+  }
 }
 @keyframes ui-tab-slide {
   from { transform: scaleX(0.4); opacity: 0; }
@@ -4704,6 +4763,12 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
   flex-direction: column;
   gap: var(--space-2);
 }
+/* One action each, not a form row: as wide as its label. */
+.copy-block > button,
+.settings-section > .auth-config__save {
+  align-self: flex-start;
+  justify-self: start;
+}
 .copy-block__label {
   font-size: var(--text-base);
   font-weight: var(--weight-medium);
@@ -4848,14 +4913,14 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
 }
 .claims-editor__basic-ref-uri {
   font-family: var(--font-mono, monospace);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 .claims-editor__basic-ref-src {
   font-family: var(--font-mono, monospace);
   /* Breaks like the URI beside it. `nowrap` made "user.userprincipalname" a
      ~180px floor, which with the name and the Edit button pushed the row past
      a side-by-side compare pane (the stacked layout is phone-width only). */
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 .claims-editor__basic-ref-note {
   font-style: italic;
@@ -5014,6 +5079,14 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
   align-items: center;
   gap: var(--space-2);
   margin-left: auto;
+}
+
+/* The last warning in the strip otherwise touches the first finding. */
+.posture-strip {
+  margin-bottom: var(--space-3);
+}
+.posture-strip > .ui-load-error {
+  margin-top: var(--space-2);
 }
 
 /* Findings pane — ranked, expandable finding groups. */
@@ -5216,6 +5289,9 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
 .readiness {
   max-width: var(--page-max);
 }
+.readiness > .ui-load-error {
+  margin-top: var(--space-3);
+}
 /* Each plane's checks flow into as many ~390px columns as fit. */
 .readiness__group {
   margin-top: var(--space-3);
@@ -5281,10 +5357,6 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
    sentence. Only that branch has one: re-running a check that never returned a
    verdict is a different act from "Refresh token", which is how you re-check
    after activating a PIM role. */
-.readiness__retry {
-  display: block;
-  margin-top: var(--space-2);
-}
 
 /* Proactive "Requires: <role>" advisory label (RequiresRole component). */
 .requires-role {
@@ -5525,6 +5597,10 @@ body:has(.modal-backdrop) .guide-panel__body .ui-button {
    a federated credential's subject). The dialog body names the KIND of thing;
    this names the instance, so six identical "Remove this client secret?"
    dialogs are no longer indistinguishable. */
+.confirm-dialog__keyword {
+  display: grid;
+  gap: var(--space-1);
+}
 .confirm-dialog__subject {
   margin: var(--space-2) 0 0;
   font-weight: 600;
