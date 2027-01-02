@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Debug;
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -637,6 +638,85 @@ impl Drop for IndexWatch<'_> {
     }
 }
 
+/// The key of one pinned tenant-wide index whose value is a `T`.
+///
+/// Every pinned method takes one of these, and the type ties the three ends
+/// together: the store, the read and the patch of a key all name the same `T`,
+/// and a plain `String` key (a per-object one, say) cannot be pinned at all.
+/// Each production index holds a different `T`, so a watch on one index cannot
+/// authorize a store under another.
+///
+/// What the type cannot prove is that the key really is tenant-wide: that is
+/// decided where the key is built, so [`Self::new`] is called only in the key
+/// builders (`repo_invariants::cache::index_keys_are_built_only_by_the_known_builders`).
+///
+/// ```compile_fail
+/// # use azapptoolkit_core::cache::{Cache, CacheKind, IndexKey};
+/// # use std::sync::Arc;
+/// // A value of another type under the key.
+/// let cache = Cache::new();
+/// let names = IndexKey::<Vec<String>>::new(CacheKind::Lists, "t|names".into());
+/// cache.put_index_if_current(cache.watch_index(&names), Arc::new(vec![1u8]));
+/// ```
+///
+/// ```compile_fail
+/// # use azapptoolkit_core::cache::{Cache, CacheKind};
+/// # use std::sync::Arc;
+/// // A watch on a plain key, such as a per-object one.
+/// let cache = Cache::new();
+/// let watch = cache.generation_for(CacheKind::Lists, "t|app_detail|1");
+/// cache.put_index_if_current(watch, Arc::new(vec![1u8]));
+/// ```
+///
+/// The same calls with the types in agreement:
+///
+/// ```
+/// # use azapptoolkit_core::cache::{Cache, CacheKind, IndexKey};
+/// # use std::sync::Arc;
+/// let cache = Cache::new();
+/// let names = IndexKey::<Vec<String>>::new(CacheKind::Lists, "t|names".into());
+/// assert!(cache.put_index_if_current(cache.watch_index(&names), Arc::new(vec!["a".into()])));
+/// assert!(cache.get_index(&names).is_some());
+/// ```
+pub struct IndexKey<T> {
+    kind: CacheKind,
+    key: String,
+    value: PhantomData<fn() -> T>,
+}
+
+impl<T> IndexKey<T> {
+    /// Claims that `key` names a tenant-wide index: one entry per tenant,
+    /// costing a full directory scan to rebuild.
+    pub fn new(kind: CacheKind, key: String) -> Self {
+        Self {
+            kind,
+            key,
+            value: PhantomData,
+        }
+    }
+
+    /// The key string, for what is not a pinned read or write: an
+    /// invalidation, a single-flight gate, an age lookup, a log line.
+    pub fn as_str(&self) -> &str {
+        &self.key
+    }
+}
+
+impl<T> From<IndexKey<T>> for String {
+    fn from(key: IndexKey<T>) -> Self {
+        key.key
+    }
+}
+
+/// An [`IndexWatch`] on an [`IndexKey<T>`], from [`Cache::watch_index`]: the
+/// only thing [`Cache::put_index_if_current`] accepts, and only with a `T`.
+#[must_use = "a PinWatch must reach put_index_if_current or be dropped promptly; \
+              holding one open keeps the key watched"]
+pub struct PinWatch<'a, T> {
+    watch: IndexWatch<'a>,
+    value: PhantomData<fn() -> T>,
+}
+
 /// What a [`Cache::patch_typed_index_with`] patch decided about the entry it
 /// was handed.
 #[derive(Debug)]
@@ -872,7 +952,7 @@ impl Cache {
     /// fetch's first await; a lost race is skipped (`false`), so the
     /// invalidation stands instead of being undone by the pre-mutation result
     /// for the full TTL. Per-object keys belong here, never in the pinned
-    /// [`Self::put_typed_index_if_current`].
+    /// [`Self::put_index_if_current`].
     pub fn put_if_current<T>(&self, watch: IndexWatch<'_>, value: &T) -> bool
     where
         T: serde::Serialize,
@@ -1056,22 +1136,28 @@ impl Cache {
     /// indexes want: no re-deserialize on read *and* not evictable by the
     /// per-app entries sharing their bucket. Use only for tenant-wide *index*
     /// entries that cost a full directory scan to rebuild; the pinned set must
-    /// stay a bounded handful of keys, never a per-directory-object key.
+    /// stay a bounded handful of keys, never a per-directory-object key — hence
+    /// the [`IndexKey`].
+    ///
+    /// **Unguarded**, so only for a static catalog that no mutation can
+    /// invalidate (the application gallery). An index built from a live scan
+    /// goes through [`Self::put_index_if_current`].
     ///
     /// There is deliberately no untyped (serializing) pinned store: every
     /// pinned entry is read on every warm list visit, so it is kept typed and a
     /// read is a refcount clone, not a JSON decode.
-    pub fn put_typed_index<T: Send + Sync + 'static>(
-        &self,
-        kind: CacheKind,
-        key: String,
-        value: Arc<T>,
-    ) {
-        self.put_typed_inner(kind, key, value, true);
+    pub fn put_static_index<T: Send + Sync + 'static>(&self, key: &IndexKey<T>, value: Arc<T>) {
+        self.put_typed_inner(key.kind, key.key.clone(), value, true);
+    }
+
+    /// Reads a pinned index: [`Self::get_typed`] with the `T` its key names, so
+    /// a read cannot ask for a type the store never wrote.
+    pub fn get_index<T: Send + Sync + 'static>(&self, key: &IndexKey<T>) -> Option<Arc<T>> {
+        self.get_typed(key.kind, &key.key)
     }
 
     /// Stores a pinned index **only if THIS KEY** was not invalidated since
-    /// `since` (a [`Cache::generation_for`] captured before the live fetch).
+    /// `watch` (a [`Cache::watch_index`] captured before the live fetch).
     /// Returns `false` when the store was skipped.
     ///
     /// Closes the store-after-invalidate race: a tenant-wide index scan takes
@@ -1085,12 +1171,12 @@ impl Cache {
     /// specifically in order to PRESERVE the tenant-wide indexes — refuse a
     /// perfectly valid index store, and the single-flight gate would then hand
     /// each queued reader its own multi-second rescan.
-    pub fn put_typed_index_if_current<T: Send + Sync + 'static>(
+    pub fn put_index_if_current<T: Send + Sync + 'static>(
         &self,
-        watch: IndexWatch<'_>,
+        watch: PinWatch<'_, T>,
         value: Arc<T>,
     ) -> bool {
-        self.store_if_current(watch, move |cache, kind, key| {
+        self.store_if_current(watch.watch, move |cache, kind, key| {
             cache.put_typed_inner(kind, key, value, true)
         })
     }
@@ -1175,11 +1261,10 @@ impl Cache {
     /// instead.
     pub fn patch_typed_index<T: Send + Sync + 'static>(
         &self,
-        kind: CacheKind,
-        key: &str,
+        key: &IndexKey<T>,
         patch: impl Fn(&T) -> Option<T>,
     ) -> bool {
-        self.patch_typed_index_with(kind, key, |current: &T| {
+        self.patch_typed_index_with(key, |current: &T| {
             patch(current).map_or(Patch::Invalidate, Patch::Replace)
         })
     }
@@ -1198,10 +1283,10 @@ impl Cache {
     /// replaced it. Returns `true` for a kept or replaced entry.
     pub fn patch_typed_index_with<T: Send + Sync + 'static>(
         &self,
-        kind: CacheKind,
-        key: &str,
+        key: &IndexKey<T>,
         patch: impl Fn(&T) -> Patch<T>,
     ) -> bool {
+        let (kind, key) = (key.kind, key.as_str());
         self.bump_watches(Some(kind), |watched| watched == key);
         if let Some((_, ttl)) = self.limits_if_enabled(kind) {
             for _ in 0..Self::PATCH_ATTEMPTS {
@@ -1287,6 +1372,15 @@ impl Cache {
             key: key.to_string(),
             since: 0,
             holds_ref: true,
+        }
+    }
+
+    /// [`Self::generation_for`] for a pinned index, carrying the key's `T` to
+    /// the store it authorizes.
+    pub fn watch_index<T>(&self, key: &IndexKey<T>) -> PinWatch<'_, T> {
+        PinWatch {
+            watch: self.generation_for(key.kind, &key.key),
+            value: PhantomData,
         }
     }
 

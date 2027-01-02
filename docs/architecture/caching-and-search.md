@@ -48,11 +48,12 @@ These rules ride alongside the key prefix:
   scan to rebuild (the two indexes, the search corpus, the App Registrations / Enterprise Apps /
   Managed Identities lists and the credential-expiry roll-up). A pinned per-app entry can never be
   evicted, so a large tenant's thousands of `app_detail|…` writes would grow the bucket without
-  bound. Pinned by `repo_invariants::cache::pinned_cache_writes_stay_on_the_tenant_wide_indexes`
-  against its `PINNABLE_KEYS` list; a guarded `put_*index_if_current(watch, …)` names no key, so
-  the rule reads the key off that watch's `generation_for` capture — or, for a store helper that
-  takes the watch as a parameter (`sp_index_store_if_current`), off every caller's capture, which
-  must all be on one pinnable key.
+  bound. The compiler enforces it: every pinned store, read and patch takes an `IndexKey<T>` (or
+  the `PinWatch<T>` that `watch_index` makes from one), so a plain `String` key cannot be pinned,
+  and because each index holds a different `T`, one index's watch cannot store another's rows. What
+  a type cannot see is a per-object string wrapped in `IndexKey::new`, so that call is allowed only
+  in the eight key builders, each taking the tenant id alone
+  (`repo_invariants::cache::index_keys_are_built_only_by_the_known_builders`).
 - **The entry cap counts only unpinned entries** (`Bucket::unpinned_len`). The pinned set is that
   bounded handful per tenant, and while it counted, a small cap (the Cache dialog accepts 10) was
   filled by the indexes alone, so each per-app detail or mailbox-scope verdict was evicted by the
@@ -76,7 +77,7 @@ after browsing reuses one directory scan rather than re-enumerating.
 
 Both go through their accessor pairs in `commands/applications/cache.rs` — `sp_index_hit` /
 `sp_index_store` / `sp_index_cached` and `app_name_index_hit` / `app_name_index_store` /
-`app_name_index_cached` — never `cache.get`. Both are stored via `put_typed_index`, so they are
+`app_name_index_cached` — never `cache.get`. Both are stored via `put_index_if_current`, so they are
 **typed** (a hit is a refcount clone, not a walk of a 10 000-entry JSON tree) and **pinned** (the
 thousands of per-app `app_detail|…` / `mail_scopes|…` writes sharing their bucket can't evict an
 entry that costs a full directory scan to rebuild). **Footgun:** a typed entry read untyped reads as
@@ -145,19 +146,20 @@ case, so the next counts read scans again, as the list does.
 
 All eight pinned keys (the two indexes, the search and gallery corpora, the App Registrations /
 Enterprise Apps / Managed Identities lists and the credential-expiry roll-up) are stored with
-`put_typed_index_if_current` (the gallery: `put_typed_index`). `Cache` has no untyped pinned store left. A warm list visit is then a refcount
-clone of the cached `Arc<Vec<Row>>`, not a walk of the JSON tree back into thousands of rows; the
-list commands return that `Arc` (`Result<Arc<Vec<Row>>, UiError>`), which serde writes exactly as
-the `Vec` the binding decodes (`repo_invariants/ipc.rs` treats `Arc<T>` as `T` on the backend side).
+`put_index_if_current` (the gallery: `put_static_index`). `Cache` has no untyped pinned store left.
+A warm list visit is then a refcount clone of the cached `Arc<Vec<Row>>`, not a walk of the JSON
+tree back into thousands of rows; the list commands return that `Arc` (`Result<Arc<Vec<Row>>,
+UiError>`), which serde writes exactly as the `Vec` the binding decodes (`repo_invariants/ipc.rs`
+treats `Arc<T>` as `T` on the backend side).
 The list rows and roll-up are read through `apps_pairing_hit` / `credential_expirations_hit` (under
 `apps_pairing_cached` / `credential_expirations_cached`); the Enterprise Apps and Managed Identities
-commands read their key with `get_typed` directly.
+commands read their key with `get_index` directly.
 
 **Footgun:** an untyped `cache.get` on a typed entry *misses* (its JSON body is `Null`), silently
-costing the full rescan the pin exists to avoid. Pinned by
-`repo_invariants::cache::pinned_keys_are_read_only_through_get_typed`: no untyped pinned write
-remains, no untyped `get` names a pinnable key builder (inline or through a `let key = …`), and every
-pinnable key has a typed reader.
+costing the full rescan the pin exists to avoid. A pinned key is an `IndexKey<T>`, which `cache.get`
+does not accept and `get_index` reads as the `T` it was stored with. The one way round is
+`key.as_str()`, which is there for invalidation, the single-flight gates and log lines: never pass it
+to `cache.get`.
 
 ### Cached scan reads are `async` commands
 
@@ -275,7 +277,7 @@ The corpus build carries the same two guards its source indexes do, for the same
   the debounce fires per burst, a re-run of the front-end resource does not cancel the command
   already in flight, and the focus prewarm below races the first query — so without a gate each
   one rebuilt the corpus and raced to overwrite the same pinned key.
-- **`put_typed_index_if_current`**, with the generation captured *before* the index fetch. Both
+- **`put_index_if_current`**, with the generation captured *before* the index fetch. Both
   indexes already refuse to store a snapshot older than a mutation that landed mid-flight; the
   corpus is derived from them, so an unconditional store re-pinned a pre-mutation corpus for the
   full `Lists` TTL — a deleted app stayed searchable for an hour while the indexes were correct.
@@ -488,10 +490,9 @@ mutation drops the key, and the scan then stores the snapshot it fetched **befor
 a pinned entry that is not a stale read that ages out in seconds — LRU cannot evict it, so the list
 shows a deleted app (or misses a new one) until the 60-minute TTL.
 
-So every pinned index built from a live scan captures `cache.generation_for(kind, key)` **before**
-the fetch and stores through `put_typed_index_if_current` (the only pinned guarded store; the
-untyped `put_index` / `put_index_if_current` were removed once every pinned entry was typed), which drop a
-snapshot whose key was invalidated in between. The counters are per **key**, so a credential-only
+So every pinned index built from a live scan captures `cache.watch_index(&key)` (`generation_for`
+carrying the key's type) **before** the fetch and stores through `put_index_if_current`, the only
+guarded pinned store, which drops a snapshot whose key was invalidated in between. The counters are per **key**, so a credential-only
 mutation — which drops `apps_pairing` and a per-app detail precisely in order to PRESERVE the
 tenant-wide indexes — cannot make a valid index store refuse.
 
@@ -529,7 +530,7 @@ Two shapes of this bug are worth naming, because both hid behind a guard that lo
   unconditionally, as did the search corpus — while the two indexes they are built from were
   already guarded. The indexes correctly refused their stale snapshots and the derived caches then
   re-pinned them anyway. The credential-expiry roll-up was the last one: stored with a plain
-  `put`, it was both unguarded and unpinned, although the `put_index` doc named it as pinned. It is
+  `put`, it was both unguarded and unpinned, although the pinned store's doc named it as pinned. It is
   now a guarded, pinned store in the shared App Registrations scan.
 
 **Long scans store through the guard too — unpinned.** The same race applies to every result a

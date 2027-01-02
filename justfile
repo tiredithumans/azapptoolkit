@@ -80,12 +80,15 @@ web-build-pages BASE="/azapptoolkit/":
 # for `--firefox`/`--geckodriver` to use Firefox instead). Not a hard part of
 # `verify` (that gate must run on any dev box); `verify` runs it via
 # `web-itest-auto` when a browser is present. The `test-support` feature compiles
-# the harness (off in the shipped Trunk build).
+# the harness (off in the shipped Trunk build). wasm-pack builds the tests
+# (`cargo build --tests`) before it runs them (`cargo test`); `--profile test`
+# makes the first build the one the second uses, instead of a dev-profile build
+# that is thrown away (85 s of each CI run).
 
 # Browser GUI tests: real Leptos views in headless Chrome, Tauri IPC mocked (needs chromedriver).
 [working-directory('apps/desktop/web-rs')]
 web-itest *ARGS:
-    wasm-pack test --headless --chrome {{ARGS}} -- --features test-support
+    wasm-pack test --headless --chrome {{ARGS}} -- --profile test --features test-support
 
 # `web-itest` when this box can actually run it; a LOUD skip when it cannot.
 #
@@ -426,15 +429,18 @@ web-clippy:
 # the committed web-rs Cargo.lock (this gate runs before web-build, so it pins the
 # frontend lockfile that Trunk's build then reuses).
 
-# The second line runs the Pages demo's own consistency tests (`src/demo/`,
-# compiled only under the `demo` feature). Nothing else builds that feature
-# except pages.yml, so this is also the demo's only compile gate before deploy.
+# One run with the `demo` feature on, so the Pages demo's own consistency tests
+# (`src/demo/`) run with the rest. Nothing else builds that feature except
+# pages.yml, so this is also the demo's only compile gate before deploy. The
+# shipped feature set is compiled by `web-clippy` and `web-build`.
+#
+# opt-level 0, because `[profile.test]` asks for 1 only to shrink the browser
+# test wasm (web-rs/Cargo.toml), and this run loads none.
 
 # Run the frontend unit tests on the host target (CI gate).
 [working-directory('apps/desktop/web-rs')]
 web-test:
-    cargo test --locked
-    cargo test --locked --features demo --lib demo::
+    cargo test --locked --features demo --config profile.test.opt-level=0
 
 # The machine-independent gates, shared by `verify` / `verify-ui` /
 # `verify-full` so the browser suite is named exactly once per entry point and

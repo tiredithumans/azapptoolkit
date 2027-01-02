@@ -181,15 +181,11 @@ pub(crate) async fn scan_app_list(
     // Captured BEFORE the scan: all three entries are PINNED, so a snapshot that
     // loses the race to a mutation is not a stale read that ages out, it is out
     // of LRU's reach for the full TTL. Watches are per KEY — one per store.
-    let rows_watch = state
-        .cache
-        .generation_for(CacheKind::Lists, &apps_pairing_key(tenant_id));
+    let rows_watch = state.cache.watch_index(&apps_pairing_key(tenant_id));
     let creds_watch = state
         .cache
-        .generation_for(CacheKind::Lists, &credential_expirations_key(tenant_id));
-    let name_watch = state
-        .cache
-        .generation_for(CacheKind::Lists, &app_name_index_key(tenant_id));
+        .watch_index(&credential_expirations_key(tenant_id));
+    let name_watch = state.cache.watch_index(&app_name_index_key(tenant_id));
 
     // The pairing join reads the shared SP index through its gated accessor
     // (hit-check, single-flight, its own per-key watch), fetched concurrently
@@ -228,12 +224,12 @@ pub(crate) async fn scan_app_list(
     // raced this scan dropped the key, and the pre-mutation snapshot must not
     // re-land for the full TTL.
     //
-    // Typed (`put_typed_index_if_current`): a warm read is a refcount clone,
+    // Typed (`put_index_if_current`): a warm read is a refcount clone,
     // not a decode of the whole roll-up from JSON.
     let credentials = Arc::new(crate::commands::credentials::credential_rows(&apps, now));
     state
         .cache
-        .put_typed_index_if_current(creds_watch, Arc::clone(&credentials));
+        .put_index_if_current(creds_watch, Arc::clone(&credentials));
 
     // The app-name index, stripped to the three fields it carries: six surfaces
     // hold an `Arc` to this entry, and the credential arrays must not be pinned
@@ -270,7 +266,7 @@ pub(crate) async fn scan_app_list(
         // lost the race is skipped. Typed, like the roll-up above.
         state
             .cache
-            .put_typed_index_if_current(rows_watch, Arc::clone(&rows));
+            .put_index_if_current(rows_watch, Arc::clone(&rows));
         rows
     });
 
@@ -1061,7 +1057,8 @@ mod handler_tests {
 
     impl wiremock::Respond for SpWriteMidScan {
         fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
-            self.0.invalidate(CacheKind::Lists, &sp_index_key(TENANT));
+            self.0
+                .invalidate(CacheKind::Lists, sp_index_key(TENANT).as_str());
             ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "value": [{ "id": "sp-1", "appId": "app-1" }]
             }))
@@ -1077,7 +1074,7 @@ mod handler_tests {
         let client = state.graph_for(TENANT);
         sp_index_store(&state.cache, TENANT, Vec::new());
         mount_sp_index(&server, 1).await;
-        let gate = state.single_flight(&sp_index_key(TENANT));
+        let gate = state.single_flight(sp_index_key(TENANT).as_str());
         let held = gate.lock().await;
         let reread = sp_index_reread(&state, &client, TENANT);
         tokio::pin!(reread);
