@@ -6,6 +6,10 @@ After 0.34.1, each change is one line written for the person using the app.
 
 ## [Unreleased]
 
+### Fixed
+
+- On Linux, saving and loading your sign-in no longer fails after the desktop keyring restarts.
+
 ## [0.40.3] - 2027-01-01
 
 ### Changed
