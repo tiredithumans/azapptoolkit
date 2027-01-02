@@ -484,6 +484,21 @@ again. `scripts/pr-proved-push.sh` decides, and anything it cannot prove gets th
 change to a manifest, a lockfile, the toolchain or `ci.yml`: `main`'s runs fill the caches every PR
 restores. To refill them by hand, start the CI workflow on `main` from the Actions tab.
 
+How the runs are gated (each rule pinned by the named test in `repo_invariants/release.rs`):
+
+- **Docs-only changes skip the compile jobs** (`*.md`, `docs/`, `.claude/`), and every required check
+  still reports. A file that a test reads with `include_str!` counts as code, because a change to it
+  can break `just test`: those are the exceptions arm of the change detector in `ci.yml`
+  (`docs_only_ci_detector_runs_the_tests_that_pin_docs`).
+- **Only a PR's runs share a concurrency group** (`a_newer_run_cancels_only_a_pull_requests_run`).
+  Re-running an old run cancels a newer one that is still going, so re-run one only when nothing newer
+  on that PR is queued or running. On `main` no run cancels another.
+- **The required frontend check needs every `web-*` job** (`the_frontend_check_covers_every_frontend_job`).
+- **`just verify-full` runs every recipe `ci.yml` runs** (`verify_full_runs_every_gate_ci_runs`).
+
+`just machete` fails on a dependency that is declared but not used. One that only a macro names goes in
+`[package.metadata.cargo-machete] ignored`, with a comment naming the macro.
+
 `.github/workflows/release.yml` runs on `v*` tags: a `guard` job (tag ⇔ manifests, updater pubkey,
 RustSec) → a 3-OS build matrix (Windows NSIS + MSI, macOS Apple Silicon `.dmg` + `.app.tar.gz`,
 Linux AppImage + `.deb`, each with signed updater artifacts) → one **draft** release with a single
