@@ -116,9 +116,12 @@ the finished change does something for users that the request did not mention.
   - `headSha` is not `main`'s head: the run is about to start, because every
     merge here starts one, a bot's included. Look again a minute later. Still
     none: read the merged PR's own checks (`gh pr checks <n>`).
-  - Its `Frontend (Leptos/WASM)` job was `skipped`: that push changed only docs,
-    so its green says nothing about the code. Judge the push run before it, and
-    wait for that one while it is still running.
+  - Its `Frontend (Leptos/WASM)` job was `skipped`: look at its jobs. Without a
+    `Rust workspace (ubuntu-latest)`, the merged PR passed on this same tree and
+    only macOS and the secrets scan ran again: the code is as green as this run.
+    With one, that push changed only docs, so its green says nothing about the
+    code. Judge the push run before it, and wait for that one while it is still
+    running.
 - **Red on `main` blocks one thing, cutting a release (§4).** §1 to §3 go on:
   every PR has to pass its own full CI before it merges. First find out which
   kind of red it is: a job without a machine and a broken test or step have
