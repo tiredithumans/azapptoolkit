@@ -16,6 +16,12 @@ CSS-in-Rust, no per-component stylesheets. Every class selector in it must be re
 renders transparent. Both are pinned by `web-rs/tests/stylesheet_coverage.rs`, so a rule whose
 component is gone is deleted with it.
 
+**Keyboard shortcuts.** Window-level keys live in `hooks::use_shortcuts`; a surface's own keys (Escape
+in a dialog, arrows in a grid) belong to that surface's hook. A bare-key binding does nothing in a
+text field (`hooks::is_text_entry`, the one predicate shared with the grid hook; a focused checkbox is
+not typing) or while a modal is open (`hooks::modal_is_open`). A shortcut's on-screen label comes from
+`util::accel` (⌘ on Apple, Ctrl elsewhere), never a literal.
+
 **A command's result can land after its component is gone.** Sign-out clears the tenant and
 unmounts the whole authed shell; closing a pane disposes its tabs. Reading a disposed signal or
 `.run(`-ing a disposed `Callback` panics the window, so after an await: check the tenant the call

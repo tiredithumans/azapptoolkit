@@ -1,7 +1,8 @@
 //! Release identity and the hand-mirrored definitions around it: the three
 //! manifests, the web-rs lint block, the CHANGELOG header format and entry
-//! style, the AGENTS.md size budget — and who the shipped artifacts reach: the
-//! update gate, the Linux glibc floor and the NSIS install mode.
+//! style, the AGENTS.md and rule-file size budgets — and who the shipped
+//! artifacts reach: the update gate, the Linux glibc floor and the NSIS install
+//! mode.
 
 /// The non-comment, non-blank lines of a TOML block, sorted.
 ///
@@ -196,6 +197,72 @@ fn agents_md_stays_within_its_own_budget() {
          Move the deep detail into docs/architecture/ and leave one invariant + a pointer.",
         size - BUDGET
     );
+}
+
+/// Each `.claude/rules/` file loads into every session that touches a matching
+/// path, and AGENTS.md documents a size for them. Without one they grew back
+/// into copies of the deep-dives they point to (one reached 20 KB). A rule file
+/// keeps what an editor must know before a test says it; the rest belongs in
+/// `docs/architecture/`.
+#[test]
+fn claude_rule_files_stay_within_their_budget() {
+    /// `auth.md` has its own: a lost sign-in rule costs more than it saves.
+    const BUDGET: usize = 9_000;
+    const AUTH_BUDGET: usize = 10_500;
+    // `include_str!` rather than a directory read, so that ci.yml's change
+    // detector has to count these files as code and a rules-only PR runs this.
+    let files = [
+        (
+            "auth.md",
+            include_str!("../../../../../.claude/rules/auth.md"),
+            AUTH_BUDGET,
+        ),
+        (
+            "backend-commands-and-caches.md",
+            include_str!("../../../../../.claude/rules/backend-commands-and-caches.md"),
+            BUDGET,
+        ),
+        (
+            "frontend.md",
+            include_str!("../../../../../.claude/rules/frontend.md"),
+            BUDGET,
+        ),
+        (
+            "release-and-dependencies.md",
+            include_str!("../../../../../.claude/rules/release-and-dependencies.md"),
+            BUDGET,
+        ),
+        (
+            "scoping-and-audit.md",
+            include_str!("../../../../../.claude/rules/scoping-and-audit.md"),
+            BUDGET,
+        ),
+    ];
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.claude/rules");
+    let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+        .expect(".claude/rules is readable")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".md"))
+        .collect();
+    on_disk.sort();
+    assert_eq!(
+        on_disk,
+        files.map(|(name, ..)| name),
+        "a .claude/rules file was added or removed: update the list in this test"
+    );
+
+    for (name, text, budget) in files {
+        // `\r` stripped for the reason given in the AGENTS.md test above.
+        let size = text.bytes().filter(|b| *b != b'\r').count();
+        assert!(
+            size <= budget,
+            ".claude/rules/{name} is {size} bytes, over its {budget}-byte budget by {}. \
+             Move the detail into docs/architecture/ and leave the rule and a pointer.",
+            size - budget
+        );
+    }
 }
 
 /// The shipped version number is stated in four places and hand-synced across

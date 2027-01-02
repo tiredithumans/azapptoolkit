@@ -68,6 +68,10 @@ the real `build_support.rs` parser. `web-rs`'s
 `the_running_versions_changelog_section_is_baked_in` test fails the build when the manifest
 version has no finalized section — the same mistake that would otherwise ship blank in-app notes.
 
+`web-rs/build.rs` deliberately has no `rerun-if-changed` on `CHANGELOG.md`: every `[Unreleased]` entry
+would otherwise recompile the whole frontend crate three times per verify. A version bump re-runs it
+on its own.
+
 ## Writing CHANGELOG entries
 
 An entry tells the person running the app what they will notice. It is one line, nothing more:
