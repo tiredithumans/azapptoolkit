@@ -4,8 +4,9 @@ description: >-
   Use when the user asks for a tune-up or a general improvement review of
   azapptoolkit: how to improve, optimize, simplify, slim down or clean up the
   project, or what is dead weight or not worth keeping. Reports and changes
-  nothing. Not for one PR or diff (repo-review, simplify), a symptom (debug) or
-  dependency updates (maintain).
+  nothing. Not for one PR or diff (repo-review, simplify), a symptom (debug),
+  dependency updates (maintain), rules and checks that slow the work (unstick) or
+  new ideas (blue-sky).
 argument-hint: "[area to read first]"
 ---
 
